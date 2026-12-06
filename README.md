@@ -26,6 +26,12 @@ ordinary LAN.
 
 Runs on **Windows 10/11, Linux (x64 and ARM64, including Raspberry Pi) and macOS**, or in **Docker**.
 
+> **No recording or playback.** CamWall is a live viewer: to stay lightweight it doesn't record video or play
+> back past footage. The only thing it saves is a single picture when a viewer clicks "Save snapshot", and that
+> goes to the viewer's own device. If you need recordings, make sure each camera has its own storage (such as a
+> microSD card) or records to an NVR or NAS, and set it to record as your application requires: continuously,
+> on motion, or on a schedule.
+
 ## Download
 
 Get the files from the **[latest release](https://github.com/km6slf/CamWall/releases/latest)**. Every download
