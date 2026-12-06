@@ -1,0 +1,20 @@
+{
+  "port": 8088,
+  "meshEnabled": true,
+  "nodeUrls": ["http://localnode.local.mesh"],
+  "user": "admin",
+  "passwords": [],
+  "gridIntervalMs": 3000,
+  "focusIntervalMs": 1000,
+  "discoveryIntervalSec": 60,
+  "reprobeSec": 300,
+  "noPtzPattern": "",
+  "excludeHostPattern": "",
+  "extraHosts": [],
+  "video": true,
+  "maxHardwareEncodes": 8,
+  "maxSoftwareEncodes": 2,
+  "mdns": true,
+  "mdnsName": "camwall",
+  "openAccessWithoutAccounts": false
+}

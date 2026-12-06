@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Camera Wall - Log in</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#2d333b; --text:#e6edf3; --muted:#8b949e; --bad:#f85149; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:var(--bg);
+         color:var(--text); font:14px/1.4 "Segoe UI",system-ui,sans-serif; }
+  form { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:24px; width:320px; display:flex;
+         flex-direction:column; gap:12px; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  label { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:13px; }
+  input { background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
+  input:focus { outline:none; border-color:var(--accent); }
+  button { background:var(--accent); color:#000; border:0; border-radius:6px; padding:9px; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  #msg { color:var(--bad); min-height:18px; font-size:13px; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>Camera Wall</h1>
+  <label>User name <input id="user" autocomplete="username" autofocus required></label>
+  <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+  <div id="msg"></div>
+  <button id="go">Log in</button>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+// after login, return to the page that sent us here (e.g. a camera link), but only within this site
+const nextRaw = new URLSearchParams(location.search).get('next') || '/';
+const next = nextRaw.startsWith('/') && !nextRaw.startsWith('//') && !nextRaw.startsWith('/\\') ? nextRaw : '/';
+fetch('/api/me', { cache: 'no-store' }).then(r => r.json()).then(m => { if (m.loggedIn) location.href = next; }).catch(() => {});
+$('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('go').disabled = true; $('msg').textContent = '';
+  try {
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: $('user').value, password: $('password').value }) });
+    const j = await r.json();
+    if (j.ok) { location.href = next; return; }
+    $('msg').textContent = j.error || 'Login failed.';
+  } catch (err) { $('msg').textContent = 'Camera server unreachable.'; }
+  $('go').disabled = false;
+  $('password').select();
+});
+</script>
+</body>
+</html>

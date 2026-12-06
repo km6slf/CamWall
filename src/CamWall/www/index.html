@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Camera Wall</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#2d333b; --text:#e6edf3; --muted:#8b949e;
+          --live:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#58a6ff; --tile:360px; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 "Segoe UI",system-ui,sans-serif; }
+  header { display:flex; align-items:center; gap:18px; padding:8px 14px; background:var(--panel);
+           border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .stat { color:var(--muted); font-size:13px; }
+  .stat b { color:var(--text); font-weight:600; }
+  .spacer { flex:1; }
+  header label { color:var(--muted); font-size:13px; display:flex; align-items:center; gap:6px; }
+  #banner { display:none; background:var(--bad); color:#fff; padding:6px 14px; font-weight:600; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(var(--tile),1fr)); gap:8px; padding:8px; }
+  .tile { position:relative; background:#000; border:1px solid var(--line); border-radius:6px; overflow:hidden;
+          cursor:pointer; aspect-ratio:3/2; }
+  .tile:hover { border-color:var(--accent); }
+  .tile img, .tile video { width:100%; height:100%; object-fit:contain; display:block; }
+  .tile.hasvideo img { display:none; }
+  #fwrap video { max-width:100%; max-height:100vh; width:100%; height:100%; object-fit:contain; }
+  .bar { position:absolute; left:0; right:0; bottom:0; display:flex; gap:8px; align-items:center; padding:14px 8px 5px;
+         background:linear-gradient(transparent,rgba(0,0,0,.85)); font-size:13px; }
+  .name { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pill { font-size:11px; font-weight:700; padding:1px 6px; border-radius:3px; letter-spacing:.04em; flex:none; }
+  .pill.live { background:var(--live); color:#04260f; }
+  .pill.unstable { background:var(--warn); color:#2b1d00; }
+  .pill.offline { background:var(--bad); color:#fff; }
+  .tag { font-size:11px; color:var(--muted); border:1px solid #444c56; padding:0 5px; border-radius:3px; flex:none; }
+  .age { margin-left:auto; color:#c9d1d9; font-variant-numeric:tabular-nums; flex:none; }
+  .msg { position:absolute; inset:0 0 30px 0; display:none; align-items:center; justify-content:center; text-align:center;
+         color:#fff; font-weight:700; font-size:15px; text-shadow:0 1px 4px #000; pointer-events:none; padding:10px; }
+  .tile.offline img { filter:grayscale(1) brightness(.5); }
+  .tile.offline .msg, .tile.noimg .msg { display:flex; }
+  .tile.new { outline:3px solid var(--accent); outline-offset:-3px; }
+  .empty { padding:60px 20px; text-align:center; color:var(--muted); grid-column:1/-1; }
+
+  #focus { display:none; position:fixed; inset:0; background:#000; z-index:10; grid-template-columns:1fr 270px; }
+  #focus.open { display:grid; }
+  #fwrap { position:relative; display:flex; align-items:center; justify-content:center; min-width:0; min-height:0; }
+  #fimg { max-width:100%; max-height:100vh; object-fit:contain; }
+  #fstatus { position:absolute; top:10px; left:10px; display:flex; gap:8px; align-items:center;
+             background:rgba(0,0,0,.6); padding:4px 8px; border-radius:4px; }
+  #side { background:var(--panel); border-left:1px solid var(--line); padding:14px; display:flex; flex-direction:column;
+          gap:14px; overflow:auto; }
+  #side h2 { font-size:16px; margin:0; word-break:break-word; }
+  .sub { color:var(--muted); font-size:12px; }
+  .btn { background:#21262d; border:1px solid var(--line); color:var(--text); border-radius:6px; padding:6px 10px;
+         cursor:pointer; font:inherit; }
+  .btn:hover { border-color:var(--accent); }
+  .btn.on { background:var(--accent); color:#000; }
+  a.btn { text-decoration:none; font-size:13px; }
+  .empty a { color:var(--accent); }
+  .pad { display:grid; grid-template-columns:repeat(3,60px); grid-template-rows:repeat(3,60px); gap:6px; justify-content:center; }
+  .pad button, .zoom button { background:#21262d; border:1px solid var(--line); color:var(--text); border-radius:8px;
+         font-size:22px; cursor:pointer; user-select:none; touch-action:none; }
+  .pad button.held, .zoom button.held { background:var(--accent); color:#000; }
+  .zoom { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .zoom button { height:44px; font-size:15px; }
+  .row { display:flex; gap:6px; align-items:center; }
+  select { flex:1; background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  #ptzmsg { color:var(--warn); font-size:12px; min-height:16px; }
+  .hint { color:var(--muted); font-size:12px; }
+  @media (max-width:800px) { #focus { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) auto; }
+                             #fimg { max-height:60vh; } #side { border-left:none; border-top:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Camera Wall</h1>
+  <span class="stat" id="sCount">-</span>
+  <span class="stat" id="sNode">-</span>
+  <span class="spacer"></span>
+  <label title="For slow links (mesh, VPN, cellular): fewer pictures per second and smaller video">
+    <input type="checkbox" id="lowbw"> Save bandwidth</label>
+  <label title="Video format for Live cameras. Auto picks the most compact one this device decodes in hardware.">Video
+    <select id="vchoice"><option value="auto">Auto</option><option value="av1">AV1</option><option value="hevc">H.265</option>
+      <option value="h264">H.264</option><option value="off">Pictures only</option></select></label>
+  <span class="stat" id="sCodec"></span>
+  <label>Tile size <input type="range" id="size" min="220" max="720" step="20"></label>
+  <span class="stat" id="sClock"></span>
+  <span class="stat" id="sUser"></span>
+  <a class="btn" id="settingsLink" href="/settings" style="display:none">&#9881; Settings</a>
+  <button class="btn" id="logout" style="display:none">Log out</button>
+</header>
+<div id="banner"></div>
+<main id="grid"><div class="empty">Connecting to camera server...</div></main>
+
+<div id="focus">
+  <div id="fwrap">
+    <img id="fimg" alt="">
+    <div id="fstatus"><span class="pill" id="fpill"></span><span id="fage"></span></div>
+  </div>
+  <aside id="side">
+    <div>
+      <h2 id="fname"></h2>
+      <div class="sub" id="fip"></div>
+    </div>
+    <div class="row">
+      <button class="btn" id="close">&larr; Back to wall (Esc)</button>
+      <button class="btn" id="hdbtn" title="Pull the full-resolution image (uses more mesh bandwidth)">HD</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="snapbtn" title="Download a fresh full-resolution picture (S)">&#128247; Save snapshot</button>
+      <button class="btn" id="linkbtn" title="Copy a link that opens this camera directly">&#128279; Copy link</button>
+    </div>
+    <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="stampchk"> Stamp camera name and time on snapshots</label>
+    <div id="snapmsg" class="hint" style="min-height:16px"></div>
+    <div id="ptzbox">
+      <div class="pad">
+        <button data-x="-1" data-y="1">&#8598;</button><button data-x="0" data-y="1">&#8593;</button><button data-x="1" data-y="1">&#8599;</button>
+        <button data-x="-1" data-y="0">&#8592;</button><button id="home" title="Home position">&#8962;</button><button data-x="1" data-y="0">&#8594;</button>
+        <button data-x="-1" data-y="-1">&#8601;</button><button data-x="0" data-y="-1">&#8595;</button><button data-x="1" data-y="-1">&#8600;</button>
+      </div>
+      <div class="zoom" style="margin-top:8px">
+        <button data-z="-1">Zoom &minus;</button><button data-z="1">Zoom +</button>
+      </div>
+      <label class="hint" style="display:flex;gap:8px;align-items:center;margin-top:10px">Speed
+        <input type="range" id="speed" min="0.1" max="1" step="0.1" value="0.5" style="flex:1"></label>
+      <div class="row" style="margin-top:10px">
+        <select id="presets"><option value="">Presets...</option></select>
+        <button class="btn" id="goto">Go</button>
+      </div>
+      <div id="ptzmsg"></div>
+      <div class="hint">Hold a button (or arrow keys, +/&minus;) to move. Movement stops by itself within a second if the link drops.</div>
+    </div>
+    <div id="noptz" class="hint">Fixed camera: no PTZ.</div>
+  </aside>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const grid = $('grid');
+const tiles = new Map();
+let state = null, focusId = null, hdOn = false, lastGood = Date.now(), order = '';
+let wantCam = new URLSearchParams(location.search).get('cam');
+const focusImg = { img: $('fimg'), seq: -1, busy: false, url: null };
+
+function fmtAge(s) {
+  if (s < 0) return 'never';
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm ago';
+}
+
+// ---------------------------------------------------------------- frame feed
+// The server pushes every camera's pictures over ONE long response (browsers allow only ~6 connections per server):
+//   "F <camera> <seq> <length>\n" + JPEG bytes      "H\n" = heartbeat
+//   "I <camera> <mime> <length>\n" + video init      "V <camera> <length>\n" + video fragment (see video.js part below)
+class ByteReader {
+  constructor(r) { this.r = r; this.chunks = []; this.len = 0; }
+  async fill(n) {
+    while (this.len < n) {
+      const { done, value } = await this.r.read();
+      if (done) throw new Error('feed ended');
+      this.chunks.push(value); this.len += value.length;
+    }
+  }
+  take(n) {
+    const out = new Uint8Array(n);
+    let o = 0;
+    while (o < n) {
+      const c = this.chunks[0], k = Math.min(c.length, n - o);
+      out.set(c.subarray(0, k), o); o += k;
+      if (k === c.length) this.chunks.shift(); else this.chunks[0] = c.subarray(k);
+    }
+    this.len -= n;
+    return out;
+  }
+  async line() {
+    for (;;) {
+      let before = 0;
+      for (const c of this.chunks) {
+        const i = c.indexOf(10);
+        if (i >= 0) return new TextDecoder().decode(this.take(before + i + 1)).slice(0, -1);
+        before += c.length;
+      }
+      await this.fill(this.len + 1);
+    }
+  }
+  async bytes(n) { await this.fill(n); return this.take(n); }
+}
+
+let feedCtl = null, feedRetry = null;
+const lowBw = () => localStorage.getItem('camwall.lowbw') === '1';
+function feedParams() {
+  const p = new URLSearchParams();
+  if (focusId) { p.set('focus', focusId); if (hdOn) p.set('hd', '1'); p.set('fps', lowBw() ? 2 : 30); }
+  else p.set('fps', lowBw() ? 1 : 5);
+  if (lowBw()) p.set('low', '1');
+  if (typeof videoCodecs === 'function') { const v = videoCodecs(); if (v) p.set('video', v); }
+  return p;
+}
+function restartFeed() {
+  if (feedCtl) feedCtl.abort();
+  clearTimeout(feedRetry);
+  const ctl = new AbortController();
+  feedCtl = ctl;
+  if (typeof videoReset === 'function') videoReset();
+  runFeed('/api/feed?' + feedParams(), ctl).catch(() => {})
+    .finally(() => { if (feedCtl === ctl) feedRetry = setTimeout(restartFeed, 2000); });
+}
+async function runFeed(url, ctl) {
+  const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
+  if (r.status === 401) { location.href = '/login'; return; }
+  if (!r.ok || !r.body) throw new Error(r.status);
+  const br = new ByteReader(r.body.getReader());
+  for (;;) {
+    const parts = (await br.line()).split(' ');
+    if (parts[0] === 'H') continue;
+    const n = +parts[parts.length - 1];
+    const data = n > 0 ? await br.bytes(n) : new Uint8Array(0);
+    if (ctl.signal.aborted) return;
+    if (parts[0] === 'F') showFrame(parts[1], data);
+    else if ((parts[0] === 'I' || parts[0] === 'V') && typeof videoData === 'function') videoData(parts[0], parts[1], parts[0] === 'I' ? parts[2] : null, data);
+  }
+}
+
+// ---------------------------------------------------------------- video (Live cameras)
+// Pick the most bandwidth-efficient codec this device decodes in HARDWARE: AV1, then H.265, then H.264.
+// AV1/H.265 that would only decode in software are skipped (slow, drains phone batteries); H.264 is always fine.
+const CODEC_TESTS = [['av1', 'av01.0.08M.08'], ['hevc', 'hvc1.1.6.L120.B0'], ['h264', 'avc1.640029']];
+const MS = window.ManagedMediaSource || window.MediaSource;
+let detectedCodecs = [];
+async function detectCodecs() {
+  if (!MS) return [];
+  const out = [];
+  for (const [name, cs] of CODEC_TESTS) {
+    const mime = 'video/mp4; codecs="' + cs + '"';
+    if (!MS.isTypeSupported(mime)) continue;
+    let info = null;
+    try {
+      info = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source',
+        video: { contentType: mime, width: 1280, height: 720, bitrate: 1500000, framerate: 15 } });
+    } catch (e) { /* older browsers: no answer, assume OK */ }
+    if (info && !info.supported) continue;
+    if (name !== 'h264' && info && !info.powerEfficient) continue;
+    out.push(name);
+  }
+  return out;
+}
+function videoChoice() { return localStorage.getItem('camwall.video') || 'auto'; }
+function videoCodecs() {
+  const v = videoChoice();
+  if (v === 'off') return '';
+  return v === 'auto' ? detectedCodecs.join(',') : v;   // a forced choice is tried even if decoding would be in software
+}
+
+const vids = new Map();   // camera id -> { video, ms, sb, queue, codec, bytes, since }
+function videoHost(id) {
+  if (focusId === id) return $('fwrap');
+  const t = tiles.get(id);
+  return t ? t.el : null;
+}
+function startVideo(id, codecs, init) {
+  stopVideo(id);
+  const host = videoHost(id);
+  if (!host) return;
+  const video = document.createElement('video');
+  video.muted = true; video.autoplay = true; video.playsInline = true; video.disableRemotePlayback = true;
+  video.className = focusId === id ? 'fvideo' : 'tvideo';
+  const v = { video, ms: new MS(), sb: null, queue: [init], codec: codecs, bytes: 0, since: Date.now(), rate: 0 };
+  vids.set(id, v);
+  video.src = URL.createObjectURL(v.ms);
+  v.ms.addEventListener('sourceopen', () => {
+    try {
+      v.sb = v.ms.addSourceBuffer('video/mp4; codecs="' + codecs + '"');
+      v.sb.mode = 'segments';
+      v.sb.addEventListener('updateend', () => pump(v));
+      pump(v);
+    } catch (e) { console.warn('video: cannot play', codecs, e); stopVideo(id); }
+  });
+  const img = host.querySelector('img');
+  host.insertBefore(video, img);
+  host.classList.add('hasvideo');
+  if (focusId === id) $('fimg').style.display = 'none';
+}
+function pump(v) {
+  if (!v.sb || v.sb.updating || !v.queue.length) return;
+  const b = v.sb.buffered;
+  if (b.length && b.end(b.length - 1) - b.start(0) > 20) { v.sb.remove(b.start(0), b.end(b.length - 1) - 8); return; }   // keep the buffer small
+  try { v.sb.appendBuffer(v.queue.shift()); }
+  catch (e) { v.queue.length = 0; }
+}
+function stopVideo(id) {
+  const v = vids.get(id);
+  if (!v) return;
+  vids.delete(id);
+  const host = v.video.parentNode;
+  v.video.remove();
+  try { URL.revokeObjectURL(v.video.src); } catch (e) {}
+  if (host) host.classList.remove('hasvideo');
+  if (host === $('fwrap')) $('fimg').style.display = '';
+}
+function videoReset() { for (const id of [...vids.keys()]) stopVideo(id); }
+function videoData(type, id, codecs, data) {
+  if (type === 'I') { if (codecs === 'none') stopVideo(id); else startVideo(id, codecs, data); return; }
+  const v = vids.get(id);
+  if (!v) return;
+  v.queue.push(data); v.bytes += data.length;
+  pump(v);
+}
+function videoInfo(id) {
+  const v = vids.get(id);
+  if (!v) return '';
+  const name = v.codec.startsWith('av01') ? 'AV1' : v.codec.startsWith('hvc1') || v.codec.startsWith('hev1') ? 'H.265' : 'H.264';
+  return name + ' video' + (v.rate ? ' · ' + (v.rate >= 1000 ? (v.rate / 1000).toFixed(1) + ' Mbit/s' : v.rate + ' kbit/s') : '');
+}
+// Stay at the live edge (a hiccup on the network must not leave the picture minutes behind), and measure bitrate.
+setInterval(() => {
+  for (const v of vids.values()) {
+    const b = v.video.buffered;
+    if (b.length) {
+      const end = b.end(b.length - 1);
+      if (end - v.video.currentTime > 2.5 || v.video.currentTime < b.start(0)) v.video.currentTime = Math.max(b.start(0), end - 0.5);
+      if (v.video.paused) v.video.play().catch(() => {});
+    }
+    const secs = (Date.now() - v.since) / 1000;
+    if (secs >= 3) { v.rate = Math.round(v.bytes * 8 / 1000 / secs); v.bytes = 0; v.since = Date.now(); }
+  }
+}, 1000);
+
+const frameUrls = new Map();
+const rx = new Map();   // camera id -> pictures received by THIS browser, for the fps readout
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, r] of rx) { const s = (now - r.since) / 1000; if (s >= 2) { r.fps = r.n / s; r.n = 0; r.since = now; } }
+}, 500);
+function showFrame(id, data) {
+  const r = rx.get(id) || { n: 0, since: Date.now(), fps: 0 };
+  r.n++; rx.set(id, r);
+  const u = URL.createObjectURL(new Blob([data], { type: 'image/jpeg' }));
+  const t = tiles.get(id);
+  if (t) { t.img.src = u; t.url = u; }
+  if (focusId === id) focusImg.img.src = u;
+  const old = frameUrls.get(id);
+  frameUrls.set(id, u);
+  if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
+}
+
+function makeTile(cam) {
+  const el = document.createElement('div');
+  el.className = 'tile';
+  el.innerHTML = '<img alt=""><div class="msg"></div><div class="bar"><span class="pill"></span>' +
+                 '<span class="name"></span><span class="tag ptz">PTZ</span><span class="age"></span></div>';
+  el.addEventListener('click', () => openFocus(cam.id));
+  const t = { el, img: el.querySelector('img'), seq: -1, busy: false, url: null };
+  tiles.set(cam.id, t);
+  return t;
+}
+
+function render(d) {
+  state = d;
+  const cams = d.cameras;
+  const live = cams.filter(c => c.status === 'live').length;
+  $('sCount').innerHTML = '<b>' + live + '</b> of <b>' + cams.length + '</b> cameras live';
+  $('sNode').textContent = d.meshEnabled ? 'Mesh node: ' + d.node + (d.discoveryAgeSec >= 0 ? ' · scanned ' + fmtAge(d.discoveryAgeSec) : '') : '';
+
+  if (!cams.length) {
+    const add = me && me.admin ? ' <a href="/settings#find">Open Settings to find and add cameras.</a>' : '';
+    grid.innerHTML = '<div class="empty">' + (d.meshEnabled
+      ? 'No cameras found yet. Scanning the mesh for cameras' + (d.meshHosts ? ' (' + d.meshHosts + ' mesh hosts known)' : '') + '...' + add
+      : 'No cameras yet.' + (add || ' Ask an admin to add some.')) + '</div>';
+    tiles.clear(); order = '';
+    return;
+  }
+  const newOrder = cams.map(c => c.id).join('|');
+  if (newOrder !== order) {            // camera set changed: rebuild order (existing tiles are reused)
+    if (!order) grid.innerHTML = '';
+    for (const c of cams) grid.appendChild((tiles.get(c.id) || makeTile(c)).el);
+    order = newOrder;
+  }
+  for (const c of cams) {
+    const t = tiles.get(c.id);
+    const el = t.el;
+    el.classList.toggle('offline', c.status === 'offline');
+    el.classList.toggle('noimg', c.seq === 0);
+    el.classList.toggle('new', c.newSec >= 0 && c.newSec < 120);
+    const pill = el.querySelector('.pill');
+    pill.className = 'pill ' + c.status;
+    pill.textContent = c.status.toUpperCase();
+    el.querySelector('.name').textContent = c.name;
+    el.querySelector('.ptz').style.display = c.ptz ? '' : 'none';
+    el.querySelector('.age').textContent = c.status === 'live' ? fpsText(c) : fmtAge(c.ageSec);
+    el.querySelector('.msg').textContent = c.seq === 0 ? 'Waiting for first image...'
+      : 'OFFLINE · last image ' + fmtAge(c.ageSec) + (c.error ? ' (' + c.error + ')' : '');
+    el.title = c.name + ' — ' + c.ip + (c.error ? '\n' + c.error : '');
+  }
+  if (focusId) renderFocus();
+}
+
+function fpsText(c) {
+  const v = typeof videoInfo === 'function' ? videoInfo(c.id) : '';
+  if (v) return v;
+  const r = rx.get(c.id), fps = r && (Date.now() - r.since) < 10000 && r.fps ? r.fps : 0;
+  if (fps >= 1) return Math.round(fps) + ' fps' + (c.live ? ' · live' : '');
+  return fps > 0 ? (1 / fps).toFixed(0) + 's/frame' : '';
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/cameras', { cache: 'no-store' });
+    if (r.status === 401) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); return; }
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    lastGood = Date.now();
+    $('banner').style.display = 'none';
+    render(d);
+    // opened from a camera link (/?cam=<id>): go straight to that camera, once
+    if (wantCam !== null) {
+      const id = wantCam; wantCam = null;
+      if (cam(id)) openFocus(id);
+      else { $('banner').textContent = 'That camera link points to a camera that isn\'t on the wall (' + id + ').'; $('banner').style.display = 'block'; setTimeout(() => $('banner').style.display = 'none', 8000); history.replaceState(null, '', '/'); }
+    }
+  } catch (e) {
+    const s = Math.round((Date.now() - lastGood) / 1000);
+    $('banner').textContent = 'Lost contact with the camera server for ' + s + 's — showing last images, retrying...';
+    $('banner').style.display = s > 4 ? 'block' : 'none';
+  }
+  setTimeout(refresh, focusId ? 1000 : 1500);
+}
+
+// ---------------------------------------------------------------- focus view + PTZ
+function cam(id) { return state && state.cameras.find(c => c.id === id); }
+
+function openFocus(id) {
+  const c = cam(id);
+  focusId = id;
+  hdOn = !!(c && c.hasHd && c.speed !== 'mesh' && !lowBw());   // full-screen stream by default, except on the mesh
+  const t = tiles.get(id);
+  if (t && t.url) focusImg.img.src = t.url;   // show the latest frame immediately
+  $('focus').classList.add('open');
+  $('ptzmsg').textContent = '';
+  $('snapmsg').textContent = '';
+  renderFocus();
+  restartFeed();
+  history.replaceState(null, '', '/?cam=' + encodeURIComponent(id));   // the address bar is now a link to this camera
+  if (c && c.ptz && me && me.ptz) loadPresets(id);
+}
+
+function closeFocus() { stopMove(); focusId = null; $('focus').classList.remove('open'); history.replaceState(null, '', '/'); restartFeed(); }
+
+// ---------------------------------------------------------------- snapshots and links
+async function saveSnapshot() {
+  if (!focusId) return;
+  const c = cam(focusId);
+  $('snapmsg').textContent = 'Getting a fresh picture from ' + (c ? c.name : 'the camera') + '...';
+  $('snapbtn').disabled = true;
+  try {
+    const r = await fetch('/api/snapshot/' + encodeURIComponent(focusId) + '?stamp=' + ($('stampchk').checked ? 1 : 0), { cache: 'no-store' });
+    if (!r.ok) { let m = 'failed'; try { m = (await r.json()).error; } catch (e) {} throw new Error(m); }
+    const name = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'snapshot.jpg';
+    const u = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a');
+    a.href = u; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 10000);
+    $('snapmsg').textContent = r.headers.get('X-Snapshot-Fresh') === '1' ? 'Saved ' + name
+      : 'Camera not answering: saved the last picture (' + name + ')';
+  } catch (e) { $('snapmsg').textContent = 'Snapshot: ' + e.message; }
+  $('snapbtn').disabled = false;
+}
+function cameraLink(id) { return location.origin + '/?cam=' + encodeURIComponent(id); }
+// Clipboard API only works on https or localhost; on a LAN address fall back to the old copy command.
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) {}
+  const t = document.createElement('textarea');
+  t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+  document.body.appendChild(t); t.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  t.remove();
+  return ok;
+}
+$('snapbtn').addEventListener('click', saveSnapshot);
+$('linkbtn').addEventListener('click', async () => {
+  const link = cameraLink(focusId);
+  $('snapmsg').textContent = (await copyText(link)) ? 'Link copied: ' + link : 'Copy this link: ' + link;
+});
+$('stampchk').checked = localStorage.getItem('camwall.stamp') !== '0';
+$('stampchk').addEventListener('change', e => localStorage.setItem('camwall.stamp', e.target.checked ? '1' : '0'));
+
+function renderFocus() {
+  const c = cam(focusId);
+  if (!c) return;
+  $('fname').textContent = c.name;
+  $('fip').textContent = c.ip + (c.error ? ' — ' + c.error : '');
+  const pill = $('fpill');
+  pill.className = 'pill ' + c.status; pill.textContent = c.status.toUpperCase();
+  $('fage').textContent = c.status === 'live' ? [c.hd ? 'HD' : '', fpsText(c)].filter(Boolean).join(' · ') : 'last image ' + fmtAge(c.ageSec);
+  $('hdbtn').style.display = c.hasHd ? '' : 'none';
+  $('hdbtn').classList.toggle('on', hdOn);
+  const canPtz = c.ptz && me && me.ptz;
+  $('ptzbox').style.display = canPtz ? '' : 'none';
+  $('noptz').style.display = canPtz ? 'none' : '';
+  $('noptz').textContent = c.ptz ? 'PTZ camera (your account can view only).' : 'Fixed camera: no PTZ.';
+}
+
+async function ptz(params) {
+  if (!focusId) return;
+  try {
+    const r = await fetch('/api/ptz/' + encodeURIComponent(focusId) + '?' + new URLSearchParams(params), { method: 'POST' });
+    const j = await r.json();
+    $('ptzmsg').textContent = j.ok ? '' : 'PTZ: ' + (j.error || 'failed');
+  } catch (e) { $('ptzmsg').textContent = 'PTZ: server unreachable'; }
+}
+
+let moveTimer = null, moving = null;
+function startMove(x, y, z, btn) {
+  stopMove(true);
+  const s = parseFloat($('speed').value);
+  moving = { btn };
+  if (btn) btn.classList.add('held');
+  const send = () => ptz({ action: 'move', x: x * s, y: y * s, z: z * s });
+  send();
+  moveTimer = setInterval(send, 700);   // keep-alive; each move expires on the camera after 1 s
+}
+function stopMove(silent) {
+  if (!moving) return;
+  clearInterval(moveTimer); moveTimer = null;
+  if (moving.btn) moving.btn.classList.remove('held');
+  moving = null;
+  if (!silent) ptz({ action: 'stop' });
+}
+
+document.querySelectorAll('.pad button[data-x], .zoom button').forEach(b => {
+  const x = +(b.dataset.x || 0), y = +(b.dataset.y || 0), z = +(b.dataset.z || 0);
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); startMove(x, y, z, b); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => b.addEventListener(ev, () => stopMove()));
+});
+$('home').addEventListener('click', () => ptz({ action: 'home' }));
+window.addEventListener('blur', () => stopMove());
+
+const keys = { ArrowUp: [0, 1, 0], ArrowDown: [0, -1, 0], ArrowLeft: [-1, 0, 0], ArrowRight: [1, 0, 0],
+               '+': [0, 0, 1], '=': [0, 0, 1], '-': [0, 0, -1] };
+document.addEventListener('keydown', e => {
+  if (!focusId) return;
+  if (e.key === 'Escape') return closeFocus();
+  if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.metaKey && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); return saveSnapshot(); }
+  const c = cam(focusId);
+  if (keys[e.key] && c && c.ptz && me && me.ptz && e.target.tagName !== 'SELECT') {
+    e.preventDefault();
+    if (!e.repeat) startMove(...keys[e.key], null);
+  }
+});
+document.addEventListener('keyup', e => { if (keys[e.key]) stopMove(); });
+
+async function loadPresets(id) {
+  const sel = $('presets');
+  sel.innerHTML = '<option value="">Loading presets...</option>';
+  try {
+    const j = await (await fetch('/api/presets/' + encodeURIComponent(id), { cache: 'no-store' })).json();
+    if (focusId !== id) return;
+    sel.innerHTML = '<option value="">' + (j.presets && j.presets.length ? 'Presets...' : 'No presets saved') + '</option>';
+    (j.presets || []).forEach(p => { const o = document.createElement('option'); o.value = p.token; o.textContent = p.name; sel.appendChild(o); });
+  } catch (e) { sel.innerHTML = '<option value="">Presets unavailable</option>'; }
+}
+$('goto').addEventListener('click', () => { const v = $('presets').value; if (v) ptz({ action: 'preset', token: v }); });
+$('close').addEventListener('click', closeFocus);
+$('hdbtn').addEventListener('click', () => { hdOn = !hdOn; renderFocus(); restartFeed(); });
+$('lowbw').checked = lowBw();
+$('lowbw').addEventListener('change', e => { localStorage.setItem('camwall.lowbw', e.target.checked ? '1' : '0'); restartFeed(); });
+
+// ---------------------------------------------------------------- misc
+const size = localStorage.getItem('camwall.tile') || '360';
+$('size').value = size;
+document.documentElement.style.setProperty('--tile', size + 'px');
+$('size').addEventListener('input', e => {
+  document.documentElement.style.setProperty('--tile', e.target.value + 'px');
+  localStorage.setItem('camwall.tile', e.target.value);
+});
+setInterval(() => { $('sClock').textContent = new Date().toLocaleTimeString(); }, 1000);
+
+// Who is logged in decides the Settings link and PTZ controls.
+let me = null;
+async function loadMe() {
+  try {
+    me = await (await fetch('/api/me', { cache: 'no-store' })).json();
+    if (me.authRequired && !me.loggedIn) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); return; }
+    $('settingsLink').style.display = me.admin ? '' : 'none';
+    $('logout').style.display = me.authRequired ? '' : 'none';
+    $('sUser').textContent = me.authRequired ? me.user + ' (' + me.role + ')' : '';
+  } catch (e) { setTimeout(loadMe, 3000); }
+}
+$('logout').addEventListener('click', async () => {
+  await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  location.href = '/login';
+});
+$('vchoice').value = videoChoice();
+$('vchoice').addEventListener('change', e => { localStorage.setItem('camwall.video', e.target.value); showCodecs(); restartFeed(); });
+function showCodecs() {
+  $('sCodec').textContent = detectedCodecs.length ? 'decodes: ' + detectedCodecs.map(c => ({ av1: 'AV1', hevc: 'H.265', h264: 'H.264' })[c]).join(', ') : 'no video decoding';
+  $('sCodec').title = 'Hardware video decoding this device offers (most compact first)';
+}
+Promise.all([loadMe(), detectCodecs().then(c => { detectedCodecs = c; showCodecs(); })]).then(() => { refresh(); restartFeed(); });
+</script>
+</body>
+</html>

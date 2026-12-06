@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=CamWall
+Comment=Open the camera wall in your browser
+Exec=xdg-open http://localhost:8088/
+Icon=camera-web
+Terminal=false
+Categories=Network;Video;

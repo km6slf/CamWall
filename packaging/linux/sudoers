@@ -1,0 +1,3 @@
+# CamWall: lets the "camwall" service account update CamWall's own firewall rule (and nothing else) when an admin
+# changes Settings > Network. The helper validates every value it is given.
+camwall ALL=(root) NOPASSWD: /usr/lib/camwall/network-helper status, /usr/lib/camwall/network-helper apply /var/lib/camwall/data/network-request.txt

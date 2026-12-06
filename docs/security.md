@@ -1,0 +1,37 @@
+# Security
+
+CamWall is meant for private networks (home LAN, AREDN mesh, VPN). Please don't expose it directly to the
+internet; use a VPN (e.g. Tailscale or WireGuard) for remote access.
+
+## What protects what
+
+- **Accounts**: until the first admin account exists, only the CamWall computer itself can open CamWall. Admins
+  can do everything; viewers can watch (and optionally move PTZ cameras). Passwords are stored as PBKDF2 hashes
+  (100,000 rounds). Five wrong passwords lock that address out for two minutes. Logins last 30 days and end when
+  the password changes.
+- **Who may connect**: Settings > Network limits connections to chosen address ranges (default for new installs:
+  private ranges only). The operating system firewall rule uses the same ranges where CamWall manages it
+  (Windows Firewall, ufw, firewalld).
+- **Camera passwords** are encrypted (AES-256-GCM) with a key in `data/secret.key`, which is protected with
+  Windows DPAPI for the service account, or readable only by the service account on Linux/macOS. They are never
+  sent to browsers.
+- **Settings changes** must come as JSON from CamWall's own pages (a cross-site form can't send them), and the
+  login cookie is `SameSite=Strict` and `HttpOnly`. Pages can't be framed by other sites.
+- **Least privilege**: the service runs as a dedicated unprivileged account. The only privileged part is the
+  network helper, which can only change CamWall's own firewall rule, validates every value, and (on Windows) is
+  installed where normal users can't modify it. Details: [requirements](requirements.md#permissions-and-system-changes).
+- **Logs** record logins, failed logins, settings changes, snapshot downloads (who, which camera, from where) and
+  refused connections. Camera passwords are masked in ffmpeg messages.
+
+## Known limitations
+
+- **Plain HTTP.** On AREDN, amateur radio rules forbid encrypting traffic sent over RF links (see the
+  [AREDN guide](aredn.md#encryption-and-amateur-radio-rules)), so passwords travel unencrypted on the mesh. Use
+  CamWall-only passwords. For encrypted remote access, use a VPN.
+- Cameras with self-signed HTTPS certificates are accepted without verification (there is usually no other way).
+- CamWall trusts the AREDN node and the cameras on the network it is given.
+
+## Reporting a problem
+
+Please report security issues privately to the repository maintainers (GitHub: Security > Report a
+vulnerability) rather than in a public issue.

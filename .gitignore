@@ -1,0 +1,12 @@
+bin/
+obj/
+dist/
+*.user
+.vs/
+.vscode/
+# local test homes and runtime data: never commit accounts, camera passwords or keys
+devhome/
+data/
+config.json
+!config.example.json
+*.log

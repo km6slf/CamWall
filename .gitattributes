@@ -1,0 +1,17 @@
+# Store text with LF; check out each file with the line endings its platform needs.
+* text=auto
+
+# Linux / macOS / Docker files must keep LF even on Windows checkouts (they are run by sh, systemd, sudo, launchd)
+*.sh                     text eol=lf
+packaging/linux/**       text eol=lf
+packaging/macos/**       text eol=lf
+packaging/docker/**      text eol=lf
+
+# Windows scripts
+*.ps1                    text eol=crlf
+*.cmd                    text eol=crlf
+*.iss                    text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary

@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  if ! getent passwd camwall >/dev/null; then
+    adduser --system --group --home /var/lib/camwall --no-create-home --quiet camwall
+  fi
+  # GPU video encoding (VA-API / NVENC) needs the device groups
+  for g in video render; do getent group "$g" >/dev/null && adduser --quiet camwall "$g" || true; done
+  visudo -cf /etc/sudoers.d/camwall >/dev/null 2>&1 || echo "warning: /etc/sudoers.d/camwall was rejected by visudo; CamWall can't update the firewall itself"
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable camwall >/dev/null
+    systemctl restart camwall
+  fi
+  echo "CamWall is running: open http://localhost:8088/ on this computer to create the admin account."
+  command -v ffmpeg >/dev/null || echo "Tip: 'sudo apt install ffmpeg' enables live video and snapshot stamps."
+fi
+exit 0

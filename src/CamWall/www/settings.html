@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Camera Wall - Settings</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#2d333b; --text:#e6edf3; --muted:#8b949e;
+          --live:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI",system-ui,sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:8px 14px; background:var(--panel);
+           border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .spacer { flex:1; }
+  .muted, .stat { color:var(--muted); font-size:13px; }
+  nav { display:flex; gap:2px; padding:0 14px; border-bottom:1px solid var(--line); background:var(--panel); flex-wrap:wrap; }
+  nav a { color:var(--muted); text-decoration:none; padding:9px 14px; border-bottom:2px solid transparent; }
+  nav a.on { color:var(--text); border-bottom-color:var(--accent); }
+  nav a:hover { color:var(--text); }
+  main { max-width:1150px; margin:0 auto; padding:16px 14px 60px; }
+  section.tab { display:none; }
+  section.tab.on { display:block; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
+  .card h2 { font-size:15px; margin:0 0 4px; }
+  .card > p.muted { margin:0 0 12px; }
+  .btn { background:#21262d; border:1px solid var(--line); color:var(--text); border-radius:6px; padding:6px 12px;
+         cursor:pointer; font:inherit; white-space:nowrap; text-decoration:none; display:inline-block; }
+  .btn:hover { border-color:var(--accent); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#000; font-weight:600; }
+  .btn.danger:hover { border-color:var(--bad); color:var(--bad); }
+  .btn.small { padding:2px 8px; font-size:12px; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  input, select, textarea { background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px;
+         padding:6px 8px; font:inherit; }
+  input:focus, select:focus, textarea:focus { outline:none; border-color:var(--accent); }
+  input[type=checkbox] { accent-color:var(--accent); }
+  .form { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; }
+  .form label { display:flex; flex-direction:column; gap:3px; color:var(--muted); font-size:12px; }
+  .form label.check { flex-direction:row; align-items:center; gap:6px; font-size:13px; color:var(--text); padding-bottom:7px; }
+  .grow { flex:1; min-width:200px; }
+  .grow input, .grow textarea { width:100%; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; color:var(--muted); font-weight:600; font-size:12px; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td { padding:7px 8px; border-bottom:1px solid #21262d; vertical-align:top; }
+  td.actions { white-space:nowrap; text-align:right; }
+  tr.edit td { background:#0d1117; }
+  .pill { font-size:11px; font-weight:700; padding:1px 6px; border-radius:3px; letter-spacing:.04em; }
+  .pill.live { background:var(--live); color:#04260f; }
+  .pill.unstable { background:var(--warn); color:#2b1d00; }
+  .pill.offline { background:var(--bad); color:#fff; }
+  .tag { font-size:11px; color:var(--muted); border:1px solid #444c56; padding:0 5px; border-radius:3px; margin-right:4px; white-space:nowrap; }
+  .tag.cam { color:var(--live); border-color:var(--live); }
+  .msg { min-height:18px; font-size:13px; margin-top:8px; }
+  .msg.err { color:var(--bad); }
+  .msg.ok { color:var(--live); }
+  .warnbox { border:1px solid var(--warn); background:rgba(210,153,34,.1); border-radius:6px; padding:10px 12px; margin-bottom:12px; }
+  pre.log { background:#0d1117; border:1px solid var(--line); border-radius:6px; padding:10px; max-height:240px; overflow:auto;
+            font:12px/1.5 Consolas,monospace; white-space:pre-wrap; margin:12px 0 0; display:none; }
+  .result { border:1px solid var(--line); border-radius:8px; padding:14px; margin-top:12px; display:none; }
+  .result.good { border-color:var(--live); }
+  .result.bad { border-color:var(--bad); }
+  dl.kv { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:8px 0 12px; }
+  dl.kv dt { color:var(--muted); }
+  dl.kv dd { margin:0; word-break:break-all; }
+  .bar { height:6px; background:#21262d; border-radius:3px; overflow:hidden; margin-top:12px; display:none; }
+  .bar div { height:100%; background:var(--accent); width:0; transition:width .3s; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  .chip { font-size:12px; border:1px solid var(--line); border-radius:12px; padding:2px 10px; cursor:pointer; color:var(--muted); background:none; font-family:inherit; }
+  .chip:hover { color:var(--text); border-color:var(--accent); }
+  .mono { font-family:Consolas,monospace; font-size:12px; }
+  .empty { color:var(--muted); padding:14px 8px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:850px) { .two { grid-template-columns:1fr; } td, th { padding:5px 4px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Camera Wall · Settings</h1>
+  <a class="btn" href="/">&larr; Back to the wall</a>
+  <span class="spacer"></span>
+  <span class="stat" id="who"></span>
+  <button class="btn" id="logout" style="display:none">Log out</button>
+</header>
+<nav id="nav">
+  <a href="#cameras" data-tab="cameras">Cameras</a>
+  <a href="#find" data-tab="find">Find cameras</a>
+  <a href="#logins" data-tab="logins">Camera logins</a>
+  <a href="#users" data-tab="users">Users</a>
+  <a href="#network" data-tab="network">Network</a>
+</nav>
+<main>
+  <div id="openWarn" class="warnbox" style="display:none">
+    <b>No user accounts yet:</b> anyone who can open this page can change settings and control cameras.
+    <a href="#users" style="color:var(--accent)">Create an admin account</a> to require a login.
+  </div>
+
+  <!-- ============================================================ Cameras -->
+  <section class="tab" id="tab-cameras">
+    <div class="card">
+      <h2>Cameras on the wall</h2>
+      <p class="muted">Cameras found on the mesh or added here. Removing a mesh camera also hides it from mesh discovery (restore it under Network).</p>
+      <table>
+        <thead><tr><th>Name</th><th>Address</th><th>Found by</th><th>Speed</th><th>PTZ</th><th>Status</th><th></th></tr></thead>
+        <tbody id="camRows"></tbody>
+      </table>
+      <div class="msg" id="camMsg"></div>
+      <p style="margin:12px 0 0"><a class="btn primary" href="#find">+ Find and add cameras</a></p>
+    </div>
+  </section>
+
+  <!-- ============================================================ Find cameras -->
+  <section class="tab" id="tab-find">
+    <div class="card">
+      <h2>Inspect a camera</h2>
+      <p class="muted">Enter an IP address or host name (add <span class="mono">:port</span> if the camera uses an unusual port). CamWall checks its ports, talks ONVIF, reads the model, streams and PTZ support, and finds a working snapshot.</p>
+      <form class="form" id="inspectForm">
+        <label class="grow">Address <input id="iHost" placeholder="192.168.1.64 or TCR-Cam-1" required></label>
+        <label>User name <input id="iUser" placeholder="saved logins" autocomplete="off" size="12"></label>
+        <label>Password <input id="iPass" type="password" autocomplete="new-password" size="12"></label>
+        <button class="btn primary" id="iGo">Inspect</button>
+      </form>
+      <div class="muted" style="font-size:12px;margin-top:6px">Leave the login blank to try the saved <a href="#logins" style="color:var(--accent)">camera logins</a> in order.</div>
+      <pre class="log" id="iLog"></pre>
+      <div class="result" id="iResult"></div>
+    </div>
+
+    <div class="card">
+      <h2>Scan the network</h2>
+      <p class="muted">Looks for devices with camera ports open (web, RTSP, ONVIF, and common vendor ports) and asks ONVIF cameras on this computer's networks to announce themselves.</p>
+      <form class="form" id="scanForm">
+        <label class="grow">Addresses to scan <input id="sRange" placeholder="192.168.1.0/24  or  192.168.1.10-60" required></label>
+        <label class="check"><input type="checkbox" id="sSlow"> Slow network (mesh, VPN, radio links)</label>
+        <label class="check"><input type="checkbox" id="sWsd" checked> ONVIF discovery broadcast</label>
+        <button class="btn primary" id="sGo">Scan</button>
+        <button class="btn" type="button" id="sStop" style="display:none">Stop</button>
+      </form>
+      <div class="chips" id="subnets"></div>
+      <div class="bar" id="sBar"><div></div></div>
+      <div class="muted" id="sStatus" style="margin-top:8px"></div>
+      <div id="sResults" style="display:none;margin-top:12px">
+        <label class="muted" style="display:flex;gap:6px;align-items:center;margin-bottom:6px"><input type="checkbox" id="sAll"> Show devices that don't look like cameras</label>
+        <table>
+          <thead><tr><th>Address</th><th>Name</th><th>Device</th><th>Open ports</th><th>Clues</th><th></th></tr></thead>
+          <tbody id="sRows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Add by URL</h2>
+      <p class="muted">For cameras without ONVIF: an address that returns a JPEG picture (like <span class="mono">http://192.168.1.50/cgi-bin/snapshot.cgi</span>)
+        and/or a live MJPEG stream (like <span class="mono">http://192.168.1.50:8080/video</span>). No PTZ.</p>
+      <form class="form" id="urlForm">
+        <label>Name <input id="uName" required size="16"></label>
+        <label class="grow">Snapshot URL <input id="uSnap" placeholder="http://..."></label>
+        <label class="grow">Live MJPEG URL <input id="uMjpeg" placeholder="http://..."></label>
+        <label class="grow">HD snapshot URL (optional) <input id="uHd" placeholder="http://..."></label>
+        <label>User name <input id="uUser" autocomplete="off" size="10"></label>
+        <label>Password <input id="uPass" type="password" autocomplete="new-password" size="10"></label>
+        <button class="btn primary" id="uGo">Test and add</button>
+      </form>
+      <div class="msg" id="uMsg"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ Camera logins -->
+  <section class="tab" id="tab-logins">
+    <div class="card">
+      <h2>Camera logins</h2>
+      <p class="muted">The user names and passwords your cameras use. New cameras (from the mesh or from Inspect) are tried with these in order until one works.
+        Each wrong try counts toward a camera's lockout limit, so keep the most common login first and the list short.</p>
+      <table>
+        <thead><tr><th style="width:40px">#</th><th>User name</th><th>Password</th><th></th></tr></thead>
+        <tbody id="loginRows"></tbody>
+      </table>
+      <form class="form" id="loginForm" style="margin-top:12px">
+        <label>User name <input id="lUser" required autocomplete="off" placeholder="admin"></label>
+        <label>Password <input id="lPass" type="password" autocomplete="new-password"></label>
+        <button class="btn primary">Add login</button>
+      </form>
+      <div class="msg" id="loginMsg"></div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0">Passwords are stored encrypted for the Windows account that runs CamWall, and are never sent back to the browser.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ Users -->
+  <section class="tab" id="tab-users">
+    <div class="card">
+      <h2>Users</h2>
+      <p class="muted"><b>Admins</b> can do everything, including this Settings page. <b>Viewers</b> can watch the wall; tick "PTZ" to also let them move cameras.
+        While there are no accounts, CamWall is open to anyone who can reach it.</p>
+      <table>
+        <thead><tr><th>User name</th><th>Role</th><th>PTZ</th><th>New password</th><th></th></tr></thead>
+        <tbody id="userRows"></tbody>
+      </table>
+      <div class="msg" id="userMsg"></div>
+    </div>
+    <div class="card">
+      <h2>Add a user</h2>
+      <form class="form" id="userForm">
+        <label>User name <input id="nName" required autocomplete="off"></label>
+        <label>Password <input id="nPass" type="password" required autocomplete="new-password" minlength="6"></label>
+        <label>Repeat password <input id="nPass2" type="password" required autocomplete="new-password" minlength="6"></label>
+        <label>Role <select id="nRole"><option value="viewer">Viewer</option><option value="admin">Admin</option></select></label>
+        <label class="check"><input type="checkbox" id="nPtz"> Can control PTZ</label>
+        <button class="btn primary">Add user</button>
+      </form>
+      <div class="msg" id="nMsg"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ Network -->
+  <section class="tab" id="tab-network">
+    <div class="two">
+      <div class="card">
+        <h2>AREDN mesh discovery</h2>
+        <p class="muted">Reads the host list from an AREDN mesh node every minute and adds any camera it can log into. Turn this off if you're not on a mesh.</p>
+        <form class="form" id="netForm" style="flex-direction:column;align-items:stretch">
+          <label class="check"><input type="checkbox" id="gMesh"> Discover cameras on the AREDN mesh</label>
+          <label>Mesh node addresses (one per line, tried in order) <textarea id="gNodes" rows="3"></textarea></label>
+          <div class="muted" id="gNodeStatus" style="font-size:12px"></div>
+          <label>Skip mesh hosts whose names match (pattern) <input id="gExclude" placeholder="e.g. (?i)router|nanostation"></label>
+          <label>Treat as fixed (no PTZ) when the name matches (pattern) <input id="gNoPtz"></label>
+          <label>Wall refresh interval (milliseconds) <input id="gGrid" type="number" min="500" max="60000" step="100"></label>
+          <div><button class="btn primary">Save</button></div>
+        </form>
+        <div class="msg" id="netMsg"></div>
+      </div>
+      <div class="card">
+        <h2>Hidden mesh hosts</h2>
+        <p class="muted">Mesh cameras you removed. Discovery skips them until restored.</p>
+        <table><tbody id="ignRows"></tbody></table>
+        <div class="msg" id="ignMsg"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Video encoding</h2>
+      <p class="muted">For <b>Live</b> cameras, CamWall converts the camera's stream to the most compact format each viewer's device decodes in hardware
+        (AV1, then H.265, then H.264), using this computer's graphics hardware. Viewers that can't decode video get pictures.</p>
+      <dl class="kv" id="videoInfo"></dl>
+      <table><thead><tr><th>Camera</th><th>Size</th><th>Format</th><th>Encoder</th><th>From camera</th><th>Viewers</th><th>Bitrate</th></tr></thead>
+        <tbody id="videoRows"></tbody></table>
+    </div>
+    <div class="card">
+      <h2>Network access</h2>
+      <p class="muted" id="listenInfo"></p>
+      <form id="accessForm" class="form" style="flex-direction:column;align-items:stretch;gap:12px">
+        <div>
+          <label class="check"><input type="radio" name="access" value="local"> Only this computer</label>
+          <label class="check"><input type="radio" name="access" value="network"> This computer and other devices</label>
+        </div>
+        <div id="netOpts" style="display:flex;flex-direction:column;gap:12px">
+          <div>
+            <div class="muted" style="font-size:12px;margin-bottom:4px">Who may connect</div>
+            <label class="check"><input type="radio" name="scope" value="any"> Any address (on the network types below)</label>
+            <label class="check"><input type="radio" name="scope" value="list"> Only these networks:</label>
+            <div id="netList" style="margin:4px 0 0 24px;display:flex;flex-direction:column;gap:2px"></div>
+            <label style="margin:6px 0 0 24px">Other addresses or ranges, comma separated (e.g. 44.0.0.0/8, 192.168.50.20)
+              <input id="netCustom" class="mono" placeholder="(none)"></label>
+          </div>
+          <div id="profBox">
+            <div class="muted" style="font-size:12px;margin-bottom:4px">Network types Windows lets in (set per network in Windows Settings &gt; Network)</div>
+            <label class="check"><input type="checkbox" name="prof" value="Private"> Private (home, mesh, VPN)</label>
+            <label class="check"><input type="checkbox" name="prof" value="Domain"> Domain (work networks)</label>
+            <label class="check"><input type="checkbox" name="prof" value="Public"> Public <span class="muted">(caf&eacute;s, hotels: not recommended)</span></label>
+          </div>
+          <label style="max-width:160px">Port <input id="netPort" type="number" min="1" max="65535"></label>
+        </div>
+        <div><button class="btn primary">Save</button></div>
+      </form>
+      <div class="msg" id="accessMsg"></div>
+      <dl class="kv" id="netStatus" style="margin-top:12px"></dl>
+      <div id="netActions" class="row" style="gap:8px;flex-wrap:wrap"></div>
+      <pre class="log" id="netLog"></pre>
+    </div>
+    <div class="card">
+      <h2>AREDN mesh setup</h2>
+      <p class="muted">Checks what mesh users need to reach this CamWall, and lists the values to enter on your AREDN node. CamWall never changes the node itself.
+        <button class="btn small" type="button" id="arednRefresh">Check again</button></p>
+      <div id="arednBox"><span class="muted">Open this tab to check.</span></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+let S = null, me = null;
+
+async function api(path, body) {
+  const opt = body === undefined ? { cache: 'no-store' }
+    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const r = await fetch('/api/admin/' + path, opt);
+  if (r.status === 401) { location.href = '/login'; throw new Error('Please log in again.'); }
+  let j;
+  try { j = await r.json(); } catch (e) { throw new Error('Server error (' + r.status + ')'); }
+  if (!j.ok) throw new Error(j.error || 'Failed');
+  return j;
+}
+function say(id, text, ok) { const m = $(id); m.textContent = text || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+async function act(msgId, fn, okText) {
+  say(msgId, '');
+  try { await fn(); if (okText) say(msgId, okText, true); await load(); return true; }
+  catch (e) { say(msgId, e.message); return false; }
+}
+
+// ---------------------------------------------------------------- tabs
+let arednLoaded = false;
+function showTab() {
+  const t = (location.hash || '#cameras').slice(1);
+  const tab = $('tab-' + t) ? t : 'cameras';
+  if (tab === 'network' && !arednLoaded && S) { arednLoaded = true; loadAredn(); }
+  document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + tab));
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+}
+window.addEventListener('hashchange', showTab);
+
+// ---------------------------------------------------------------- load + render
+async function load() {
+  S = await api('settings');
+  $('openWarn').style.display = S.authRequired ? 'none' : '';
+  renderCameras(); renderLogins(); renderUsers(); renderNetwork(); renderSubnets();
+}
+
+const originLabel = c => c.origin === 'mesh' ? 'mesh' + (c.meshName && c.meshName !== c.name ? ' (' + c.meshName + ')' : '') : 'added here';
+const SPEEDS = { mesh: 'Mesh-friendly', fast: 'Fast snapshots', live: 'Live' };
+const SPEED_HELP = 'Mesh-friendly: a picture every few seconds (best for radio links). Fast: pictures back to back while someone watches. ' +
+  'Live: the camera\'s live stream while someone watches (video when the viewer\'s device supports it, otherwise MJPEG), falling back to fast snapshots.';
+function speedSelect(name, val) {
+  return '<label title="' + esc(SPEED_HELP) + '">Speed <select name="' + name + '">' + Object.keys(SPEEDS).map(k =>
+    '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + SPEEDS[k] + '</option>').join('') + '</select></label>';
+}
+// "Sub · 640×360 · H.264 · live  (camera calls it “fluent”)"
+function streamText(s) {
+  const raw = s.name && s.name !== s.key && !/^(wall|full screen|snapshot|live)$/.test(s.name) ? s.name : (s.key && !/^(s|snap|mjpeg)\d*$|^(wall|full)$/.test(s.key) ? s.key : '');
+  return s.label + (raw ? '  (camera calls it “' + raw + '”)' : '');
+}
+function streamSelect(name, streams, sel) {
+  return '<select name="' + name + '">' + streams.filter(s => s.snapshot || s.mjpeg).map(s =>
+    '<option value="' + esc(s.key) + '"' + (s.key === sel ? ' selected' : '') + '>' + esc(streamText(s)) + '</option>').join('') + '</select>';
+}
+function rateText(c) { return c.status !== 'live' ? '' : c.fps >= 1 ? Math.round(c.fps) + ' fps' : c.fps > 0 ? (1 / c.fps).toFixed(0) + 's/frame' : ''; }
+
+let editing = null;
+function renderCameras() {
+  const rows = S.cameras.map(c => {
+    let h = '<tr><td><b>' + esc(c.name) + '</b></td><td class="mono">' + esc(c.host) + '</td><td>' + esc(originLabel(c)) +
+      ' <span class="tag">' + esc(c.source || '') + '</span></td><td>' + esc(SPEEDS[c.speed] || c.speed) +
+      (c.live ? ' <span class="tag cam">streaming</span>' : '') + ' <span class="muted">' + esc(rateText(c)) + '</span></td><td>' +
+      (c.ptz ? 'yes' : c.ptzAvailable ? 'off' : '-') + '</td><td><span class="pill ' + c.status + '">' + c.status.toUpperCase() + '</span></td>' +
+      '<td class="actions"><button class="btn small" data-copylink="' + esc(c.id) + '" title="Copy a link that opens this camera directly">Link</button> ' +
+      '<button class="btn small" data-edit="' + esc(c.id) + '">Edit</button> ' +
+      '<button class="btn small danger" data-remove="' + esc(c.id) + '">Remove</button></td></tr>';
+    if (editing === c.id) h += '<tr class="edit"><td colspan="7"><form class="form" data-save="' + esc(c.id) + '">' +
+      '<label>Name <input name="name" value="' + esc(c.name) + '" required size="16"></label>' +
+      '<label>Login user <input name="user" value="' + esc(c.user || '') + '" size="10" autocomplete="off"></label>' +
+      '<label>New password <input name="password" type="password" placeholder="unchanged" size="10" autocomplete="new-password"></label>' +
+      speedSelect('speed', c.speed) +
+      '<label class="check"><input type="checkbox" name="ptz"' + (c.ptz ? ' checked' : '') + (c.ptzAvailable ? '' : ' disabled') + '> PTZ controls</label>' +
+      '<div style="width:100%;display:flex;gap:10px;flex-wrap:wrap">' +
+        '<label class="grow">Picture on the wall ' + streamSelect('wallStream', c.streams, c.wallStream) + '</label>' +
+        '<label class="grow">Picture full screen ' + streamSelect('focusStream', c.streams, c.focusStream) + '</label></div>' +
+      '<details style="width:100%"><summary class="muted" style="cursor:pointer">Addresses (filled in from the stream choice; edit for unusual cameras)</summary>' +
+        '<div class="form" style="margin-top:8px">' +
+        '<label class="grow">Wall snapshot URL <input name="gridSnap" value="' + esc(c.gridSnap || '') + '" class="mono" placeholder="(none)"></label>' +
+        '<label class="grow">Wall live MJPEG URL <input name="gridMjpeg" value="' + esc(c.gridMjpeg || '') + '" class="mono" placeholder="(none)"></label>' +
+        '<label class="grow">Full-screen snapshot URL <input name="hiSnap" value="' + esc(c.hiSnap || '') + '" class="mono" placeholder="(same as wall)"></label>' +
+        '<label class="grow">Full-screen live MJPEG URL <input name="hiMjpeg" value="' + esc(c.hiMjpeg || '') + '" class="mono" placeholder="(same as wall)"></label>' +
+        '</div></details>' +
+      '<button class="btn primary">Save</button> <button class="btn" type="button" data-cancel>Cancel</button> ' +
+      '<button class="btn" type="button" data-recheck="' + esc(c.id) + '" title="Inspect the camera again to find its streams (main, sub, live...)">Re-check streams</button>' +
+      '<div class="muted" style="width:100%">Direct link: <span class="mono">' + esc(location.origin + '/?cam=' + encodeURIComponent(c.id)) + '</span> ' +
+        '· to advertise it as an AREDN service, use port ' + esc((S.browserUrl.match(/:(\d+)\//) || [, '80'])[1]) + ' and path <span class="mono">/?cam=' + esc(encodeURIComponent(c.id)) + '</span>' +
+        ' (renaming the camera keeps the link working)</div>' +
+      (c.error ? '<div class="muted" style="width:100%">Last error: ' + esc(c.error) + '</div>' : '') + '</form></td></tr>';
+    return h;
+  });
+  $('camRows').innerHTML = rows.join('') || '<tr><td colspan="7" class="empty">No cameras yet. Use <a href="#find" style="color:var(--accent)">Find cameras</a> to add some.</td></tr>';
+}
+// Picking a stream fills in its addresses.
+$('camRows').addEventListener('change', e => {
+  const f = e.target.form;
+  if (!f || (e.target.name !== 'wallStream' && e.target.name !== 'focusStream')) return;
+  const c = S.cameras.find(x => x.id === f.dataset.save);
+  const w = c.streams.find(s => s.key === f.elements.wallStream.value), fs = c.streams.find(s => s.key === f.elements.focusStream.value) || w;
+  f.elements.gridSnap.value = w.snapshot || ''; f.elements.gridMjpeg.value = w.mjpeg || '';
+  const same = fs === w || (fs.snapshot === w.snapshot && fs.mjpeg === w.mjpeg);
+  f.elements.hiSnap.value = same ? '' : fs.snapshot || ''; f.elements.hiMjpeg.value = same ? '' : fs.mjpeg || '';
+});
+$('camRows').addEventListener('click', async e => {
+  const t = e.target;
+  if (t.dataset.edit) { editing = editing === t.dataset.edit ? null : t.dataset.edit; renderCameras(); }
+  else if (t.dataset.cancel !== undefined) { editing = null; renderCameras(); }
+  else if (t.dataset.copylink) {
+    const link = location.origin + '/?cam=' + encodeURIComponent(t.dataset.copylink);
+    say('camMsg', (await copyText(link)) ? 'Link copied: ' + link : 'Copy this link: ' + link, true);
+  }
+  else if (t.dataset.recheck) {
+    const c = S.cameras.find(x => x.id === t.dataset.recheck);
+    t.disabled = true;
+    say('camMsg', 'Checking ' + c.name + ' for streams (this can take up to a minute)...', true);
+    try {
+      const st = await api('inspect', { host: c.host, cameraId: c.id });
+      const j = await poll(st.data.job, j => say('camMsg', j.log[j.log.length - 1] || '...', true));
+      if (j.error) throw new Error(j.error);
+      await api('camera-streams', { id: c.id, job: st.data.job });
+      const n = (j.result.streams || []).length, live = (j.result.streams || []).filter(s => s.mjpeg).length;
+      say('camMsg', 'Found ' + n + ' stream(s)' + (live ? ', ' + live + ' with live video' : '') + '.', true);
+      await load();
+    } catch (err) { say('camMsg', err.message); t.disabled = false; }
+  }
+  else if (t.dataset.remove) {
+    const c = S.cameras.find(x => x.id === t.dataset.remove);
+    if (!confirm('Remove "' + c.name + '" from the wall?' + (c.origin === 'mesh' ? '\n\nIt will also be hidden from mesh discovery (you can restore it under Network).' : ''))) return;
+    await act('camMsg', () => api('camera-remove', { id: c.id }), 'Removed ' + c.name + '.');
+  }
+});
+$('camRows').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target, v = n => f.elements[n].value;
+  const body = { id: f.dataset.save, name: v('name'), user: v('user'), speed: v('speed'), ptz: f.elements.ptz.checked,
+                 wallStream: v('wallStream'), focusStream: v('focusStream'),
+                 gridSnap: v('gridSnap'), gridMjpeg: v('gridMjpeg'), hiSnap: v('hiSnap'), hiMjpeg: v('hiMjpeg') };
+  if (v('password')) body.password = v('password');
+  if (await act('camMsg', () => api('camera-update', body), 'Saved.')) { editing = null; renderCameras(); }
+});
+
+// Clipboard API only works on https or localhost; on a LAN address fall back to the old copy command.
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) {}
+  const t = document.createElement('textarea');
+  t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+  document.body.appendChild(t); t.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  t.remove();
+  return ok;
+}
+
+// ---------------------------------------------------------------- jobs (inspect / scan run on the server; we poll)
+async function poll(id, onTick) {
+  for (;;) {
+    const r = await fetch('/api/admin/job?id=' + encodeURIComponent(id), { cache: 'no-store' });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error);
+    onTick(j);
+    if (j.done) return j;
+    await new Promise(res => setTimeout(res, 700));
+  }
+}
+
+// ---------------------------------------------------------------- inspect
+let inspectJob = null;
+$('inspectForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  runInspect($('iHost').value, $('iUser').value, $('iPass').value);
+});
+async function runInspect(host, user, pass) {
+  const log = $('iLog'), res = $('iResult');
+  $('iGo').disabled = true;
+  log.style.display = 'block'; log.textContent = 'Starting...';
+  res.style.display = 'none';
+  try {
+    const st = await api('inspect', { host, user, password: pass });
+    inspectJob = st.data.job;
+    const j = await poll(inspectJob, j => { log.textContent = j.log.join('\n'); log.scrollTop = log.scrollHeight; });
+    showInspect(j);
+  } catch (err) { log.textContent += '\n' + err.message; }
+  $('iGo').disabled = false;
+}
+function showInspect(j) {
+  const r = j.result || {}, res = $('iResult');
+  res.style.display = 'block';
+  if (j.error || !r.ok) {
+    res.className = 'result bad';
+    res.innerHTML = '<b>' + esc(j.error || 'No camera found.') + '</b>';
+    return;
+  }
+  res.className = 'result good';
+  const streams = r.streams || [];
+  const profiles = streams.map(s => '<tr><td><b>' + esc(s.role) + '</b></td><td>' + esc(s.width ? s.width + '×' + s.height : '?') +
+    (s.encoding ? ' · ' + esc(s.encoding) : '') + '</td><td>' + esc(s.name || s.key) + '</td><td>' +
+    (s.snapshot ? 'yes' + (s.snapKB ? ' (' + s.snapKB + ' KB)' : '') : '-') + '</td><td>' + (s.mjpeg ? '<span class="tag cam">yes</span>' : '-') +
+    '</td><td class="mono">' + esc(s.rtsp || '') + '</td></tr>').join('');
+  const device = [r.manufacturer, r.model].filter(Boolean).join(' ');
+  res.innerHTML =
+    '<b>Camera found' + (r.knownAs ? ' (already on the wall as "' + esc(r.knownAs) + '")' : '') + '</b>' +
+    '<dl class="kv">' +
+      (device ? '<dt>Device</dt><dd>' + esc(device) + (r.firmware ? ' · firmware ' + esc(r.firmware) : '') + '</dd>' : '') +
+      '<dt>Address</dt><dd>' + esc(r.host) + (r.ip && r.ip !== r.host ? ' (' + esc(r.ip) + ')' : '') + '</dd>' +
+      '<dt>Open ports</dt><dd>' + esc((r.openPorts || []).join(', ')) + '</dd>' +
+      '<dt>Connected by</dt><dd>' + esc(r.source) + ', login ' + esc(r.user || '(none)') + '</dd>' +
+      '<dt>PTZ</dt><dd>' + (r.ptzAvailable ? 'yes' : 'no (fixed camera)') + '</dd>' +
+      '<dt>Live video</dt><dd>' + (streams.some(s => s.mjpeg) ? 'yes (MJPEG)' : streams.some(s => s.rtsp) ? 'RTSP only (shown as video when CamWall\'s encoder is available)' : 'no: snapshots only') + '</dd>' +
+    '</dl>' +
+    (profiles ? '<table style="margin-bottom:12px"><thead><tr><th>Stream</th><th>Size · codec</th><th>Camera calls it</th><th>Snapshot</th><th>Live MJPEG</th><th>RTSP video</th></tr></thead><tbody>' + profiles + '</tbody></table>' : '') +
+    (r.knownAs ? '' :
+    '<form class="form" id="addForm"><label>Name on the wall <input id="aName" required size="24" value="' + esc(r.suggestedName || r.host) + '"></label>' +
+    speedSelect('aSpeed', r.suggestedSpeed) +
+    (streams.length > 1 ? '<label>On the wall ' + streamSelect('aWall', streams, r.wallStream) + '</label>' +
+                          '<label>Full screen ' + streamSelect('aFull', streams, r.focusStream) + '</label>' : '') +
+    (r.ptzAvailable ? '<label class="check"><input type="checkbox" id="aPtz" checked> PTZ controls</label>' : '') +
+    '<button class="btn primary">Add to wall</button></form><div class="msg" id="aMsg"></div>');
+  const f = $('addForm');
+  if (f) f.addEventListener('submit', async e => {
+    e.preventDefault();
+    const el = f.elements;
+    const ok = await act('aMsg', () => api('camera-add', { job: inspectJob, name: $('aName').value, ptz: $('aPtz') ? $('aPtz').checked : false,
+                                                           speed: el.aSpeed.value, wallStream: el.aWall ? el.aWall.value : undefined,
+                                                           focusStream: el.aFull ? el.aFull.value : undefined }),
+                         'Added. It will appear on the wall within a few seconds.');
+    if (ok) f.querySelector('button').disabled = true;
+  });
+}
+
+// ---------------------------------------------------------------- scan
+let scanJob = null, scanHosts = [];
+function renderSubnets() {
+  const box = $('subnets');
+  box.innerHTML = (S.localSubnets || []).map(s => '<button class="chip" type="button" data-range="' + esc(s.range) + '" title="' +
+    esc(s.adapter + ' (' + s.address + ')') + '">' + esc(s.range) + '</button>').join('');
+  if (!$('sRange').value && S.localSubnets && S.localSubnets.length) $('sRange').value = S.localSubnets[0].range;
+}
+$('subnets').addEventListener('click', e => { if (e.target.dataset.range) $('sRange').value = e.target.dataset.range; });
+$('scanForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('sGo').disabled = true; $('sStop').style.display = '';
+  $('sBar').style.display = 'block'; $('sBar').firstChild.style.width = '0';
+  $('sResults').style.display = 'none'; $('sStatus').textContent = 'Starting...';
+  try {
+    const st = await api('scan', { range: $('sRange').value, slow: $('sSlow').checked, wsd: $('sWsd').checked });
+    scanJob = st.data.job;
+    const j = await poll(scanJob, j => {
+      $('sBar').firstChild.style.width = (j.total ? Math.round(100 * j.progress / j.total) : 0) + '%';
+      $('sStatus').textContent = j.log[j.log.length - 1] || '';
+    });
+    if (j.error) throw new Error(j.error);
+    scanHosts = j.result.hosts;
+    renderScan();
+  } catch (err) { $('sStatus').textContent = err.message; }
+  $('sGo').disabled = false; $('sStop').style.display = 'none'; $('sBar').style.display = 'none';
+});
+$('sStop').addEventListener('click', () => { if (scanJob) api('cancel', { job: scanJob }).catch(() => {}); });
+$('sAll').addEventListener('change', renderScan);
+function renderScan() {
+  const all = $('sAll').checked;
+  const list = scanHosts.filter(h => all || h.likely);
+  $('sResults').style.display = 'block';
+  $('sRows').innerHTML = list.map(h => {
+    const target = h.onvifPort && h.onvifPort !== 80 ? h.ip + ':' + h.onvifPort : h.ip;
+    return '<tr><td class="mono">' + esc(h.ip) + '</td><td>' + esc(h.name || '') + '</td><td>' + esc(h.device || '') + '</td><td class="mono">' +
+      esc(h.ports.join(', ')) + '</td><td>' + (h.likely ? '<span class="tag cam">camera?</span>' : '') + esc(h.hints.join('; ')) + '</td><td class="actions">' +
+      (h.knownAs ? '<span class="muted">on wall: ' + esc(h.knownAs) + '</span>'
+                 : '<button class="btn small primary" data-inspect="' + esc(target) + '">Inspect</button>') + '</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="empty">' + (scanHosts.length ? 'No likely cameras. Tick "Show devices that don\'t look like cameras" to see the ' + scanHosts.length + ' other device(s).' : 'Nothing answered on camera ports in that range.') + '</td></tr>';
+}
+$('sRows').addEventListener('click', e => {
+  const t = e.target.dataset.inspect;
+  if (!t) return;
+  $('iHost').value = t;
+  $('inspectForm').scrollIntoView({ behavior: 'smooth' });
+  runInspect(t, $('iUser').value, $('iPass').value);
+});
+
+// ---------------------------------------------------------------- add by URL
+$('urlForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('uGo').disabled = true; say('uMsg', 'Testing...', true);
+  const ok = await act('uMsg', () => api('camera-add-url', { name: $('uName').value, snapUrl: $('uSnap').value, hdUrl: $('uHd').value, mjpegUrl: $('uMjpeg').value,
+                                                            user: $('uUser').value, password: $('uPass').value }), 'Added.');
+  if (ok) $('urlForm').reset();
+  $('uGo').disabled = false;
+});
+
+// ---------------------------------------------------------------- camera logins
+function renderLogins() {
+  const n = S.cameraLogins.length;
+  $('loginRows').innerHTML = S.cameraLogins.map((l, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(l.user) + '</td><td>' +
+    (l.hasPassword ? '••••••' : '<span class="muted">(blank)</span>') + '</td><td class="actions">' +
+    '<button class="btn small" data-move="' + i + '" data-dir="-1"' + (i === 0 ? ' disabled' : '') + '>&uarr;</button> ' +
+    '<button class="btn small" data-move="' + i + '" data-dir="1"' + (i === n - 1 ? ' disabled' : '') + '>&darr;</button> ' +
+    '<button class="btn small danger" data-del="' + i + '">Delete</button></td></tr>').join('') ||
+    '<tr><td colspan="4" class="empty">No camera logins saved. Add the user name and password your cameras use.</td></tr>';
+}
+$('loginRows').addEventListener('click', e => {
+  const t = e.target;
+  if (t.dataset.move) act('loginMsg', () => api('logins', { action: 'move', index: +t.dataset.move, dir: +t.dataset.dir }));
+  else if (t.dataset.del && confirm('Delete this camera login?')) act('loginMsg', () => api('logins', { action: 'delete', index: +t.dataset.del }), 'Deleted.');
+});
+$('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (await act('loginMsg', () => api('logins', { action: 'add', user: $('lUser').value, password: $('lPass').value }), 'Added.')) $('loginForm').reset();
+});
+
+// ---------------------------------------------------------------- users
+function renderUsers() {
+  $('userRows').innerHTML = S.users.map(u => '<tr data-user="' + esc(u.name) + '"><td><b>' + esc(u.name) + '</b>' +
+    (me && me.user && me.user.toLowerCase() === u.name.toLowerCase() ? ' <span class="muted">(you)</span>' : '') + '</td>' +
+    '<td><select name="role"><option value="viewer"' + (u.role === 'viewer' ? ' selected' : '') + '>Viewer</option><option value="admin"' +
+    (u.role === 'admin' ? ' selected' : '') + '>Admin</option></select></td>' +
+    '<td><input type="checkbox" name="ptz"' + (u.ptz ? ' checked' : '') + (u.role === 'admin' ? ' disabled' : '') + '></td>' +
+    '<td><input type="password" name="password" placeholder="unchanged" size="12" autocomplete="new-password"></td>' +
+    '<td class="actions"><button class="btn small primary" data-usave>Save</button> <button class="btn small danger" data-udel>Delete</button></td></tr>').join('') ||
+    '<tr><td colspan="5" class="empty">No accounts yet. The first account you add must be an admin.</td></tr>';
+  $('nRole').value = S.users.length ? $('nRole').value : 'admin';
+}
+$('userRows').addEventListener('change', e => {
+  if (e.target.name === 'role') { const tr = e.target.closest('tr'); const p = tr.querySelector('[name=ptz]'); p.disabled = e.target.value === 'admin'; if (p.disabled) p.checked = true; }
+});
+$('userRows').addEventListener('click', async e => {
+  const tr = e.target.closest('tr'); if (!tr) return;
+  const name = tr.dataset.user;
+  if (e.target.dataset.usave !== undefined) {
+    const pw = tr.querySelector('[name=password]').value;
+    if (pw && pw.length < 6) return say('userMsg', 'Passwords need at least 6 characters.');
+    await act('userMsg', () => api('users', { action: 'save', name, role: tr.querySelector('[name=role]').value,
+      ptz: tr.querySelector('[name=ptz]').checked, password: pw }), 'Saved ' + name + '.');
+    loadMe();
+  } else if (e.target.dataset.udel !== undefined && confirm('Delete user "' + name + '"?')) {
+    await act('userMsg', () => api('users', { action: 'delete', name }), 'Deleted ' + name + '.');
+    loadMe();
+  }
+});
+$('nRole').addEventListener('change', () => { $('nPtz').disabled = $('nRole').value === 'admin'; if ($('nPtz').disabled) $('nPtz').checked = true; });
+$('userForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if ($('nPass').value !== $('nPass2').value) return say('nMsg', "The passwords don't match.");
+  const first = !S.users.length;
+  const ok = await act('nMsg', () => api('users', { action: 'save', name: $('nName').value, password: $('nPass').value,
+                                                   role: $('nRole').value, ptz: $('nPtz').checked }),
+                       first ? 'Admin account created. Logins are now required, and this browser is logged in.' : 'User added.');
+  if (ok) { $('userForm').reset(); $('nRole').value = 'viewer'; $('nPtz').disabled = false; loadMe(); }
+});
+
+// ---------------------------------------------------------------- network
+function renderNetwork() {
+  $('gMesh').checked = S.meshEnabled;
+  if (document.activeElement !== $('gNodes')) $('gNodes').value = (S.nodeUrls || []).join('\n');
+  $('gNodeStatus').textContent = S.meshEnabled ? 'Node status: ' + S.nodeStatus : '';
+  $('gExclude').value = S.excludeHostPattern || '';
+  $('gNoPtz').value = S.noPtzPattern || '';
+  $('gGrid').value = S.gridIntervalMs;
+  $('ignRows').innerHTML = S.ignoredHosts.map(h => '<tr><td>' + esc(h) + '</td><td class="actions"><button class="btn small" data-unignore="' +
+    esc(h) + '">Restore</button></td></tr>').join('') || '<tr><td class="empty">None.</td></tr>';
+  renderVideo();
+  renderAccess();
+}
+
+// ---------------------------------------------------------------- network access
+let accessDirty = false;
+function renderAccess() {
+  const n = S.network, all = /\/\/[+*]/.test(S.listenUrl);
+  $('listenInfo').innerHTML = 'CamWall is answering at <span class="mono">' + esc(S.listenUrl.replace(/\/\/[+*]/, '//<all addresses>')) + '</span>' +
+    (all ? '. Other devices use this computer\'s address, e.g. <span class="mono">' + esc(location.protocol + '//' + location.hostname + ':' + n.port + '/') + '</span>.' : ' (this computer only).');
+  if (accessDirty) return;   // don't overwrite what the admin is editing
+  const f = $('accessForm');
+  f.querySelectorAll('[name=access]').forEach(r => r.checked = r.value === n.access);
+  const sugg = S.networkSuggestions || [];
+  const known = new Set(sugg.map(s => s.cidr));
+  f.querySelectorAll('[name=scope]').forEach(r => r.checked = r.value === (n.allowed.length ? 'list' : 'any'));
+  $('netList').innerHTML = sugg.map(s => '<label class="check" style="padding:0"><input type="checkbox" name="net" value="' + esc(s.cidr) + '"' +
+    (n.allowed.includes(s.cidr) || (!n.allowed.length && !s.note) ? ' checked' : '') + '> ' + esc(s.label) + ' <span class="mono muted">' + esc(s.cidr) + '</span>' +
+    (s.note ? ' <span class="muted">(' + esc(s.note) + ')</span>' : '') + '</label>').join('') || '<span class="muted">No networks detected.</span>';
+  $('netCustom').value = n.allowed.filter(c => !known.has(c)).join(', ');
+  f.querySelectorAll('[name=prof]').forEach(c => c.checked = n.profiles.includes(c.value));
+  $('netPort').value = n.port;
+  toggleNetOpts();
+}
+function toggleNetOpts() {
+  const net = $('accessForm').querySelector('[name=access]:checked');
+  $('netOpts').style.display = net && net.value === 'network' ? 'flex' : 'none';
+  const list = $('accessForm').querySelector('[name=scope]:checked');
+  $('netList').style.opacity = list && list.value === 'list' ? 1 : .45;
+}
+$('accessForm').addEventListener('input', () => { accessDirty = true; toggleNetOpts(); });
+$('accessForm').addEventListener('change', () => { accessDirty = true; toggleNetOpts(); });
+
+async function loadNetStatus() {
+  try {
+    const r = await fetch('/api/admin/network-status', { cache: 'no-store' });
+    const st = await r.json();
+    showNetStatus(st);
+  } catch (e) { $('netStatus').innerHTML = '<dt>Windows</dt><dd class="muted">status unavailable</dd>'; }
+}
+const OS_NAME = { windows: 'Windows', linux: 'Linux', macos: 'macOS' };
+function showNetStatus(st) {
+  const n = S.network, os = OS_NAME[st.platform] || 'the system';
+  $('netStatus').innerHTML =
+    '<dt>Firewall</dt><dd>' + esc(st.firewall || 'unknown') + '</dd>' +
+    (st.platform !== 'macos' ? '<dt>Network helper</dt><dd>' + (st.helper ? 'installed (changes apply without a prompt)' : 'not installed') + '</dd>' : '') +
+    '<dt>LAN name</dt><dd>' + esc(S.mdns.status) + (/announcing/.test(S.mdns.status) ? ': <span class="mono">' + esc(S.mdns.url) + '</span>' : '') + '</dd>';
+  const needApply = st.platform !== 'macos' && (!n.inSync || !st.firewallOk);
+  const acts = [];
+  if (needApply) {
+    if (st.helper) acts.push('<button class="btn primary" data-apply="helper">Apply to ' + os + '</button>');
+    if (st.canPrompt) acts.push('<button class="btn' + (st.helper ? '' : ' primary') + '" data-apply="prompt" title="Shows an administrator prompt on the CamWall computer\'s screen">Ask for approval on this computer</button>');
+  }
+  if (!n.listenMatches) acts.push('<button class="btn" data-restart>Restart CamWall to use these settings</button>');
+  $('netActions').innerHTML = '<span class="muted">' + (needApply ? os + '\'s firewall doesn\'t match these settings yet. ' : os + '\'s firewall matches these settings. ') + '</span>' + acts.join(' ');
+  $('profBox').style.display = st.platform === 'windows' ? '' : 'none';   // network types are a Windows idea
+}
+
+// ---------------------------------------------------------------- AREDN setup assistant
+async function loadAredn() {
+  const box = $('arednBox');
+  box.innerHTML = '<span class="muted">Asking the AREDN node...</span>';
+  let a;
+  try { a = await api('aredn'); } catch (e) { box.innerHTML = '<span class="msg err">' + esc(e.message) + '</span>'; return; }
+  if (!a.found) { box.innerHTML = '<p class="muted">' + esc(a.error) + '</p>'; return; }
+  const ok = (good, text) => '<li>' + (good ? '<span style="color:var(--live)">&#10003;</span> ' : '<span style="color:var(--warn)">&#9675;</span> ') + text + '</li>';
+  const steps = [];
+  steps.push(ok(a.nodeLinked, a.nodeLinked ? 'The node is linked to the mesh (' + a.meshHosts + ' hosts visible).'
+    : 'The node sees no other mesh hosts: it isn\'t linked to the mesh right now (RF link, cable or tunnel), so mesh users can\'t reach anything behind it.'));
+  steps.push(ok(a.lanMode === 'direct', a.lanMode === 'direct' ? 'The node\'s LAN is in direct mode: this computer (' + esc(a.thisComputer) + ') is reachable from the mesh without port forwarding.'
+    : a.lanMode === 'nat' ? 'The node\'s LAN is in NAT mode: add a port forward on the node for TCP ' + a.port + ' to ' + esc(a.thisComputer) + ', or switch the LAN to direct mode (5/13/29 hosts).'
+    : 'Couldn\'t tell how this computer connects to the node. Plug it into the node\'s LAN port (or the LAN switch behind it).'));
+  steps.push(ok(!!a.meshName, a.meshName ? 'This computer has a mesh name: <span class="mono">' + esc(a.meshName) + '</span>.'
+    : 'Give this computer a <b>DHCP address reservation</b> on the node (so its address and name stay fixed and it appears on the mesh).'));
+  steps.push(ok(a.allowsMesh, a.allowsMesh ? 'CamWall lets mesh addresses (10.x) connect.' : 'CamWall doesn\'t let mesh addresses connect yet: above, choose "other devices" and allow the AREDN mesh range.'));
+  steps.push(ok(a.advertised.length > 0, a.advertised.length ? 'Advertised on the mesh: ' + a.advertised.map(s => '<a style="color:var(--accent)" href="' + esc(s.link) + '">' + esc(s.name) + '</a>').join(', ') + '.'
+    : 'Add an <b>advertised service</b> on the node so it shows up in every node\'s service list (values below).'));
+  box.innerHTML =
+    '<dl class="kv"><dt>Node</dt><dd>' + esc(a.node) + (a.model ? ' · ' + esc(a.model) : '') + (a.firmware ? ' · firmware ' + esc(a.firmware) : '') +
+      ' · <a style="color:var(--accent)" href="' + esc(a.nodeUrl) + '" target="_blank" rel="noopener">open node page</a></dd>' +
+    (a.meshUrl ? '<dt>Mesh address</dt><dd class="mono">' + esc(a.meshUrl) + '</dd>' : '') + '</dl>' +
+    '<ul style="margin:0 0 12px;padding-left:18px;line-height:1.8">' + steps.join('') + '</ul>' +
+    '<div class="muted" style="font-size:12px;margin-bottom:4px">Advertised services to add on the node (node admin page: Port Forwarding, DHCP and Services; in AREDN 4.x: the LAN / Services settings). ' +
+      'The host is this computer\'s reservation' + (a.meshName ? ' (<span class="mono">' + esc(a.meshName) + '</span>)' : '') + '. One for CamWall; add camera ones if you want them listed separately.</div>' +
+    '<table><thead><tr><th>Name</th><th>Link</th><th>Protocol</th><th>Port</th><th>Path</th></tr></thead><tbody>' +
+      a.suggestedServices.map(s => '<tr><td>' + esc(s.name) + '</td><td>yes</td><td>' + esc(s.protocol) + '</td><td>' + s.port + '</td><td class="mono">' + esc(s.path) + '</td></tr>').join('') +
+    '</tbody></table>' +
+    '<p class="muted" style="font-size:12px;margin:10px 0 0">Keep CamWall on plain http on the mesh: US amateur radio rules (FCC Part 97) don\'t allow encryption that hides the meaning of traffic sent over RF links.</p>';
+}
+$('accessForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = $('accessForm');
+  const access = (f.querySelector('[name=access]:checked') || {}).value || 'local';
+  const scope = (f.querySelector('[name=scope]:checked') || {}).value || 'any';
+  let allowed = [];
+  if (scope === 'list') {
+    allowed = [...f.querySelectorAll('[name=net]:checked')].map(c => c.value)
+      .concat($('netCustom').value.split(/[\s,]+/).filter(Boolean));
+    if (!allowed.length) return say('accessMsg', 'Pick at least one network, or choose "Any address".');
+  }
+  const profiles = [...f.querySelectorAll('[name=prof]:checked')].map(c => c.value);
+  if (access === 'network' && profiles.includes('Public') && !confirm('Allow connections on Public networks (cafés, hotels)? Anyone on such a network could reach the CamWall login page.')) return;
+  try {
+    const r = await api('network', { access, allowed, profiles, port: +$('netPort').value });
+    accessDirty = false;
+    say('accessMsg', 'Saved.' + (r.data.restart ? ' Port or access changed: Windows needs updating and CamWall needs a restart.' : ''), true);
+    S = await api('settings');
+    renderAccess();
+    showNetStatus(r.data.status);
+  } catch (err) { say('accessMsg', err.message); }
+});
+$('netActions').addEventListener('click', async e => {
+  const t = e.target;
+  if (t.dataset.apply) {
+    t.disabled = true;
+    const log = $('netLog'); log.style.display = 'block'; log.textContent = 'Starting...';
+    try {
+      const st = await api('network-apply', { method: t.dataset.apply });
+      const j = await poll(st.data.job, j => { log.textContent = j.log.join('\n') || '...'; });
+      if (j.error) throw new Error(j.error);
+      say('accessMsg', 'Windows updated.', true);
+      S = await api('settings');
+      renderAccess();
+      if (j.result && j.result.status) showNetStatus(j.result.status);
+    } catch (err) { say('accessMsg', err.message); t.disabled = false; }
+  } else if (t.dataset.restart !== undefined) {
+    if (!confirm('Restart CamWall now? Everyone watching reconnects within a few seconds.')) return;
+    const port = S.network.port;
+    await api('restart', {}).catch(() => {});
+    say('accessMsg', 'Restarting...', true);
+    // come back on the (possibly new) port
+    const target = location.protocol + '//' + location.hostname + ':' + port + '/settings#network';
+    await new Promise(r => setTimeout(r, 4000));   // the old server stops ~1.5 s after the request; don't catch it still running
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      try { await fetch(location.protocol + '//' + location.hostname + ':' + port + '/api/me', { cache: 'no-store', mode: 'no-cors' }); location.href = target; return; } catch (e) {}
+    }
+    say('accessMsg', 'CamWall didn\'t come back at ' + target + '. If you chose "Only this computer", open it on the CamWall computer.');
+  }
+});
+function renderVideo() {
+  const v = S.video || {};
+  $('videoInfo').innerHTML = '<dt>Status</dt><dd>' + esc(v.status) + '</dd>' + (v.ffmpeg ? '<dt>ffmpeg</dt><dd class="mono">' + esc(v.ffmpeg) + '</dd>' : '') +
+    Object.keys(v.encoders || {}).map(k => '<dt>' + esc(k) + '</dt><dd>' + (v.encoders[k].length ? esc(v.encoders[k].join(', ')) : '<span class="muted">none</span>') + '</dd>').join('');
+  $('videoRows').innerHTML = (v.sessions || []).map(s => '<tr><td>' + esc(s.camera) + '</td><td>' + esc(s.quality) + '</td><td>' + esc(s.codec) + '</td><td>' +
+    esc(s.encoder) + '</td><td>' + esc(s.source) + '</td><td>' + s.viewers + '</td><td>' + s.kbps + ' kbit/s</td></tr>').join('') ||
+    '<tr><td colspan="7" class="empty">No video being encoded right now.</td></tr>';
+}
+$('netForm').addEventListener('submit', e => {
+  e.preventDefault();
+  act('netMsg', () => api('general', { meshEnabled: $('gMesh').checked, nodeUrls: $('gNodes').value.split(/\s+/).filter(Boolean),
+    excludeHostPattern: $('gExclude').value, noPtzPattern: $('gNoPtz').value, gridIntervalMs: +$('gGrid').value }), 'Saved.');
+});
+$('ignRows').addEventListener('click', e => {
+  const h = e.target.dataset.unignore;
+  if (h) act('ignMsg', () => api('unignore', { host: h }), h + ' will be picked up on the next mesh scan.');
+});
+
+// ---------------------------------------------------------------- session
+async function loadMe() {
+  me = await (await fetch('/api/me', { cache: 'no-store' })).json();
+  if (me.authRequired && !me.loggedIn) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash); return; }
+  if (!me.admin) { location.href = '/'; return; }
+  $('who').textContent = me.authRequired ? me.user + ' (admin)' : '';
+  $('logout').style.display = me.authRequired ? '' : 'none';
+  if (S) renderUsers();
+}
+$('logout').addEventListener('click', async () => {
+  await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  location.href = '/login';
+});
+
+$('arednRefresh').addEventListener('click', loadAredn);
+loadMe().then(load).then(() => { showTab(); return loadNetStatus(); }).catch(e => { document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="warnbox">' + esc(e.message) + '</div>'); });
+setInterval(() => { if (!editing && !document.querySelector('#tab-users input[type=password]:focus')) api('settings').then(s => { S = s; renderCameras(); renderVideo(); }).catch(() => {}); }, 10000);
+</script>
+</body>
+</html>

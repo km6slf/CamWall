@@ -1,0 +1,94 @@
+#!/bin/sh
+# CamWall network helper (Linux). Runs as root via one sudoers rule (/etc/sudoers.d/camwall), so it does exactly
+# one job and trusts nothing: open CamWall's TCP port in ufw or firewalld, only from the allowed address ranges.
+#   network-helper status
+#   network-helper apply <request-file>     (key=value lines written by CamWall: access, port, allowed)
+#   network-helper remove
+# Every value is validated with strict patterns; nothing else on the system is touched.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+STATE=/var/lib/camwall-helper
+TAG=camwall
+
+die() { echo "error: $*"; exit 2; }
+
+ufw_active() { command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"; }
+firewalld_active() { command -v firewall-cmd >/dev/null 2>&1 && [ "$(firewall-cmd --state 2>/dev/null)" = "running" ]; }
+
+valid_range() {   # IPv4 or IPv6 address, optional /prefix
+  echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[12][0-9]|3[0-2]))?$' && return 0
+  echo "$1" | grep -Eq '^[0-9A-Fa-f:]{2,39}(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$' && return 0
+  return 1
+}
+
+remove_rules() {
+  if ufw_active; then
+    # delete our rules (tagged with comment "camwall"), highest number first
+    for n in $(ufw status numbered | grep "# $TAG\$" | sed -E 's/^\[ *([0-9]+)\].*/\1/' | sort -rn); do
+      yes | ufw delete "$n" >/dev/null
+    done
+  fi
+  if firewalld_active && [ -f "$STATE/firewalld" ]; then
+    while IFS= read -r r; do
+      [ -n "$r" ] && firewall-cmd --permanent --remove-rich-rule="$r" >/dev/null 2>&1 || true
+    done < "$STATE/firewalld"
+    firewall-cmd --reload >/dev/null
+    rm -f "$STATE/firewalld"
+  fi
+}
+
+case "${1:-}" in
+  status)
+    if ufw_active; then
+      r=$(ufw status | grep "# $TAG\$" || true)
+      if [ -n "$r" ]; then echo "ufw active; CamWall rules:"; echo "$r" | sed 's/^/  /'; else echo "ufw active; CamWall rule missing"; fi
+    elif firewalld_active; then
+      if [ -s "$STATE/firewalld" ]; then echo "firewalld running; CamWall rules:"; sed 's/^/  /' "$STATE/firewalld"; else echo "firewalld running; CamWall rule missing"; fi
+    else
+      echo "no active ufw or firewalld: the port is not blocked by a firewall CamWall manages"
+    fi
+    ;;
+  remove)
+    remove_rules
+    echo "CamWall firewall rules removed"
+    ;;
+  apply)
+    f="${2:-}"
+    [ -f "$f" ] && [ ! -L "$f" ] || die "request file missing"
+    [ "$(stat -c %s "$f")" -lt 4096 ] || die "request file too large"
+    access=$(sed -n 's/^access=//p' "$f" | head -1)
+    port=$(sed -n 's/^port=//p' "$f" | head -1)
+    allowed=$(sed -n 's/^allowed=//p' "$f" | head -1)
+    case "$access" in local|network) ;; *) die "access must be local or network" ;; esac
+    echo "$port" | grep -Eq '^[0-9]{1,5}$' && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "port must be 1-65535"
+    n=0
+    for r in $allowed; do valid_range "$r" || die "an allowed range is not valid"; n=$((n + 1)); done
+    [ "$n" -le 32 ] || die "too many allowed ranges"
+    mkdir -p "$STATE"; chmod 700 "$STATE"
+    remove_rules
+    if [ "$access" = "local" ]; then echo "Network access off: CamWall answers this computer only; firewall rules removed."; exit 0; fi
+    [ -n "$allowed" ] || allowed="any"
+    if ufw_active; then
+      for r in $allowed; do
+        if [ "$r" = "any" ]; then ufw allow "$port/tcp" comment "$TAG" >/dev/null || echo "skipped: $r"
+        else ufw allow from "$r" to any port "$port" proto tcp comment "$TAG" >/dev/null 2>&1 || echo "skipped $r (ufw refused it; IPv6 off in ufw?)"; fi
+      done
+      echo "ufw: TCP $port allowed from: $allowed"
+    elif firewalld_active; then
+      : > "$STATE/firewalld"
+      for r in $allowed; do
+        if [ "$r" = "any" ]; then rule="rule port port=\"$port\" protocol=\"tcp\" accept"
+        else
+          fam=ipv4; echo "$r" | grep -q ":" && fam=ipv6
+          rule="rule family=\"$fam\" source address=\"$r\" port port=\"$port\" protocol=\"tcp\" accept"
+        fi
+        if firewall-cmd --permanent --add-rich-rule="$rule" >/dev/null 2>&1; then echo "$rule" >> "$STATE/firewalld"; else echo "skipped $r (firewalld refused it)"; fi
+      done
+      firewall-cmd --reload >/dev/null
+      echo "firewalld: TCP $port allowed from: $allowed"
+    else
+      echo "No active ufw or firewalld: nothing to change. If you manage nftables/iptables yourself, allow TCP $port there."
+    fi
+    ;;
+  *) echo "usage: network-helper status | apply <request-file> | remove"; exit 1 ;;
+esac
