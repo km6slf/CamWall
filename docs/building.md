@@ -15,7 +15,7 @@ dotnet run --project src/CamWall -- --home ./devhome --open-browser
 | Windows Setup.exe + portable zip | `powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1` | Windows ([Inno Setup 6](https://jrsoftware.org/isdl.php) for Setup.exe) |
 | Linux .deb + tarballs (x64, ARM64) | `sh packaging/linux/build.sh` | Linux or WSL (`dpkg-deb`) |
 | macOS tarballs (+ .pkg on a Mac) | `sh packaging/macos/build.sh` | tarballs anywhere; .pkg on macOS |
-| Docker image | `docker build -f packaging/docker/Dockerfile --build-arg ARCH=x64 -t camwall .` | after the Linux build |
+| Docker image | `docker build -f packaging/docker/Dockerfile.local --build-arg ARCH=x64 -t camwall .` | after the Linux build |
 
 Everything is written to `dist/`. Builds are self-contained single-file executables (no .NET runtime needed on
 the target). Cross-building works: Windows can build the Linux and macOS executables (`dotnet publish -r
@@ -36,7 +36,7 @@ src/CamWall/            server (C#) and www/ pages
 packaging/windows/      Inno Setup script, network helper (PowerShell), build script
 packaging/linux/        systemd unit, network helper (sh), sudoers rule, .deb scripts, install.sh
 packaging/macos/        launchd plist, install.sh, build script
-packaging/docker/       Dockerfile, docker-compose.yml
+packaging/docker/       Dockerfile (from a release), Dockerfile.local (from dist/), docker-compose.yml
 tools/onvif-probe.ps1   stand-alone ONVIF probe for troubleshooting cameras
 docs/                   documentation
 ```

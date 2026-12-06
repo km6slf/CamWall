@@ -1,6 +1,6 @@
 [Unit]
 Description=CamWall camera wall
-Documentation=https://github.com/
+Documentation=https://github.com/km6slf/CamWall
 After=network-online.target
 Wants=network-online.target
 

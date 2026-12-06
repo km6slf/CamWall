@@ -8,7 +8,7 @@ Recommends: ffmpeg
 Suggests: ufw
 Section: video
 Priority: optional
-Homepage: https://github.com/
+Homepage: https://github.com/km6slf/CamWall
 Description: Web camera wall with PTZ control for IP cameras on LANs and AREDN meshes
  CamWall shows IP cameras (ONVIF, MJPEG, snapshot URLs) on a web page any browser can
  open, with pan/tilt/zoom, AV1/H.265/H.264 video chosen per viewer, camera discovery

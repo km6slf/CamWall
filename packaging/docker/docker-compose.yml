@@ -1,19 +1,19 @@
-# CamWall with Docker Compose:  docker compose -f packaging/docker/docker-compose.yml up -d
-# Host networking lets CamWall find cameras (ONVIF/WS-Discovery, AREDN node) and announce camwall.local.
-# For GPU video encoding on Intel/AMD, uncomment the devices lines (VA-API); for NVIDIA use the NVIDIA Container Toolkit.
+# CamWall with Docker Compose (save this file anywhere, then:  docker compose up -d)
+# Builds the image from the CamWall release on GitHub. Host networking lets CamWall find cameras (ONVIF,
+# AREDN node) and announce camwall.local.
 services:
   camwall:
     build:
-      context: ../..
-      dockerfile: packaging/docker/Dockerfile
+      context: https://github.com/km6slf/CamWall.git#main:packaging/docker
       args:
-        ARCH: x64            # or arm64
+        VERSION: "2.0.0"
     image: camwall
     container_name: camwall
     network_mode: host
     restart: unless-stopped
     volumes:
       - camwall-data:/var/lib/camwall
+    # GPU video encoding on Intel/AMD (VA-API): uncomment
     # devices:
     #   - /dev/dri:/dev/dri
 volumes:

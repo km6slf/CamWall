@@ -3,7 +3,7 @@
 macOS 14 Sonoma or later, Apple silicon (`arm64`) or Intel (`x64`). See [requirements](requirements.md) for
 everything the installer changes.
 
-> **Status:** the macOS build and installer scripts are provided but have **not yet been tested on a Mac**.
+> **Status:** the Windows and Linux packages have been tested; the macOS build and installer scripts are provided but have **not yet been tested on a Mac**.
 > Reports and fixes are welcome.
 
 ## Install

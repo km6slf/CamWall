@@ -26,23 +26,68 @@ ordinary LAN.
 
 Runs on **Windows 10/11, Linux (x64 and ARM64, including Raspberry Pi) and macOS**, or in **Docker**.
 
+## Download
+
+Get the files from the **[latest release](https://github.com/km6slf/CamWall/releases/latest)**. Every download
+is self-contained: no .NET or other runtime to install first (ffmpeg, for video, is optional and separate).
+
+| File | For | What it is |
+|---|---|---|
+| `CamWall-2.0.0-windows-x64-setup.exe` | Windows 10 (1809+) / 11, 64-bit | **Installer.** Runs CamWall as a Windows service, sets up the firewall rule and network helper, adds Start menu shortcuts, and can install ffmpeg. Recommended for Windows. |
+| `CamWall-2.0.0-windows-x64-portable.zip` | Windows 10 / 11, 64-bit | **Portable copy**, no installation: unzip anywhere (even a USB stick) and run `CamWall.cmd`. Runs while you're logged in. |
+| `camwall_2.0.0_amd64.deb` | Debian 11+, Ubuntu 20.04+, Linux Mint (x64 PCs) | **Debian package**: installs the `camwall` service, account and firewall helper. |
+| `camwall_2.0.0_arm64.deb` | Raspberry Pi OS 64-bit (Pi 4/5), Ubuntu/Debian on ARM64 | The same for ARM64 boards. |
+| `camwall-2.0.0-linux-x64.tar.gz` | Other x64 Linux with systemd (Fedora, RHEL/Alma/Rocky, Arch...) | **Tarball** with `install.sh`, which does what the .deb does. |
+| `camwall-2.0.0-linux-arm64.tar.gz` | Other ARM64 Linux with systemd | The same for ARM64. |
+| `camwall-2.0.0-macos-arm64.tar.gz` | macOS 14+ on Apple silicon (M1 and later) | **Tarball** with `install.sh` (background service via launchd). Not yet tested on a Mac. |
+| `camwall-2.0.0-macos-x64.tar.gz` | macOS 14+ on Intel Macs | The same for Intel Macs. Not yet tested on a Mac. |
+| `SHA256SUMS.txt` | all | Checksums to verify the downloads (`sha256sum -c SHA256SUMS.txt`, or `Get-FileHash` on Windows). |
+
+Not sure which Linux file? Run `uname -m`: `x86_64` means x64, `aarch64` means ARM64. (32-bit Raspberry Pi OS
+isn't supported.)
+
 ## Quick start
 
-| System | Download | Install |
-|---|---|---|
-| Windows 10/11 (x64) | `CamWall-<version>-windows-x64-setup.exe` | Run it ([details](docs/install-windows.md)) |
-| Windows, no install | `CamWall-<version>-windows-x64-portable.zip` | Unzip, run `CamWall.cmd` |
-| Debian, Ubuntu, Raspberry Pi OS (64-bit) | `camwall_<version>_amd64.deb` / `_arm64.deb` | `sudo apt install ./camwall_*.deb` ([details](docs/install-linux.md)) |
-| Other Linux with systemd | `camwall-<version>-linux-<arch>.tar.gz` | `sudo ./install.sh` |
-| macOS 14+ (Apple silicon / Intel) | `camwall-<version>-macos-<arch>.tar.gz` | `sudo ./install.sh` ([details](docs/install-macos.md)) |
-| Docker | build from this repo | [docs/install-docker.md](docs/install-docker.md) |
+| System | Install |
+|---|---|
+| **Windows** | Run `CamWall-2.0.0-windows-x64-setup.exe` ([details](docs/install-windows.md)) |
+| **Windows, no install** | Unzip the portable zip, run `CamWall.cmd` |
+| **Debian / Ubuntu / Raspberry Pi OS** | `sudo apt install ./camwall_2.0.0_amd64.deb` (or `_arm64.deb`) ([details](docs/install-linux.md)) |
+| **Other Linux** | `tar xzf camwall-2.0.0-linux-x64.tar.gz && cd camwall-2.0.0-linux-x64 && sudo ./install.sh` |
+| **macOS** | `tar xzf camwall-2.0.0-macos-arm64.tar.gz && cd camwall-2.0.0-macos-arm64 && sudo ./install.sh` ([details](docs/install-macos.md)) |
+| **Docker** | see [Docker](#docker) below |
 
 Then open **http://localhost:8088/** on that computer, create the admin account (Settings > Users), and add
 cameras (Settings > Find cameras). On a computer without a screen, create the admin from a terminal:
-`camwall --reset-admin <name>`.
+`sudo -u camwall camwall --reset-admin <name>` (Linux), then restart CamWall.
 
-For live video, install **ffmpeg** (the Windows installer offers to; `apt install ffmpeg`; `brew install ffmpeg`).
-Without it CamWall still works, with pictures instead of video.
+For live video, install **ffmpeg** (the Windows installer offers to; `sudo apt install ffmpeg`;
+`brew install ffmpeg`). Without it CamWall still works, with pictures instead of video.
+
+## Docker
+
+On a Linux host with Docker, build the image straight from this repository (it downloads the matching x64 or
+ARM64 release), then run it:
+
+```sh
+docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker
+docker run -d --name camwall --network host \
+  -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
+docker exec -it camwall /opt/camwall/CamWall --reset-admin admin    # create the admin account
+docker restart camwall
+```
+
+Open `http://<host address>:8088/` and log in. Or with Docker Compose: save
+[`packaging/docker/docker-compose.yml`](packaging/docker/docker-compose.yml) and run `docker compose up -d`.
+
+- `--network host` lets CamWall find cameras (ONVIF discovery, the AREDN node) and announce `camwall.local`;
+  with `-p 8088:8088` instead, viewing works but camera scanning doesn't.
+- Settings, cameras and accounts are kept in the `camwall-data` volume.
+- The image includes ffmpeg (software video encoding). For GPU encoding add `--device /dev/dri:/dev/dri`
+  (Intel/AMD) or `--gpus all` with the NVIDIA Container Toolkit.
+- Open TCP 8088 in the host's firewall if it runs one: the container doesn't change it.
+
+More in [docs/install-docker.md](docs/install-docker.md).
 
 ## Documentation
 
