@@ -110,6 +110,40 @@ namespace CamWall
             catch { return null; }
         }
 
+        // True when the address is one of this computer's own (loopback included).
+        public static bool IsThisComputer(IPAddress ip)
+        {
+            if (ip == null) return false;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip)) return true;
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                        if (ua.Address.Equals(ip)) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        // This computer's address on its main LAN (the one with a default route, else the first private IPv4), or null.
+        public static IPAddress MainLanAddress()
+        {
+            var via = LocalAddressTo("192.0.2.1");   // documentation address: only picks the default-route interface
+            if (via != null && !IPAddress.IsLoopback(via) && via.AddressFamily == AddressFamily.InterNetwork) return via;
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                        if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address)) return ua.Address;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         public static string UrlHost(IPAddress ip)
         {
             if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();

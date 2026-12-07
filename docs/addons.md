@@ -10,9 +10,23 @@ the add-ons to each other. You keep managing cameras and users in CamWall.
 
 ## Pairing
 
+CamWall looks for add-ons whenever Settings opens and whenever the **Add-ons** tab is shown. It asks this computer
+directly (the usual ports, 8089 for the NVR and 8090 for CamWall AI) and the local network segment (mDNS). A notice
+at the top of Settings lists any add-on found but not yet paired.
+
+**An add-on on the same computer** pairs with one click: **Pair now**. CamWall gets the pairing code from the add-on
+itself. The add-on hands its code only to a request from its own computer, so this gives nothing to anyone who
+couldn't already read the code off the add-on's screen. CamWall then calls the add-on on 127.0.0.1. Browsers on other
+computers are sent to this computer's LAN address, shown as **Viewers open** (edit it if they reach the computer
+another way, for example by its AREDN mesh address).
+
+**An add-on on another computer:**
+
 1. On the add-on's computer, open the add-on's page and click **Pair**. It shows an 8-character code for 5 minutes.
-2. In CamWall, open **Settings > Add-ons**. Click **Find add-ons on this network**, which uses mDNS and works on
-   the local network segment only, or type the add-on's address. Enter the code and click **Pair**.
+2. In CamWall, open **Settings > Add-ons**. Click **Pair...** beside the add-on if it was found, or type its address.
+   Enter the code and click **Pair**.
+
+**Open** beside a paired add-on opens its page signed in as you, with a single-use link.
 
 The code never crosses the network. The two installs use it to agree on a shared secret (ECDH, confirmed with the
 code). Every later call between them is signed with that secret (HMAC-SHA256). Each call carries a timestamp, and

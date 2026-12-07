@@ -235,6 +235,7 @@ namespace CamWall
 
             // Prove to the add-on that we derived the same secret, then it is paired.
             string viewer = S(resp, "viewerUrl", null);
+            if (string.IsNullOrEmpty(viewer)) viewer = S(b, "viewerUrl", null);   // one-click pairing on this computer suggests its LAN address
             var peer = new Peer { Id = peerId, Kind = kind, Name = name, ServiceUrl = url, ViewerUrl = string.IsNullOrEmpty(viewer) ? url : viewer.TrimEnd('/'), Secret = secret };
             var confirm = new Dictionary<string, object> { { "id", MyPeerId }, { "proof", Pairing.Proof(secret, "caller", dh.PublicKey, peerPub) } };
             var cr = Svc.Call(peer, MyPeerId, "POST", "/api/pair/confirm", confirm, 15000);
@@ -383,21 +384,101 @@ namespace CamWall
         }
 
         // ------------------------------------------------------------ discovery (mDNS _camwall-nvr._tcp, _camwall-ai._tcp)
+        // Add-ons found on the LAN (mDNS) and on this computer (its usual ports, and any port mDNS reported for it).
+        // Each entry: kind, name, url (what a person would open), port, id, version, thisComputer (pairable in one
+        // click), paired (with this CamWall), pairedElsewhere (with another CamWall: pairing here adds this one).
+        const int NvrDefaultPort = 8089, AiDefaultPort = 8090;
+
         static string AdminAddonDiscover(out object data)
         {
-            var list = new List<object>();
+            var list = new List<Dictionary<string, object>>();
+            var lan = Net.MainLanAddress();
             foreach (var f in Mdns.Browse(new[] { "_camwall-nvr._tcp.local", "_camwall-ai._tcp.local" }, 2500))
             {
+                bool mine = Net.IsThisComputer(f.Address);
                 string id = f.Txt.ContainsKey("id") ? f.Txt["id"] : null;
-                string url = "http://" + Net.UrlHost(f.Address) + ":" + f.Port;
-                bool paired = false;
-                foreach (var p in AllPeers()) if ((id != null && p.Id == id) || string.Equals(p.ServiceUrl, url, StringComparison.OrdinalIgnoreCase)) paired = true;
+                // one entry per add-on: mDNS answers once per network it announces on
+                if (id != null && list.Exists(x => (string)x["id"] == id)) continue;
                 list.Add(new Dictionary<string, object> {
-                    { "kind", f.Type.StartsWith("_camwall-nvr") ? "nvr" : "ai" }, { "name", f.Label }, { "url", url }, { "paired", paired }, { "id", id },
-                    { "version", f.Txt.ContainsKey("version") ? f.Txt["version"] : null } });
+                    { "kind", f.Type.StartsWith("_camwall-nvr") ? "nvr" : "ai" }, { "name", f.Label }, { "port", f.Port }, { "id", id },
+                    { "url", "http://" + Net.UrlHost(mine && lan != null ? lan : f.Address) + ":" + f.Port },
+                    { "version", f.Txt.ContainsKey("version") ? f.Txt["version"] : null }, { "thisComputer", mine }, { "pairedElsewhere", false } });
             }
+
+            // This computer: ask each candidate port directly, which also works when mDNS is off or blocked.
+            var ports = new List<int> { NvrDefaultPort, AiDefaultPort };
+            foreach (var e in list) if ((bool)e["thisComputer"] && !ports.Contains((int)e["port"])) ports.Add((int)e["port"]);
+            foreach (int port in ports)
+            {
+                if (port == NetPort) continue;
+                var st = LocalAddonStatus(port);
+                if (st == null) continue;
+                string product = S(st, "product", ""), id = S(st, "id", null);
+                string kind = product == "CamWall NVR" ? "nvr" : product == "CamWall AI" ? "ai" : null;
+                if (kind == null) continue;
+                var e = list.Find(x => (id != null && (string)x["id"] == id) || ((bool)x["thisComputer"] && (int)x["port"] == port));
+                if (e == null)
+                {
+                    e = new Dictionary<string, object> { { "kind", kind }, { "name", product + " on this computer" }, { "port", port }, { "id", id },
+                        { "url", "http://" + (lan != null ? Net.UrlHost(lan) : "127.0.0.1") + ":" + port }, { "version", S(st, "version", null) } };
+                    list.Add(e);
+                }
+                e["thisComputer"] = true;
+                if (id != null) e["id"] = id;
+                e["pairedElsewhere"] = B(st, "paired", false);   // corrected below if the CamWall it's paired with is this one
+            }
+
+            foreach (var e in list)
+            {
+                bool paired = false;
+                foreach (var p in AllPeers())
+                {
+                    if (e["id"] != null && p.Id == (string)e["id"]) paired = true;
+                    else if (string.Equals(p.ServiceUrl, (string)e["url"], StringComparison.OrdinalIgnoreCase)) paired = true;
+                    else if ((bool)e["thisComputer"] && p.Kind == (string)e["kind"] && PortOf(p.ServiceUrl) == (int)e["port"] && Net.IsThisComputer(Net.HostAddress(p.ServiceUrl))) paired = true;
+                }
+                e["paired"] = paired;
+                if (paired) e["pairedElsewhere"] = false;
+            }
+            list.Sort((a, b) => ((bool)b["thisComputer"]).CompareTo((bool)a["thisComputer"]) != 0 ? ((bool)b["thisComputer"]).CompareTo((bool)a["thisComputer"])
+                                                                                              : string.Compare((string)a["kind"], (string)b["kind"], StringComparison.Ordinal));
             data = list;
             return null;
+        }
+
+        static int PortOf(string url) { Uri u; return Uri.TryCreate(url ?? "", UriKind.Absolute, out u) ? u.Port : -1; }
+
+        // GET http://127.0.0.1:<port>/api/status (unsigned and public on both add-ons), or null if nothing answers.
+        static Dictionary<string, object> LocalAddonStatus(int port)
+        {
+            var tmp = new Peer { Id = "probe", ServiceUrl = "http://127.0.0.1:" + port, Secret = new byte[32] };
+            var r = Svc.Call(tmp, MyPeerId, "GET", "/api/status", null, 2000);
+            return r.Ok ? Svc.JsonOf(r) : null;
+        }
+
+        // One-click pairing for an add-on on this computer. The add-on hands its pairing code only to a request from
+        // its own computer (/api/pair/code is loopback-only), so CamWall can ask for it itself: anyone able to do
+        // that could already read the code off the add-on's screen. Add-ons elsewhere still need the code typed in.
+        static string AdminPairLocal(Dictionary<string, object> b, out object data)
+        {
+            data = null;
+            int port = (int)I(b, "port", 0);
+            if (port <= 0 || port > 65535) port = PortOf(NormalizeAddonUrl(S(b, "url", "")));
+            if (port <= 0) return "Which add-on? Its port is missing.";
+            var st = LocalAddonStatus(port);
+            if (st == null) return "No add-on answers on this computer at port " + port + ". Is it running?";
+            string loop = "http://127.0.0.1:" + port;
+            var tmp = new Peer { Id = "pairing", ServiceUrl = loop, Secret = new byte[32] };
+            var r = Svc.Call(tmp, MyPeerId, "GET", "/api/pair/code", null, 5000);
+            var d = Svc.JsonOf(r);
+            string code = d == null ? null : S(d, "code", null);
+            if (!r.Ok || string.IsNullOrEmpty(code))
+                return "The add-on didn't give a pairing code" + (d != null && d.ContainsKey("error") ? ": " + S(d, "error", "") : " (HTTP " + r.Status + ")") + ".";
+            // CamWall calls it on loopback; browsers on other computers open it at this computer's LAN address.
+            var lan = Net.MainLanAddress();
+            var pb = new Dictionary<string, object> { { "url", loop }, { "code", code } };
+            if (lan != null) pb["viewerUrl"] = "http://" + Net.UrlHost(lan) + ":" + port;
+            return AdminPair(pb, out data);
         }
 
         // ------------------------------------------------------------ the service API (add-ons are the callers)

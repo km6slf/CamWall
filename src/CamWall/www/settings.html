@@ -98,6 +98,7 @@
   <a href="#addons" data-tab="addons">Add-ons</a>
 </nav>
 <main>
+  <div id="addonFound" class="warnbox" style="display:none;border-color:var(--accent)"></div>
   <div id="timeWarn" class="warnbox" style="display:none"></div>
   <div id="openWarn" class="warnbox" style="display:none">
     <b>No user accounts yet:</b> anyone who can open this page can change settings and control cameras.
@@ -357,10 +358,12 @@
     </div>
     <div class="card">
       <h2>Pair an add-on</h2>
-      <p class="muted">On the add-on's computer, open its page and click <b>Pair</b>: it shows an 8-character code for 5 minutes. Enter its address
-        and that code here. The code never crosses the network; the two installs agree on a secret from it.</p>
-      <p><button class="btn" type="button" id="discover">Find add-ons on this network</button> <span class="muted" id="discStatus"></span></p>
-      <table id="discTable" style="display:none;margin-bottom:12px"><thead><tr><th>Found</th><th>Kind</th><th>Address</th><th></th></tr></thead><tbody id="discRows"></tbody></table>
+      <p class="muted">CamWall looks for add-ons on this computer and on the local network whenever this tab opens. An add-on on <b>this computer</b>
+        pairs with one click. For one on <b>another computer</b>, open its page there and click <b>Pair</b>: it shows an 8-character code for
+        5 minutes; enter it below. The code never crosses the network; the two installs agree on a secret from it.</p>
+      <p><button class="btn" type="button" id="discover">Look again</button> <span class="muted" id="discStatus"></span></p>
+      <table id="discTable" style="display:none;margin-bottom:12px"><thead><tr><th>Found</th><th>Kind</th><th>Where</th><th>Address</th><th></th></tr></thead><tbody id="discRows"></tbody></table>
+      <div class="msg" id="discMsg"></div>
       <form class="form" id="pairForm">
         <label class="grow">Add-on address <input id="pUrl" class="mono" placeholder="http://192.168.1.20:8089" required></label>
         <label>Pairing code <input id="pCode" class="mono" placeholder="XXXX-XXXX" size="11" required autocomplete="off"></label>
@@ -415,6 +418,7 @@ function showTab() {
   const tab = $('tab-' + t) ? t : 'cameras';
   if (tab === 'network' && !arednLoaded && S) { arednLoaded = true; loadAredn(); }
   if (tab === 'time') loadTimeTab();
+  if (tab === 'addons' && S) findAddons(false);
   document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + tab));
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
 }
@@ -1153,7 +1157,7 @@ function renderAddons() {
       (a.clockKeeper ? ' <span class="tag">clock keeper</span>' : '') + (a.kind === 'nvr' && a.relays ? ' <span class="tag">' + a.relays + ' relays</span>' : '') +
       (a.error ? '<div class="muted" style="font-size:11px">' + esc(a.error) + '</div>' : '') + (a.introNote ? '<div class="muted" style="font-size:11px">' + esc(a.introNote) + '</div>' : '') +
       (Math.abs(a.clockOffsetMs) > 1000 ? '<div class="muted" style="font-size:11px;color:var(--warn)">Its clock is ' + esc(fmtSpan(a.clockOffsetMs)) + (a.clockOffsetMs > 0 ? ' ahead of' : ' behind') + ' this computer\'s</div>' : '') +
-      '</td><td class="actions"><a class="btn small" href="' + esc(a.viewerUrl) + '" target="_blank" rel="noopener">Open</a> ' +
+      '</td><td class="actions"><button class="btn small" data-open="' + esc(a.kind) + '" title="Open ' + esc(a.viewerUrl) + ', signed in as you">Open</button> ' +
       '<button class="btn small" data-aedit="' + esc(a.id) + '">Edit</button> <button class="btn small danger" data-unpair="' + esc(a.id) + '">Unpair</button></td></tr>';
     if (addonEdit === a.id) h += '<tr class="edit"><td colspan="6"><form class="form" data-asave="' + esc(a.id) + '">' +
       '<label class="grow">CamWall reaches it at <input name="serviceUrl" class="mono" value="' + esc(a.serviceUrl) + '"></label>' +
@@ -1164,6 +1168,19 @@ function renderAddons() {
     return h;
   }).join('') || '<tr><td colspan="6" class="empty">No add-ons paired. Pair CamWall NVR or CamWall AI below.</td></tr>';
 }
+// Open a paired add-on signed in as the current user: CamWall issues a single-use sign-on link. The window is opened
+// inside the click (so pop-up blockers allow it) and pointed at the link once CamWall answers.
+async function openAddon(kind, msgId) {
+  const w = window.open('', '_blank');
+  try {
+    const r = await fetch('/api/open/?kind=' + encodeURIComponent(kind), { cache: 'no-store' });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'Failed');
+    if (w) w.location = j.url; else location.href = j.url;
+  } catch (err) { if (w) w.close(); say(msgId, err.message); }
+}
+document.addEventListener('click', e => { const k = e.target.dataset && e.target.dataset.open; if (k) openAddon(k, e.target.closest('#addonFound') ? 'discMsg' : 'addonMsg'); });
+
 $('addonRows').addEventListener('click', async e => {
   const t = e.target;
   if (t.dataset.aedit) { addonEdit = addonEdit === t.dataset.aedit ? null : t.dataset.aedit; renderAddons(); }
@@ -1181,24 +1198,60 @@ $('addonRows').addEventListener('submit', async e => {
                                                         allowRoutedLogins: f.elements.allowRoutedLogins.checked }), 'Saved.')) { addonEdit = null; renderAddons(); }
 });
 $('reintroduce').addEventListener('click', e => { e.target.disabled = true; act('addonMsg', () => api('addon-introduce', {}), 'Checked.').finally(() => e.target.disabled = false); });
-$('discover').addEventListener('click', async e => {
-  e.target.disabled = true; $('discStatus').textContent = 'Asking the local network (mDNS)...';
-  try {
-    const r = await api('addon-discover', {});
-    const l = r.data || [];
-    $('discStatus').textContent = l.length ? '' : 'None found. mDNS reaches only this network segment: enter the address by hand for an add-on elsewhere.';
-    $('discTable').style.display = l.length ? '' : 'none';
-    $('discRows').innerHTML = l.map(d => '<tr><td>' + esc(d.name) + '</td><td>' + esc(KIND[d.kind] || d.kind) + '</td><td class="mono">' + esc(d.url) + '</td><td class="actions">' +
-      (d.paired ? '<span class="muted">paired</span>' : '<button class="btn small" data-pick="' + esc(d.url) + '">Pair this one</button>') + '</td></tr>').join('');
-  } catch (err) { $('discStatus').textContent = err.message; }
-  e.target.disabled = false;
+// ---- finding add-ons: on this computer (asked directly, its usual ports) and on the local network (mDNS)
+let found = null, foundAt = 0, finding = null;
+function findAddons(force) {
+  if (finding) return finding;
+  if (!force && found && Date.now() - foundAt < 30000) return Promise.resolve(found);
+  $('discover').disabled = true; $('discStatus').textContent = 'Looking on this computer and the local network...';
+  finding = api('addon-discover', {}).then(r => { found = r.data || []; foundAt = Date.now(); renderFound(); return found; })
+    .catch(err => { $('discStatus').textContent = err.message; return found; })
+    .finally(() => { $('discover').disabled = false; finding = null; });
+  return finding;
+}
+function renderFound() {
+  const l = found || [];
+  $('discStatus').textContent = l.length ? '' : 'None found. mDNS reaches only this network segment: enter the address by hand for an add-on elsewhere.';
+  $('discTable').style.display = l.length ? '' : 'none';
+  $('discRows').innerHTML = l.map(d => '<tr><td>' + esc(d.name) + (d.version ? ' <span class="muted">' + esc(d.version) + '</span>' : '') +
+      (d.pairedElsewhere ? '<div class="muted" style="font-size:11px">Paired with another CamWall; pairing here adds this one.</div>' : '') + '</td>' +
+    '<td>' + esc(KIND[d.kind] || d.kind) + '</td><td>' + (d.thisComputer ? 'This computer' : 'Network') + '</td><td class="mono">' + esc(d.url) + '</td><td class="actions">' +
+    (d.paired ? '<span class="pill live">PAIRED</span> <button class="btn small" data-open="' + esc(d.kind) + '">Open</button>'
+      : d.thisComputer ? '<button class="btn small primary" data-plocal="' + d.port + '">Pair now</button>'
+      : '<button class="btn small" data-pick="' + esc(d.url) + '">Pair...</button>') + '</td></tr>').join('');
+  // a notice on every tab while something found isn't paired yet
+  const todo = l.filter(d => !d.paired);
+  $('addonFound').style.display = todo.length ? '' : 'none';
+  $('addonFound').innerHTML = todo.map(d => '<div style="margin:2px 0"><b>' + esc(KIND[d.kind] || d.kind) + '</b> found ' +
+    (d.thisComputer ? 'on this computer' : 'at <span class="mono">' + esc(d.url) + '</span>') + ', not paired yet. ' +
+    (d.thisComputer ? '<button class="btn small primary" data-plocal="' + d.port + '">Pair now</button>'
+                    : '<button class="btn small" data-pick="' + esc(d.url) + '">Pair...</button>') + '</div>').join('');
+}
+async function pairLocal(port, btn) {
+  if (btn) btn.disabled = true;
+  location.hash = '#addons';
+  say('discMsg', 'Pairing...', true);
+  const ok = await act('discMsg', () => api('pair-local', { port: +port }), 'Paired. CamWall is introducing it to the other add-ons and sending it the cameras.');
+  if (btn) btn.disabled = false;
+  if (ok) findAddons(true);
+}
+function pickRemote(url) {
+  location.hash = '#addons';
+  $('pUrl').value = url; $('pCode').value = ''; $('pCode').focus();
+  $('pairMsg').className = 'msg ok';
+  $('pairMsg').innerHTML = 'On that computer, open <a href="' + esc(url) + '" target="_blank" rel="noopener" class="mono">' + esc(url) + '</a> and click <b>Pair</b>, then type the code it shows here.';
+}
+document.addEventListener('click', e => {
+  const d = e.target.dataset || {};
+  if (d.plocal) pairLocal(d.plocal, e.target);
+  else if (d.pick) pickRemote(d.pick);
 });
-$('discRows').addEventListener('click', e => { if (e.target.dataset.pick) { $('pUrl').value = e.target.dataset.pick; $('pCode').focus(); } });
+$('discover').addEventListener('click', () => findAddons(true));
 $('pairForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('pGo').disabled = true; say('pairMsg', 'Pairing...', true);
   const ok = await act('pairMsg', () => api('pair', { url: $('pUrl').value, code: $('pCode').value }), 'Paired. CamWall is introducing it to the other add-ons.');
-  if (ok) $('pairForm').reset();
+  if (ok) { $('pairForm').reset(); findAddons(true); }
   $('pGo').disabled = false;
 });
 
@@ -1221,7 +1274,7 @@ $('clockCheckAll').addEventListener('click', e => runClockJob('clock-check', '',
 $('clockSyncAll').addEventListener('click', e => runClockJob('clock-sync', '', e.target));
 setInterval(tickTime, 250);
 setInterval(() => fetch('/api/time', { cache: 'no-store' }).then(r => r.json()).then(setTime).catch(() => {}), 30000);
-loadMe().then(load).then(() => { showTab(); return loadNetStatus(); }).catch(e => { document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="warnbox">' + esc(e.message) + '</div>'); });
+loadMe().then(load).then(() => { showTab(); findAddons(false); return loadNetStatus(); }).catch(e => { document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="warnbox">' + esc(e.message) + '</div>'); });
 setInterval(() => { if (!editing && !document.querySelector('#tab-users input[type=password]:focus')) api('settings').then(s => { S = s; renderCameras(); renderVideo(); if (!addonEdit) renderAddons(); }).catch(() => {}); }, 10000);
 </script>
 </body>

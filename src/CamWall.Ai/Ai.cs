@@ -518,7 +518,7 @@ namespace CamWall.Ai
             var cw = S.Peers.CamWall();
             int n; lock (pipes) n = pipes.Count;
             return new Dictionary<string, object> {
-                { "ok", true }, { "product", "CamWall AI" }, { "version", Program.VersionText }, { "paired", cw != null }, { "camwall", cw == null ? null : cw.Name },
+                { "ok", true }, { "product", "CamWall AI" }, { "id", S.Peers.MyId }, { "version", Program.VersionText }, { "paired", cw != null }, { "camwall", cw == null ? null : cw.Name },
                 { "nvr", S.Peers.OfKind("nvr") != null }, { "backend", Backend == null ? null : Backend.Name }, { "cameras", n } };
         }
 

@@ -133,8 +133,10 @@ namespace CamWall
         public void Advertise(string version, string hostName)
         {
             mdns = new MdnsResponder { Log = Log, Host = MdnsResponder.HostLabel(hostName ?? ("camwall-" + Kind + "-" + Environment.MachineName), "camwall-" + Kind) };
+            // The instance name must be unique on the network: a second copy on this computer (another port) gets the port in it.
+            int usual = Kind == "nvr" ? 8089 : Kind == "ai" ? 8090 : Port;
             mdns.Services.Add(new MdnsService {
-                Type = "_camwall-" + Kind + "._tcp", Instance = Pairer.Name, Port = Port,
+                Type = "_camwall-" + Kind + "._tcp", Instance = Pairer.Name + (Port != usual ? " (port " + Port + ")" : ""), Port = Port,
                 Txt = new List<string> { "id=" + Peers.MyId, "product=" + Product, "version=" + (version ?? ""), "path=/" } });
             mdns.Start();
         }

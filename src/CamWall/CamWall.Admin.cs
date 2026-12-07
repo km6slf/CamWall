@@ -49,6 +49,7 @@ namespace CamWall
                     case "clock-manual": error = AdminClockManual(b); break;
                     case "camera-overlay": error = AdminOverlay(b); break;
                     case "pair": error = AdminPair(b, out data); break;
+                    case "pair-local": error = AdminPairLocal(b, out data); break;
                     case "unpair": error = AdminUnpair(b); break;
                     case "addon-update": error = AdminAddonUpdate(b); break;
                     case "addon-introduce": error = AdminAddonIntroduce(out data); break;
