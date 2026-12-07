@@ -1,0 +1,277 @@
+// CamWall AI - one camera's analysis: source -> decode -> motion gate -> detector queue -> tracker -> rules -> events.
+//
+// Each camera is analysed once, from the best source available, re-picked automatically:
+//   1. "nvr"      the NVR's relay of the camera (variant "source" preferred), while the NVR records it and has
+//                 answered within the last 30 s
+//   2. "camwall"  CamWall's relay of the camera (same shape, variant "source" preferred)
+//   3. "camera"   the camera's own sub-stream (last resort: it crosses the radio link again)
+// When the source in use delivers no frame for 10 s, the next one is used. Every 60 s a better source that is back
+// is taken, at a quiet moment (no open event). A switch keeps the tracker and is treated as a short gap.
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace CamWall.Ai
+{
+    public class SourceCandidate
+    {
+        public string Tier;          // nvr | camwall | camera | dev
+        public SourceSpec Spec;
+    }
+
+    public class Pipeline
+    {
+        public readonly string Id;
+        public string Name;
+        readonly AiServer host;
+        readonly object stateLock = new object();
+        public ProfileRow Profile;
+        public double ProfileFps { get { return Profile == null ? 5 : Math.Max(0.2, Math.Min(15, Profile.Fps)); } }
+
+        FrameSource src;
+        public string Tier = "", SourceNote = "";
+        int tierIndex = -1;
+        readonly Dictionary<string, long> tierFailedUtc = new Dictionary<string, long>();
+        long lastBetterCheck, lastSwitchUtc, betterWaitingSince;
+        public int Switches;
+
+        readonly MotionGate gate = new MotionGate();
+        readonly ByteTracker tracker = new ByteTracker();
+        readonly RuleEngine rules;
+        readonly EventBuilder builder;
+        readonly Dictionary<int, long> trackStart = new Dictionary<int, long>();
+
+        // stats for the Hardware page
+        public long Dropped, Analysed, LastSubmitUtc;
+        public double DetectMs, TargetFps;
+        List<Detection> lastDets = new List<Detection>();
+        List<Track> lastTracks = new List<Track>();
+        long lastDetUtc;
+        byte[] latest; int lw, lh; long latestUtc;
+        readonly Queue<long> analysedTimes = new Queue<long>();
+
+        public Pipeline(string id, string name, ProfileRow profile, AiServer host)
+        {
+            Id = id; Name = name; Profile = profile; this.host = host;
+            rules = new RuleEngine(id, profile) { Pose = host.Pose };
+            builder = new EventBuilder(id);
+            tracker.OnRemoved = TrackDone;
+        }
+
+        public bool HighOpen { get { lock (stateLock) return builder.HighOpen; } }
+        public bool Quiet(long now) { return now - gate.LastMotionUtc > 10000 && lastTracks.Count == 0; }
+
+        public void SetProfile(ProfileRow p)
+        {
+            lock (stateLock) { Profile = p; rules.SetProfile(p); }
+            if (src != null && Math.Abs(src.Fps - ProfileFps) > 0.01) Restart("frame rate changed");
+        }
+
+        // ---- source supervision, called once a second
+        public void Tick(long now)
+        {
+            List<SourceCandidate> cands = host.Candidates(Id);
+            if (Profile != null && !Profile.Enabled) { if (src != null) StopSource("analysis off"); Tier = ""; SourceNote = "analysis off"; return; }
+            if (cands.Count == 0) { if (src != null) StopSource("no source"); SourceNote = "no usable source"; return; }
+
+            int cur = src == null ? -1 : cands.FindIndex(c => c.Tier == Tier);
+            if (src != null && cur < 0) { Switch(cands, now, "source " + Tier + " went away"); return; }
+            if (src == null) { Switch(cands, now, null); return; }
+
+            // the source in use stopped delivering frames
+            long lastGood = Math.Max(src.LastFrameUtc, src.StartedUtc + (src.Frames == 0 ? 15000 : 0));
+            if (now - lastGood > 10000)
+            {
+                tierFailedUtc[Tier] = now;
+                Switch(cands, now, "no frames from " + Tier + " for 10 s" + (src.LastError.Length > 0 ? " (" + src.LastError + ")" : ""));
+                return;
+            }
+            // the relay address changed (NVR or CamWall restarted on another port, say)
+            if (cands[cur].Spec.Place != src.Spec.Place) { Switch(cands, now, "source address changed", cur); return; }
+            // a better source is back: take it at a quiet moment
+            if (cur > 0 && now - lastBetterCheck > 60000)
+            {
+                lastBetterCheck = now;
+                bool busy; lock (stateLock) busy = builder.ImportantOpen;
+                if (busy && betterWaitingSince == 0) betterWaitingSince = now;
+                if (!busy || now - betterWaitingSince > 10 * 60000)   // a quiet moment, or 10 minutes at the latest
+                    for (int i = 0; i < cur; i++)
+                        if (!RecentlyFailed(cands[i].Tier, now)) { betterWaitingSince = 0; Switch(cands, now, cands[i].Tier + " is available again", i); return; }
+            }
+            // close events that stopped getting hits while the motion gate is shut
+            List<(AiEvent, bool)> evs;
+            lock (stateLock) evs = builder.Process(new List<AlertHit>(), now, Profile.Profile, Tier, TrackKey);
+            foreach (var (e, isNew) in evs) host.Events.Publish(e, isNew);
+        }
+
+        bool RecentlyFailed(string tier, long now) { long t; return tierFailedUtc.TryGetValue(tier, out t) && now - t < 60000; }
+
+        void Switch(List<SourceCandidate> cands, long now, string why, int forced = -1)
+        {
+            int pick = forced;
+            if (pick < 0)
+            {
+                for (int i = 0; i < cands.Count; i++) if (!RecentlyFailed(cands[i].Tier, now) && cands[i].Tier != (src != null ? Tier : null)) { pick = i; break; }
+                if (pick < 0) pick = cands.FindIndex(c => !RecentlyFailed(c.Tier, now));
+                if (pick < 0) { tierFailedUtc.Clear(); pick = 0; }   // everything failed recently: start over from the best
+            }
+            var c = cands[pick];
+            string old = Tier;
+            if (src != null) src.Stop();
+            lock (stateLock) tracker.Gap(now);
+            src = NewSource(c.Spec);
+            Tier = c.Tier; tierIndex = pick; SourceNote = c.Spec.Origin;
+            lastSwitchUtc = now; lastBetterCheck = now;
+            if (why != null) { Switches++; host.Log("camera " + Name + ": analysing from " + c.Tier + (old.Length > 0 ? " instead of " + old : "") + " - " + why); }
+            else host.Log("camera " + Name + ": analysing from " + c.Tier + " (" + c.Spec.Origin + ")");
+            src.Start();
+        }
+
+        void Restart(string why)
+        {
+            if (src == null) return;
+            var spec = src.Spec;
+            src.Stop();
+            src = NewSource(spec);
+            host.Log("camera " + Name + ": decoder restarted - " + why);
+            src.Start();
+        }
+
+        FrameSource NewSource(SourceSpec spec)
+        {
+            string tier = Tier;
+            return new FrameSource(Id, spec, host.Backend.InputWidth, host.Backend.InputHeight, ProfileFps) {
+                Log = host.Log, OnFrame = OnFrame, OnForbidden = host.RelaysStale,
+                Refresh = () => { var c = host.Candidates(Id).Find(x => x.Tier == Tier); return c == null ? null : c.Spec; } };
+        }
+
+        void StopSource(string why) { if (src != null) { src.Stop(); src = null; host.Log("camera " + Name + ": stopped - " + why); } }
+
+        public void Stop()
+        {
+            if (src != null) src.Stop();
+            src = null;
+            lock (stateLock) tracker.Flush();
+        }
+
+        // ---- frames (decoder thread)
+        void OnFrame(byte[] bgr, int w, int h, long utc)
+        {
+            latest = bgr; lw = w; lh = h; latestUtc = utc;
+            if (Profile != null && !Profile.Enabled) return;
+            bool alive; lock (stateLock) alive = tracker.AnyAlive;
+            if (!gate.Check(bgr, w, h, utc, alive)) return;
+            if (!host.Scheduler.Allow(this, utc)) return;
+            host.Queue.Submit(new InferenceQueue.Job { Cam = this, Frame = bgr, W = w, H = h, CaptureUtc = utc });
+        }
+
+        // ---- detections (detector thread)
+        public void OnDetections(List<Detection> dets, long utc, int w, int h)
+        {
+            List<(AiEvent, bool)> evs;
+            Dictionary<string, object> live = null;
+            lock (stateLock)
+            {
+                if (utc < lastDetUtc) return;   // an older frame finished after a newer one
+                lastDetUtc = utc;
+                tracker.Aspect = rules.Aspect = (double)w / Math.Max(1, h);
+                var tracks = tracker.Update(dets, utc);
+                foreach (var t in tracks) if (!trackStart.ContainsKey(t.Id)) trackStart[t.Id] = t.StartUtc;
+                var hits = rules.Evaluate(tracks, utc, builder.HighOpen);
+                evs = builder.Process(hits, utc, Profile.Profile, Tier, TrackKey);
+                lastDets = dets; lastTracks = tracks;
+                if (host.Bus.Wanted(Id)) live = LiveMessage(tracks, hits, utc, w, h);
+                Analysed++;
+                analysedTimes.Enqueue(utc);
+                while (analysedTimes.Count > 0 && utc - analysedTimes.Peek() > 10000) analysedTimes.Dequeue();
+            }
+            foreach (var (e, isNew) in evs) host.Events.Publish(e, isNew);
+            if (live != null) host.Bus.Publish(Id, live);
+        }
+
+        // One frame for CamWall's overlay (see LiveFeed.cs). Boxes are x, y, w, h normalised.
+        Dictionary<string, object> LiveMessage(List<Track> tracks, List<AlertHit> hits, long utc, int w, int h)
+        {
+            var tl = new List<object>();
+            foreach (var t in tracks)
+            {
+                string zone = null;
+                if (Profile != null) foreach (var z in Profile.Zones) if (t.ZoneSince.ContainsKey(z.Id)) { zone = z.Name; break; }
+                tl.Add(new Dictionary<string, object> {
+                    { "id", t.Id }, { "label", t.Label }, { "score", Math.Round(t.Score, 2) },
+                    { "box", new List<object> { Math.Round(t.Box.X1, 4), Math.Round(t.Box.Y1, 4), Math.Round(t.Box.W, 4), Math.Round(t.Box.H, 4) } },
+                    { "zone", zone }, { "speedBhs", Math.Round(t.SpeedBh, 2) } });
+            }
+            var al = new List<object>();
+            foreach (var a in hits)
+                al.Add(new Dictionary<string, object> { { "alert", a.Alert }, { "severity", a.Severity }, { "trackIds", a.TrackIds }, { "zone", a.Zone } });
+            return new Dictionary<string, object> { { "cameraId", Id }, { "utcMs", utc }, { "w", w }, { "h", h }, { "tracks", tl }, { "alerts", al } };
+        }
+
+        string TrackKey(int id) { long s; trackStart.TryGetValue(id, out s); return Id + ":" + s + ":" + id; }
+
+        void TrackDone(Track t)
+        {
+            long now = Crypto.NowMs();
+            rules.TrackRemoved(t, now);
+            if (t.Hits >= 3)
+                try { host.Db.SaveTrack(TrackKey(t.Id), Id, t.Label, t.StartUtc, t.LastSeenUtc, t.ZonesVisited, Math.Round(t.PeakSpeedBh, 2), null); }
+                catch (Exception e) { host.Log("track save: " + e.Message); }
+            trackStart.Remove(t.Id);
+        }
+
+        // ---- for the web pages
+        public double AnalysedFps { get { lock (stateLock) return analysedTimes.Count < 2 ? 0 : (analysedTimes.Count - 1) * 1000.0 / Math.Max(1, analysedTimes.ToArray()[analysedTimes.Count - 1] - analysedTimes.Peek()); } }
+
+        public Dictionary<string, object> Status(long now)
+        {
+            var s = src;
+            return new Dictionary<string, object> {
+                { "id", Id }, { "name", Name }, { "profile", Profile == null ? null : Profile.Profile }, { "enabled", Profile == null || Profile.Enabled },
+                { "source", Tier }, { "sourceNote", SourceNote }, { "switches", Switches },
+                { "decoder", s == null ? "stopped" : s.State }, { "decoderError", s == null ? "" : s.LastError },
+                { "decodeFps", s == null ? 0 : Math.Round(s.MeasuredFps, 1) }, { "size", s == null ? "" : s.OutW + "x" + s.OutH },
+                { "profileFps", ProfileFps }, { "targetFps", Math.Round(TargetFps, 1) }, { "analysedFps", Math.Round(AnalysedFps, 1) },
+                { "detectMs", Math.Round(DetectMs, 1) }, { "load", Math.Round(AnalysedFps * DetectMs / 10.0, 1) },   // % of one detector worker
+                { "motion", Math.Round(gate.Level * 100, 2) }, { "quiet", Quiet(now) }, { "dropped", Dropped }, { "analysed", Analysed },
+                { "tracks", lastTracks.Count }, { "highOpen", HighOpen }, { "doors", rules.DoorCounts() }, { "rules", rules.Stats } };
+        }
+
+        public Dictionary<string, object> Live()
+        {
+            var dl = new List<object>(); var tl = new List<object>();
+            lock (stateLock)
+            {
+                foreach (var d in lastDets) dl.Add(new Dictionary<string, object> { { "label", d.Label }, { "score", Math.Round(d.Score, 2) }, { "box", BoxList(d.Box) } });
+                foreach (var t in lastTracks)
+                    tl.Add(new Dictionary<string, object> { { "id", t.Id }, { "label", t.Label }, { "box", BoxList(t.Box) }, { "speed", Math.Round(t.SpeedBh, 2) },
+                        { "ageSec", Math.Round(t.AgeSec(lastDetUtc), 1) }, { "zones", new List<string>(t.ZonesVisited) } });
+            }
+            return new Dictionary<string, object> { { "ok", true }, { "utc", lastDetUtc }, { "detections", dl }, { "tracks", tl } };
+        }
+
+        // For the face watch (FaceWatch.cs): the people tracked in the latest analysed frame (normalised boxes, the same
+        // view as the main stream) and the profile's door zones, where faces are not checked.
+        public List<(int id, Box box)> PersonTracks(out long utc, out List<List<PointF>> doors)
+        {
+            var l = new List<(int, Box)>();
+            doors = new List<List<PointF>>();
+            lock (stateLock)
+            {
+                utc = lastDetUtc;
+                foreach (var t in lastTracks) if (t.Label == "person") l.Add((t.Id, t.Box));
+                if (Profile != null) foreach (var z in Profile.Zones) if (z.Kind == "door" && z.Points.Count >= 3) doors.Add(new List<PointF>(z.Points));
+            }
+            return l;
+        }
+
+        static List<object> BoxList(Box b) { return new List<object> { Math.Round(b.X1, 4), Math.Round(b.Y1, 4), Math.Round(b.X2, 4), Math.Round(b.Y2, 4) }; }
+
+        // The latest analysed picture as a BMP (no image library needed; browsers show it).
+        public byte[] SnapshotBmp()
+        {
+            var b = latest;
+            return b == null ? null : Picture.Bmp(b, lw, lh);
+        }
+    }
+}

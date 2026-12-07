@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  if ! getent passwd camwall-ai >/dev/null; then
+    adduser --system --group --home /var/lib/camwall-ai --no-create-home --quiet camwall-ai
+  fi
+  # hardware decoding (VA-API / NVDEC) and the MemryX module need the device groups (memx: the group of /dev/memx*)
+  for g in video render; do getent group "$g" >/dev/null && adduser --quiet camwall-ai "$g" || true; done
+  for d in /dev/memx*; do [ -e "$d" ] && adduser --quiet camwall-ai "$(stat -c %G "$d")" || true; done
+  if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow 8090/tcp comment "CamWall AI" >/dev/null || true; fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable camwall-ai >/dev/null
+    systemctl restart camwall-ai
+  fi
+  echo "CamWall AI is running on port 8090. Pair it from CamWall: Settings > Add-ons."
+  command -v ffmpeg >/dev/null || echo "Install ffmpeg 6 or later (e.g. 'sudo apt install ffmpeg'): CamWall AI needs it to decode video."
+fi
+exit 0

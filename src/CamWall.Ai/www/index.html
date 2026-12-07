@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamWall AI</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>CamWall AI</h1>
+  <nav>
+    <button data-tab="status" class="on">Status</button>
+    <button data-tab="hardware">Hardware</button>
+    <button data-tab="profiles">Profiles and zones</button>
+    <button data-tab="events">Events</button>
+    <button data-tab="facewatch" id="fwTab" hidden>Face watch</button>
+  </nav>
+  <span id="who"></span>
+</header>
+
+<section id="login" hidden>
+  <h2>Sign in</h2>
+  <p>Open CamWall AI from CamWall, or sign in with your CamWall account.</p>
+  <form id="loginForm">
+    <label>User <input name="user" autocomplete="username"></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+    <button>Sign in</button> <span id="loginMsg" class="err"></span>
+  </form>
+</section>
+
+<main id="app" hidden>
+  <section id="tab-status">
+    <div class="cards" id="statusCards"></div>
+    <h2>Cameras</h2>
+    <table id="camTable"><thead><tr>
+      <th>Camera</th><th>Profile</th><th>Source</th><th>Decoder</th><th>Analysed</th><th>Tracks</th><th>Open High</th>
+    </tr></thead><tbody></tbody></table>
+    <h2>Recent events</h2>
+    <ul id="recentEvents" class="events"></ul>
+    <div id="pairBox">
+      <h2>Pairing</h2>
+      <p>To pair, add this computer in CamWall under Settings &gt; Add-ons and enter the code shown here.</p>
+      <button id="pairBtn">Show pairing code</button> <strong id="pairCode"></strong>
+    </div>
+  </section>
+
+  <section id="tab-hardware" hidden>
+    <div class="cards" id="hwCards"></div>
+    <h2>Load per camera</h2>
+    <table id="loadTable"><thead><tr>
+      <th>Camera</th><th>Source</th><th>Size</th><th>Decode fps</th><th>Budget fps</th><th>Analysed fps</th><th>Detect ms</th><th>Load</th><th>Motion</th><th>Dropped</th>
+    </tr></thead><tbody></tbody></table>
+    <h2>Detector notes</h2>
+    <ul id="hwNotes"></ul>
+  </section>
+
+  <section id="tab-profiles" hidden>
+    <div class="row">
+      <label>Camera <select id="pCam"></select></label>
+      <label>Profile <select id="pProfile"></select></label>
+      <label>Frames per second <input id="pFps" type="number" min="0.2" max="15" step="0.5"></label>
+      <label><input id="pEnabled" type="checkbox"> Analyse this camera</label>
+      <label title="Admins: an entrance or choke point where the live face watch checks faces in the main stream while a watch is active"><input id="pFace" type="checkbox"> Face watch camera</label>
+    </div>
+    <div class="editor">
+      <div class="canvasWrap">
+        <img id="snap" alt="">
+        <canvas id="draw"></canvas>
+      </div>
+      <div class="side">
+        <h3>Zones</h3>
+        <div class="row">
+          <select id="zKind">
+            <option value="zone">Zone (area)</option>
+            <option value="door">Door (unit entrance)</option>
+            <option value="outofsight">Out of sight (behind units)</option>
+            <option value="line">Line (crossing)</option>
+          </select>
+          <input id="zName" placeholder="Name">
+          <button id="zDraw">Draw</button>
+        </div>
+        <p class="hint" id="drawHint">Click points on the picture; click Finish (or the first point) to close. A line needs 2 points.</p>
+        <button id="zFinish" hidden>Finish</button> <button id="zCancel" hidden>Cancel</button>
+        <ul id="zoneList"></ul>
+        <h3>Settings</h3>
+        <div id="settingsBox"></div>
+        <h3>Alerts</h3>
+        <table id="alertTable"><tbody></tbody></table>
+        <p class="hint" id="restroomNote" hidden>Aim cameras so open doors don't show the inside of the units.</p>
+        <button id="pSave" class="primary">Save</button> <span id="pMsg"></span>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-facewatch" hidden>
+    <p>Watches are started from CamWall by users with <b>face search</b> ("Watch for a person"); their faces and alerts are shown only there.
+      Here an admin marks face watch cameras (in Profiles and zones) and sets the site options.</p>
+    <div class="row">
+      <label>Match threshold (cosine) <input id="fwThreshold" size="6"></label>
+      <label>Operating for a government agency <select id="fwGov"><option value="yes">Yes</option><option value="no">No</option></select></label>
+      <button id="fwSave" class="primary">Save</button> <span id="fwMsg"></span>
+    </div>
+    <p class="hint" id="fwInfo"></p>
+    <h2>Main-stream decoders (only while a watch is active)</h2>
+    <table id="fwTable"><thead><tr>
+      <th>Camera</th><th>Source</th><th>Decoder</th><th>Size</th><th>fps</th><th>Faces</th><th>Failed the gate</th><th>In door zones</th><th>Compared</th><th>Matches</th><th>ms</th>
+    </tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="tab-events" hidden>
+    <div class="row">
+      <label>Camera <select id="eCam"><option value="">All</option></select></label>
+      <label><input type="checkbox" id="eAuto" checked> Live</label>
+    </div>
+    <table id="eventTable"><thead><tr>
+      <th>Time</th><th>Camera</th><th>Alert</th><th>Severity</th><th>Zone</th><th>Score</th><th>Source</th><th>Review</th>
+    </tr></thead><tbody></tbody></table>
+    <p class="hint">Events are kept here for 24 hours. With an NVR paired, they also go to its timeline for review and evidence.</p>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

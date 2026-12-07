@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- mxbench: runs the CamWall AI detector backends on recorded frames and compares them (MemryX MX3 against
+       ONNX Runtime on the CPU). It compiles the real backend sources, so it measures what CamWall AI runs.
+         dotnet run -c Release (in this folder), then the arguments: frames.bgr width height [models folder] [n]
+       frames.bgr: raw BGR24 frames back to back, made with ffmpeg: -vf fps=1,scale=640:360 -pix_fmt bgr24 -f rawvideo
+       Program.cs is inside #if MXBENCH because CamWall.Ai.csproj compiles every .cs file below it; Directory.Build.props
+       puts this tool's bin and obj inside CamWall.Ai's obj folder for the same reason. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>CamWall.Ai</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>$(DefineConstants);MXBENCH</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\Inference.cs" Link="Inference.cs" />
+    <Compile Include="..\..\OnnxBackend.cs" Link="OnnxBackend.cs" />
+    <Compile Include="..\..\MemryXBackend.cs" Link="MemryXBackend.cs" />
+    <Compile Include="..\..\Geometry.cs" Link="Geometry.cs" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.*" />
+    <None Include="..\..\..\..\native\memx-shim\build\Release\memx_shim.dll" Condition="Exists('..\..\..\..\native\memx-shim\build\Release\memx_shim.dll')" Link="memx_shim.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

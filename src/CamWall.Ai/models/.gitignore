@@ -1,0 +1,6 @@
+# model files are downloaded by tools/get-models, not committed
+*.onnx
+*.dfp
+LICENSE-YOLOX.txt
+LICENSE-YuNet.txt
+LICENSE-SFace.txt

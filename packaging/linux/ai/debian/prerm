@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl stop camwall-ai >/dev/null 2>&1 || true
+  if [ "$1" = "remove" ]; then
+    systemctl disable camwall-ai >/dev/null 2>&1 || true
+    if command -v ufw >/dev/null; then ufw delete allow 8090/tcp >/dev/null 2>&1 || true; fi
+  fi
+fi
+exit 0

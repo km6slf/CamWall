@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- CamWall AI: detection, tracking and event profiles for CamWall cameras. An add-on to CamWall (pairs with it
+       for cameras and accounts) that also sends its events to a paired CamWall NVR. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>CamWallAI</AssemblyName>
+    <RootNamespace>CamWall.Ai</RootNamespace>
+    <Version>0.1.0</Version>
+    <InformationalVersion>1.0.0-dev</InformationalVersion>
+    <Product>CamWall AI</Product>
+    <Description>Detection, tracking and event profiles for CamWall</Description>
+    <Copyright>Licensed under the GNU GPL v3</Copyright>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);SYSLIB0014;CA1416;CS0618</NoWarn>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.*" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.*" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
+    <!-- CPU build of ONNX Runtime for every platform. GPU execution providers (DirectML, CUDA, OpenVINO, CoreML) are
+         requested at run time and used when the native library present supports them; see OnnxBackend.cs. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CamWall.Core\CamWall.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="www\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- model files are not in the repository (tools/get-models.ps1 / .sh fetch them); copied when present -->
+    <None Include="models\**\*.onnx;models\**\*.dfp;models\**\*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="models\LICENSE-*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="models\README.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- the MemryX shim, when it has been built (native/memx-shim) -->
+    <None Include="..\..\native\memx-shim\build\Release\memx_shim.dll" Condition="Exists('..\..\native\memx-shim\build\Release\memx_shim.dll')" Link="memx_shim.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\native\memx-shim\build\libmemx_shim.so" Condition="Exists('..\..\native\memx-shim\build\libmemx_shim.so')" Link="libmemx_shim.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

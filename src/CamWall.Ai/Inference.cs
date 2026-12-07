@@ -1,0 +1,175 @@
+// CamWall AI - the detector interface and the YOLOX model format shared by the backends.
+//
+// IInferenceBackend is chosen once at startup (MemryX MX3 when the shim, the runtime and a compiled DFP are present,
+// else ONNX Runtime with the best execution provider it has, else CPU) and shown on the Hardware page.
+// Other model kinds (pose, attributes, re-identification, CLIP, faces) get their own interfaces in later milestones;
+// IPoseSource in Profiles.cs is the first of them.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+
+namespace CamWall.Ai
+{
+    public struct Detection
+    {
+        public Box Box;          // normalised to the analysed picture (0..1)
+        public string Label;     // person, car, truck, bicycle, motorcycle, bag, dog
+        public float Score;
+        public int ClassId;      // COCO class id
+    }
+
+    public interface IInferenceBackend : IDisposable
+    {
+        string Name { get; }          // "MemryX MX3", "ONNX Runtime (CPU)", ...
+        string Device { get; }        // what it runs on, for the Hardware page
+        string Model { get; }         // model file in use
+        int InputWidth { get; }
+        int InputHeight { get; }
+        int Workers { get; }          // how many frames it can usefully work on at once
+        // bgr: BGR24 picture of w x h, no larger than the input size; it is placed top-left and padded (YOLOX letterbox).
+        List<Detection> Detect(byte[] bgr, int w, int h, int worker);
+    }
+
+    // YOLOX (Apache-2.0, Megvii): input 1x3xHxW float BGR 0..255, letterboxed top-left with grey 114; output
+    // 1xNx85 = (cx, cy, log w, log h) per grid cell + objectness + 80 COCO class scores, decoded here.
+    public static class Yolox
+    {
+        public static float ConfThreshold = 0.30f, NmsIou = 0.45f;
+
+        // COCO ids kept, and the label they get. Bags are merged; buses count as trucks.
+        static readonly Dictionary<int, string> Keep = new Dictionary<int, string> {
+            { 0, "person" }, { 1, "bicycle" }, { 2, "car" }, { 3, "motorcycle" }, { 5, "truck" }, { 7, "truck" },
+            { 16, "dog" }, { 24, "bag" }, { 26, "bag" }, { 28, "bag" } };
+
+        // Fill a CHW float tensor (3 x inH x inW) from the BGR picture.
+        public static void ToChw(byte[] bgr, int w, int h, float[] dst, int inW, int inH)
+        {
+            int plane = inW * inH;
+            for (int i = 0; i < dst.Length; i++) dst[i] = 114f;
+            for (int y = 0; y < h && y < inH; y++)
+            {
+                int src = y * w * 3, row = y * inW;
+                for (int x = 0; x < w && x < inW; x++)
+                {
+                    int s = src + x * 3, d = row + x;
+                    dst[d] = bgr[s]; dst[plane + d] = bgr[s + 1]; dst[2 * plane + d] = bgr[s + 2];
+                }
+            }
+        }
+
+        // Fill an HWC float tensor (inH x inW x 3), the layout the MemryX runtime uses.
+        public static void ToHwc(byte[] bgr, int w, int h, float[] dst, int inW, int inH)
+        {
+            for (int i = 0; i < dst.Length; i++) dst[i] = 114f;
+            for (int y = 0; y < h && y < inH; y++)
+            {
+                int src = y * w * 3, d = y * inW * 3;
+                for (int x = 0; x < w * 3 && x < inW * 3; x++) dst[d + x] = bgr[src + x];
+            }
+        }
+
+        // raw: N x (5 + classes) as the model emits it. decoded = true when the model already applied grids and exp.
+        public static List<Detection> Decode(float[] raw, int n, int stride, int inW, int inH, int picW, int picH, bool decoded)
+        {
+            var cand = new List<Detection>();
+            int[] strides = { 8, 16, 32 };
+            int idx = 0;
+            foreach (int s in strides)
+            {
+                int gw = inW / s, gh = inH / s;
+                for (int gy = 0; gy < gh; gy++)
+                    for (int gx = 0; gx < gw; gx++, idx++)
+                    {
+                        if (idx >= n) break;
+                        int o = idx * stride;
+                        float obj = raw[o + 4];
+                        if (obj < ConfThreshold) continue;
+                        int best = -1; float bestScore = 0;
+                        for (int c = 0; c < stride - 5; c++)
+                        {
+                            if (!Keep.ContainsKey(c)) continue;
+                            float sc = raw[o + 5 + c] * obj;
+                            if (sc > bestScore) { bestScore = sc; best = c; }
+                        }
+                        if (best < 0 || bestScore < ConfThreshold) continue;
+                        double cx, cy, bw, bh;
+                        if (decoded) { cx = raw[o]; cy = raw[o + 1]; bw = raw[o + 2]; bh = raw[o + 3]; }
+                        else
+                        {
+                            cx = (raw[o] + gx) * s; cy = (raw[o + 1] + gy) * s;
+                            bw = Math.Exp(Math.Min(raw[o + 2], 10f)) * s; bh = Math.Exp(Math.Min(raw[o + 3], 10f)) * s;
+                        }
+                        var b = new Box((cx - bw / 2) / picW, (cy - bh / 2) / picH, (cx + bw / 2) / picW, (cy + bh / 2) / picH);
+                        b = new Box(Clamp(b.X1), Clamp(b.Y1), Clamp(b.X2), Clamp(b.Y2));
+                        if (b.W <= 0.002 || b.H <= 0.002) continue;
+                        cand.Add(new Detection { Box = b, ClassId = best, Label = Keep[best], Score = bestScore });
+                    }
+            }
+            return Nms(cand, NmsIou);
+        }
+
+        static double Clamp(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+        // Per-label non-maximum suppression.
+        public static List<Detection> Nms(List<Detection> c, float iou)
+        {
+            c.Sort((a, b) => b.Score.CompareTo(a.Score));
+            var keep = new List<Detection>();
+            var dead = new bool[c.Count];
+            for (int i = 0; i < c.Count; i++)
+            {
+                if (dead[i]) continue;
+                keep.Add(c[i]);
+                for (int j = i + 1; j < c.Count; j++)
+                    if (!dead[j] && c[j].Label == c[i].Label && Box.IoU(c[i].Box, c[j].Box) > iou) dead[j] = true;
+            }
+            return keep;
+        }
+    }
+
+    // Finds model files: CAMWALL_AI_MODELS, then <home>/models (admin uploads), then <program>/models (shipped).
+    public static class Models
+    {
+        public static List<string> Dirs = new List<string>();
+
+        public static void Init(string home, string appDir)
+        {
+            string env = Environment.GetEnvironmentVariable("CAMWALL_AI_MODELS");
+            if (!string.IsNullOrEmpty(env)) Dirs.Add(env);
+            Dirs.Add(Path.Combine(home, "models"));
+            Dirs.Add(Path.Combine(appDir, "models"));
+        }
+
+        public static string Find(string relative)
+        {
+            foreach (var d in Dirs) { string f = Path.Combine(d, relative); if (File.Exists(f)) return f; }
+            return null;
+        }
+    }
+
+    public static class Backends
+    {
+        // choice: auto | memryx | onnx | onnx-cpu
+        public static IInferenceBackend Create(string choice, Action<string> log, List<string> notes)
+        {
+            choice = (choice ?? "auto").ToLowerInvariant();
+            if (choice == "auto" || choice == "memryx")
+            {
+                string dfp = Models.Find(Path.Combine("memryx", "yolox_s.dfp"));
+                if (dfp == null) notes.Add("MemryX: no compiled model (models/memryx/yolox_s.dfp)");
+                else if (!MemryXBackend.ShimAvailable(out string why)) notes.Add("MemryX: " + why);
+                else
+                {
+                    try { var b = new MemryXBackend(dfp, log); notes.Add("MemryX: ready"); return b; }
+                    catch (Exception e) { notes.Add("MemryX: " + e.Message); log("backend: MemryX failed: " + e.Message); }
+                }
+                if (choice == "memryx") log("backend: MemryX was requested but is not usable; falling back to ONNX Runtime");
+            }
+            string onnx = Models.Find("yolox_s.onnx");
+            if (onnx == null) { notes.Add("ONNX: no model (models/yolox_s.onnx); run tools/get-models"); return null; }
+            try { return new OnnxBackend(onnx, choice != "onnx-cpu", log); }
+            catch (Exception e) { notes.Add("ONNX: " + e.Message); log("backend: ONNX Runtime failed: " + e.Message); return null; }
+        }
+    }
+}

@@ -1,0 +1,23 @@
+# CamWall AI with Docker Compose (save this file anywhere, then:  docker compose -f docker-compose.ai.yml up -d)
+# Host networking so CamWall and the NVR reach it on 8090 and it reaches cameras and relays.
+services:
+  camwall-ai:
+    build:
+      context: https://github.com/km6slf/CamWall.git#main:packaging/docker
+      dockerfile: Dockerfile.ai
+      args:
+        VERSION: "1.0.0"
+    image: camwall-ai
+    container_name: camwall-ai
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - camwall-ai-data:/var/lib/camwall-ai
+      # MemryX shared mode through the host's mxa_manager socket folder
+      - /run/mxa_manager:/run/mxa_manager
+    devices:
+      - /dev/memx0:/dev/memx0
+      # VA-API decoding on Intel/AMD: uncomment
+      # - /dev/dri:/dev/dri
+volumes:
+  camwall-ai-data:
