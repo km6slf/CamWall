@@ -44,6 +44,15 @@ namespace CamWall
         public List<StreamInfo> Streams = new List<StreamInfo>();
         public string Speed = "mesh";               // "mesh" (gentle snapshots), "fast" (snapshots back to back), "live" (MJPEG)
         public bool Ptz;
+        public bool ClockSync = true;              // keep the camera's clock right (when automatic sync is on)
+        public bool HideOsd;                        // the camera's date/time overlay was hidden from Settings
+        public string OsdBackup;                    // the overlays CamWall removed, to put them back
+        // runtime: camera clock (CamWall.Time.cs)
+        public bool ClockKnown, ClockWaitingForHost, NtpByUs, NtpFailed;
+        public long ClockOffsetMs;                  // camera UTC minus CamWall UTC
+        public string ClockMethod, ClockTz, ClockMode, ClockNote = "", ClockApi;
+        public DateTime ClockCheckedUtc = DateTime.MinValue, ClockSyncedUtc = DateTime.MinValue;
+        public volatile bool ClockBusy, ClockDue = true;
         // runtime
         public int JpegViewers;   // feeds currently showing this camera as pictures (video viewers don't count)
         public volatile bool LiveActive;
@@ -127,6 +136,7 @@ namespace CamWall
             Log("web interface on " + ListenUrl.Replace("+", "<all addresses>") + " - open " + BrowserUrl);
             InitMdns();
             AutoApplyNetwork();
+            InitTime();
             StartThread(DiscoveryLoop, "discovery");
         }
 
@@ -272,11 +282,11 @@ namespace CamWall
 
         static ICredentials CredOf(string user, string pass) { return string.IsNullOrEmpty(user) ? null : new NetworkCredential(user, pass ?? ""); }
 
-        static string Wsse(string user, string pass)
+        static string Wsse(string user, string pass, DateTime createdUtc)
         {
             var nonce = new byte[16];
             using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(nonce);
-            string created = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+            string created = createdUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
             byte[] cb = Encoding.UTF8.GetBytes(created + pass);
             var all = new byte[nonce.Length + cb.Length];
             Buffer.BlockCopy(nonce, 0, all, 0, nonce.Length);
@@ -295,9 +305,15 @@ namespace CamWall
 
         static HttpResult Soap(string url, string inner, string user, string pass, int timeoutMs)
         {
+            return Soap(url, inner, user, pass, timeoutMs, NowUtc);
+        }
+
+        // createdUtc: the WS-Security timestamp, in the camera's time when its clock is known to be off (CamWall.Time.cs).
+        static HttpResult Soap(string url, string inner, string user, string pass, int timeoutMs, DateTime createdUtc)
+        {
             bool auth = !string.IsNullOrEmpty(user);
             string env = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\">" +
-                         (auth ? Wsse(user, pass ?? "") : "") + "<s:Body>" + inner + "</s:Body></s:Envelope>";
+                         (auth ? Wsse(user, pass ?? "", createdUtc) : "") + "<s:Body>" + inner + "</s:Body></s:Envelope>";
             return Http("POST", url, auth ? new NetworkCredential(user, pass ?? "") : null, timeoutMs,
                         Encoding.UTF8.GetBytes(env), "application/soap+xml; charset=utf-8");
         }
@@ -530,9 +546,23 @@ namespace CamWall
             for (int i = 0; i < ports.Count && svc == null; i++)
             {
                 string url = HostPort(c.Ip, ports[i], false) + "/onvif/device_service";
+                DateTime t0 = NowUtc;
                 var r = Soap(url, "<GetSystemDateAndTime xmlns=\"" + ns + "\"/>", null, null, openPorts == null ? (i == 0 ? 25000 : 10000) : 8000);
+                DateTime t1 = NowUtc;
                 if (openPorts == null && i == 0 && r.TimedOut) { unreachable = true; return false; }
-                if (r.Text.Contains("Envelope")) svc = url;
+                if (r.Text.Contains("Envelope"))
+                {
+                    svc = url;
+                    // Cameras reject ONVIF logins stamped far from their own clock: log in using the camera's time.
+                    DateTime cam;
+                    string utc = Rx(r.Text, @"<(?:\w+:)?UTCDateTime>(.*?)</(?:\w+:)?UTCDateTime>");
+                    if (utc != null && ParseOnvifDateTime(utc, out cam))
+                    {
+                        var cr = new ClockReading(); Finish(cr, cam.AddMilliseconds(500), t0, t1);
+                        c.ClockKnown = true; c.ClockOffsetMs = cr.OffsetMs; c.ClockMethod = "onvif";
+                        if (Math.Abs(cr.OffsetMs) > SyncThresholdMs) Note(log, "The camera's clock is " + Describe(cr.OffsetMs) + ".");
+                    }
+                }
                 else if (i == 0) c.Error = "onvif:" + (r.Error ?? "HTTP " + r.Status);
             }
             if (svc == null) { Note(log, "No ONVIF service found; trying common snapshot addresses instead."); return false; }
@@ -541,7 +571,8 @@ namespace CamWall
             HttpResult caps = null;
             foreach (var cr in creds)
             {
-                var r = Soap(svc, "<GetCapabilities xmlns=\"" + ns + "\"><Category>All</Category></GetCapabilities>", cr.User, cr.Pass, 25000);
+                var r = Soap(svc, "<GetCapabilities xmlns=\"" + ns + "\"><Category>All</Category></GetCapabilities>", cr.User, cr.Pass, 25000,
+                             NowUtc.AddMilliseconds(c.ClockKnown ? c.ClockOffsetMs : 0));
                 if (r.Status == 200 && r.Text.Contains("XAddr")) { c.User = cr.User; c.Pass = cr.Pass; caps = r; Note(log, "Login " + Who(cr) + " accepted."); break; }
                 c.Error = "GetCapabilities: " + (r.Error ?? "HTTP " + r.Status);
                 Note(log, "Login " + Who(cr) + " rejected (" + (r.Error ?? "HTTP " + r.Status) + ").");
@@ -557,11 +588,11 @@ namespace CamWall
 
             if (info != null)
             {
-                var di = Soap(svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", c.User, c.Pass, 15000);
+                var di = SoapCam(c, svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", 15000);
                 info["manufacturer"] = XmlText(di.Text, "Manufacturer");
                 info["model"] = XmlText(di.Text, "Model");
                 info["firmware"] = XmlText(di.Text, "FirmwareVersion");
-                var sc = Soap(svc, "<GetScopes xmlns=\"" + ns + "\"/>", c.User, c.Pass, 15000);
+                var sc = SoapCam(c, svc, "<GetScopes xmlns=\"" + ns + "\"/>", 15000);
                 string nm = Rx(sc.Text, @"onvif://www\.onvif\.org/name/([^<\s]+)");
                 if (!string.IsNullOrEmpty(nm)) info["onvifName"] = Uri.UnescapeDataString(nm).Replace('_', ' ');
                 if (info["model"] != null) Note(log, "Device: " + info["manufacturer"] + " " + info["model"] + (info["firmware"] != null ? " (firmware " + info["firmware"] + ")" : ""));
@@ -572,7 +603,7 @@ namespace CamWall
             if (c.MediaUrl != null)
             {
                 const string mns = "http://www.onvif.org/ver10/media/wsdl";
-                var prof = Soap(c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", c.User, c.Pass, 25000);
+                var prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", 25000);
                 var ms = Regex.Matches(prof.Text, @"<(?:\w+:)?Profiles\b[^>]*\btoken=""([^""]+)""");
                 for (int i = 0; i < ms.Count; i++)
                 {
@@ -588,13 +619,13 @@ namespace CamWall
                     int.TryParse(Rx(venc, @"<(?:\w+:)?Height>(\d+)<") ?? "0", out si.Height);
                     var pi = new Dictionary<string, object> { { "token", token } };
                     if (si.Width > 0) pi["resolution"] = si.Width + "x" + si.Height;
-                    var su = Soap(c.MediaUrl, "<GetSnapshotUri xmlns=\"" + mns + "\"><ProfileToken>" + XmlEsc(token) + "</ProfileToken></GetSnapshotUri>", c.User, c.Pass, 25000);
+                    var su = SoapCam(c, c.MediaUrl, "<GetSnapshotUri xmlns=\"" + mns + "\"><ProfileToken>" + XmlEsc(token) + "</ProfileToken></GetSnapshotUri>", 25000);
                     string uri = Rehost(Rx(su.Text, @"<(?:\w+:)?Uri>([^<]+)<"), c.Ip);
                     if (info != null)
                     {
-                        var st = Soap(c.MediaUrl, "<GetStreamUri xmlns=\"" + mns + "\"><StreamSetup><Stream xmlns=\"http://www.onvif.org/ver10/schema\">RTP-Unicast</Stream>" +
+                        var st = SoapCam(c, c.MediaUrl, "<GetStreamUri xmlns=\"" + mns + "\"><StreamSetup><Stream xmlns=\"http://www.onvif.org/ver10/schema\">RTP-Unicast</Stream>" +
                                       "<Transport xmlns=\"http://www.onvif.org/ver10/schema\"><Protocol>RTSP</Protocol></Transport></StreamSetup><ProfileToken>" + XmlEsc(token) + "</ProfileToken></GetStreamUri>",
-                                      c.User, c.Pass, 15000);
+                                      15000);
                         si.Rtsp = Rehost(Rx(st.Text, @"<(?:\w+:)?Uri>([^<]+)<"), c.Ip);
                     }
                     profiles.Add(pi);
@@ -815,7 +846,8 @@ namespace CamWall
                             {"origin",c.Origin},{"meshName",c.MeshName},{"speed",c.Speed},
                             {"deviceUrl",c.DeviceUrl},{"mediaUrl",c.MediaUrl},{"ptzUrl",c.PtzUrl},{"ptzToken",c.PtzToken},
                             {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},
-                            {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz} });
+                            {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},
+                            {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup} });
                     }
             lock (StateLock)
             {
@@ -843,6 +875,7 @@ namespace CamWall
                         WallStream = S(d, "wallStream", null), FocusStream = S(d, "focusStream", null) };
                     c.MeshName = S(d, "meshName", c.Origin == "mesh" ? c.Name : null);
                     c.Speed = S(d, "speed", c.Origin == "mesh" ? "mesh" : "fast");
+                    c.ClockSync = B(d, "clockSync", true); c.HideOsd = B(d, "hideOsd", false); c.OsdBackup = S(d, "osdBackup", null);
                     foreach (var sd in Items(d, "streams")) c.Streams.Add(StreamInfo.FromDict(sd));
                     if (c.Streams.Count > 0) AssignRoles(c.Streams); else StreamsFromUrls(c);
                     string pw = S(d, "pass", null);
@@ -863,7 +896,7 @@ namespace CamWall
 
         static string F(double v) { return Math.Max(-1, Math.Min(1, v)).ToString("0.###", CultureInfo.InvariantCulture); }
 
-        static HttpResult PtzCall(Camera c, string inner) { return Soap(c.PtzUrl, inner, c.User, c.Pass, 25000); }
+        static HttpResult PtzCall(Camera c, string inner) { return SoapCam(c, c.PtzUrl, inner, 25000); }
 
         static HttpResult PtzMove(Camera c, double x, double y, double z)
         {
@@ -932,6 +965,7 @@ namespace CamWall
                 if (path == "/api/logout") { ApiLogout(ctx); return; }
                 var user = CurrentUser(ctx);
                 if (path == "/api/me") { SendJson(ctx, 200, Me(user)); return; }
+                if (path == "/api/time" && user != null) { SendJson(ctx, 200, TimeStatus()); return; }
                 if (user == null)
                 {
                     if (path.StartsWith("/api/") || path.StartsWith("/snap/")) SendJson(ctx, 401, Err("login required"));

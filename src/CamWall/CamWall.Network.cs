@@ -57,7 +57,8 @@ namespace CamWall
         {
             var a = new List<string>(NetAllowed); a.Sort(StringComparer.Ordinal);
             var p = new List<string>(NetProfiles); p.Sort(StringComparer.Ordinal);
-            return NetAccess == "local" ? "local" : NetAccess + "|" + NetPort + "|" + string.Join(",", a) + (OperatingSystem.IsWindows() ? "|" + string.Join(",", p) : "");
+            return NetAccess == "local" ? "local" : NetAccess + "|" + NetPort + "|" + string.Join(",", a) + (OperatingSystem.IsWindows() ? "|" + string.Join(",", p) : "") +
+                   (TimeServerOn ? "|ntp" : "");
         }
 
         // Called from LoadSettings: defaults from config.json ("port", or a 1.x "listen" list), then settings.json "network".
@@ -87,7 +88,7 @@ namespace CamWall
             bool runningAll = ListenUrl.Contains("+");
             return new Dictionary<string, object> {
                 { "access", NetAccess }, { "port", NetPort }, { "allowed", NetAllowed }, { "profiles", NetProfiles },
-                { "applied", NetApplied }, { "inSync", NetApplied == NetSignature() }, { "platform", PlatformName },
+                { "applied", NetApplied }, { "inSync", NetApplied == NetSignature() }, { "platform", PlatformName }, { "timeServer", TimeServerOn },
                 { "listenMatches", ListenUrl.Contains(":" + NetPort + "/") && runningAll == (NetAccess == "network") } };
         }
 
@@ -294,7 +295,8 @@ namespace CamWall
                 {
                     // The Linux helper is a root shell script: give it one simple key=value line per setting to validate.
                     string plain = Path.Combine(DataDir, "network-request.txt");
-                    WriteAtomic(plain, "access=" + NetAccess + "\nport=" + NetPort + "\nallowed=" + string.Join(" ", NetAllowed) + "\n");
+                    WriteAtomic(plain, "access=" + NetAccess + "\nport=" + NetPort + "\nallowed=" + string.Join(" ", NetAllowed) +
+                                       "\nntp=" + (TimeServerOn ? "1" : "0") + "\n");
                     ok = ApplyLinux(j, plain);
                 }
                 else if (OperatingSystem.IsWindows()) ok = ApplyWindows(j, request, method);

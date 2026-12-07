@@ -4,11 +4,13 @@
 FROM debian:bookworm-slim
 ARG ARCH=x64
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates libssl3 zlib1g libstdc++6 fonts-dejavu-core \
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates libssl3 zlib1g libstdc++6 fonts-dejavu-core libcap2-bin \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home-dir /var/lib/camwall --shell /usr/sbin/nologin camwall \
  && mkdir -p /var/lib/camwall && chown camwall:camwall /var/lib/camwall
 COPY dist/linux-${ARCH}/ /opt/camwall/
+# lets the time server use UDP 123 (and the web server a port below 1024) without running as root
+RUN setcap cap_net_bind_service=+ep /opt/camwall/CamWall
 ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall/.net \
     CAMWALL_HOME=/var/lib/camwall
 USER camwall

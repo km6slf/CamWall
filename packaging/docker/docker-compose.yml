@@ -6,7 +6,7 @@ services:
     build:
       context: https://github.com/km6slf/CamWall.git#main:packaging/docker
       args:
-        VERSION: "2.0.0"
+        VERSION: "2.1.0"
     image: camwall
     container_name: camwall
     network_mode: host

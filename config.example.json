@@ -16,5 +16,9 @@
   "maxSoftwareEncodes": 2,
   "mdns": true,
   "mdnsName": "camwall",
+  "clockAutoSync": true,
+  "timeServer": false,
+  "internetTimeCheck": false,
+  "timeCheckServers": ["pool.ntp.org", "time.cloudflare.com"],
   "openAccessWithoutAccounts": false
 }

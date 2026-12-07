@@ -37,3 +37,16 @@ some networks block multicast. Use the IP address, or the mesh name on AREDN.
 
 **Forgot the admin password.** `camwall --reset-admin <name>` on the CamWall computer (see the install guide for
 your system), then restart CamWall.
+
+**Camera clocks aren't being set.** Settings > Time must show a confirmed time (internet time, the operating
+system's sync, or an admin's confirmation): with no internet, click "Yes, it's correct" or "Use this device's
+time". Also check that "Keep camera clocks right" is on and the camera's own "Keep this camera's clock right" box
+is ticked. Hover over a camera's Clock value for the last reading and any error.
+
+**Clock says "can't read".** The camera answered neither ONVIF `GetSystemDateAndTime` nor the Hikvision/Dahua time
+APIs. Turn on ONVIF in the camera's settings, or enter what its overlay shows (Edit > Camera clock). See
+[time](time.md).
+
+**Time server: "Windows Time holds UDP 123".** On Windows, Windows Time provides the time server. The installed
+version's network helper turns it on when you save Settings > Time; the portable copy can't (it needs
+administrator rights).

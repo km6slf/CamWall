@@ -15,6 +15,7 @@ namespace CamWall
             if (sub == "aredn") { SendJson(ctx, 200, ArednInfo()); return; }   // slow-ish (asks the node): separate call
             if (sub == "network-status") { var st = NetworkStatus(); st["ok"] = true; SendJson(ctx, 200, st); return; }   // slow-ish (asks Windows): separate call
             if (sub == "job") { JobStatus(ctx, ctx.Request.QueryString["id"]); return; }
+            if (sub == "time" && ctx.Request.HttpMethod == "GET") { SendJson(ctx, 200, AdminTime()); return; }
             if (ctx.Request.HttpMethod != "POST") { SendJson(ctx, 405, Err("POST required")); return; }
             var b = ReadBody(ctx);
             if (b == null) { SendJson(ctx, 400, Err("expected a JSON body")); return; }
@@ -39,6 +40,12 @@ namespace CamWall
                     case "network": error = AdminNetwork(b, ctx.Request.RemoteAddress, out data); break;
                     case "network-apply": error = StartNetworkApply(b, out data); break;
                     case "restart": error = AdminRestart(); break;
+                    case "time": error = AdminTimeSettings(b, out data); break;
+                    case "time-confirm": error = AdminTimeConfirm(b, me); break;
+                    case "clock-check": error = StartClockJob(b, false, out data); break;
+                    case "clock-sync": error = StartClockJob(b, true, out data); break;
+                    case "clock-manual": error = AdminClockManual(b); break;
+                    case "camera-overlay": error = AdminOverlay(b); break;
                     default: SendJson(ctx, 404, Err("unknown settings action")); return;
                 }
             }
@@ -77,7 +84,8 @@ namespace CamWall
                         { "source", c.Source }, { "user", c.User }, { "ptz", c.Ptz }, { "ptzAvailable", c.PtzAvailable },
                         { "speed", c.Speed }, { "streams", streams }, { "wallStream", c.WallStream }, { "focusStream", c.FocusStream },
                         { "gridSnap", c.GridSnap }, { "hiSnap", c.HiSnap }, { "gridMjpeg", c.GridMjpeg }, { "hiMjpeg", c.HiMjpeg },
-                        { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error } });
+                        { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
+                        { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null } });
                 }
             }
             return new Dictionary<string, object> {
@@ -88,7 +96,7 @@ namespace CamWall
                 { "listenUrl", ListenUrl }, { "browserUrl", BrowserUrl }, { "scanPorts", ScanPorts }, { "video", VideoInfo() },
                 { "network", NetworkDict() }, { "networkSuggestions", NetworkSuggestions() },
                 { "mdns", new Dictionary<string, object> { { "status", MdnsStatus }, { "url", "http://" + MdnsFqdn + (NetPort == 80 ? "" : ":" + NetPort) + "/" } } },
-                { "version", Version }, { "platform", PlatformName } };
+                { "version", Version }, { "platform", PlatformName }, { "time", TimeStatus() }, { "clockAutoSync", ClockAutoSync } };
         }
 
         // ------------------------------------------------------------ users
@@ -387,6 +395,9 @@ namespace CamWall
                 c.GridMjpeg = gmj.Length > 0 ? gmj : null;
                 c.HiMjpeg = hmj.Length > 0 ? hmj : null;
                 c.Ptz = c.PtzAvailable && B(b, "ptz", c.Ptz);
+                bool sync = B(b, "clockSync", c.ClockSync);
+                if (sync && !c.ClockSync) c.ClockDue = true;
+                c.ClockSync = sync;
                 c.Failures = Math.Min(c.Failures, 1);
             }
             c.Wake.Set();

@@ -1,6 +1,9 @@
 # CamWall Network Helper (Windows) - runs as SYSTEM, so it does exactly one job and trusts nothing:
 # make the Windows Firewall rule "CamWall" match CamWall's network options, read from a request file CamWall writes.
 #  * The rule is tied to the CamWall program (-Program, fixed at install) AND its port: other programs get nothing.
+#  * Time server (CamWall 2.1): Windows Time holds UDP 123, so when CamWall's time server is on, this turns on
+#    Windows Time's own NTP server and adds the rule "CamWall time server" (UDP 123 for the Windows Time service,
+#    same networks and addresses). Turning it off restores the previous Windows Time settings.
 #  * Every value from the request is validated; nothing from it is echoed back.
 #  * Answers go to a folder only SYSTEM/Administrators can write (-ResultDir, fixed at install).
 # Installed to "C:\Program Files\CamWall\tools\windows" (not writable by normal users) and started by the scheduled
@@ -12,6 +15,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $rule = 'CamWall'
+$timeRule = 'CamWall time server'
+$w32 = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time'
 
 # Results folder: SYSTEM and Administrators write; Users (incl. the service account) read.
 if (-not (Test-Path $ResultDir)) { New-Item -ItemType Directory $ResultDir | Out-Null }
@@ -54,6 +59,7 @@ try {
     $remote += $s
   }
   if ($remote.Count -gt 32) { throw 'too many allowed ranges' }
+  $timeServer = ($r.timeServer -eq $true) -and ($access -eq 'network')
 
   # Replace the rule (and any rules from CamWall 1.x, which were named "CamWall (TCP <port>)").
   Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -65,6 +71,35 @@ try {
     New-NetFirewallRule -DisplayName $rule -Description 'CamWall camera wall (managed from CamWall Settings > Network)' -Direction Inbound `
       -Program $Program -Protocol TCP -LocalPort $port -Action Allow -Profile $profiles -RemoteAddress $ra | Out-Null
     $log.Add("Firewall: CamWall may accept TCP $port on $($profiles -join ', ') networks, from " + $(if ($remote.Count) { $remote -join ', ' } else { 'any address' }) + '.')
+  }
+
+  # Time server: Windows Time serves the computer's clock on UDP 123.
+  $marker = Join-Path $ResultDir 'w32time-before.json'
+  Get-NetFirewallRule -DisplayName $timeRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  if ($timeServer) {
+    if (-not (Test-Path $marker)) {
+      $before = @{ enabled = (Get-ItemProperty "$w32\TimeProviders\NtpServer" -ErrorAction SilentlyContinue).Enabled;
+                   announce = (Get-ItemProperty "$w32\Config" -ErrorAction SilentlyContinue).AnnounceFlags }
+      [IO.File]::WriteAllText($marker, ($before | ConvertTo-Json))
+    }
+    Set-ItemProperty "$w32\TimeProviders\NtpServer" -Name Enabled -Value 1 -Type DWord
+    Set-ItemProperty "$w32\Config" -Name AnnounceFlags -Value 5 -Type DWord   # serve time even without an internet source
+    Set-Service W32Time -StartupType Automatic
+    Restart-Service W32Time -Force
+    $ra = if ($remote.Count) { $remote } else { 'Any' }
+    New-NetFirewallRule -DisplayName $timeRule -Description 'CamWall: cameras set their clocks from this computer (managed from CamWall Settings > Time)' `
+      -Direction Inbound -Program "$env:SystemRoot\System32\svchost.exe" -Service W32Time -Protocol UDP -LocalPort 123 -Action Allow `
+      -Profile $profiles -RemoteAddress $ra | Out-Null
+    $log.Add('Time server: Windows Time answers on UDP 123 for ' + $(if ($remote.Count) { $remote -join ', ' } else { 'any address' }) + '.')
+  } elseif (Test-Path $marker) {
+    $before = Get-Content -Raw $marker | ConvertFrom-Json
+    $en = if ($null -ne $before.enabled) { [int]$before.enabled } else { 0 }
+    $an = if ($null -ne $before.announce) { [int]$before.announce } else { 10 }
+    Set-ItemProperty "$w32\TimeProviders\NtpServer" -Name Enabled -Value $en -Type DWord
+    Set-ItemProperty "$w32\Config" -Name AnnounceFlags -Value $an -Type DWord
+    Restart-Service W32Time -Force
+    Remove-Item $marker
+    $log.Add('Time server off: Windows Time settings restored.')
   }
   Write-Result $true $null
   exit 0

@@ -71,6 +71,12 @@
   .mono { font-family:Consolas,monospace; font-size:12px; }
   .empty { color:var(--muted); padding:14px 8px; }
   .two { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .clock { white-space:nowrap; }
+  .clock.ok { color:var(--live); }
+  .clock.off { color:var(--warn); }
+  .clock.unk { color:var(--muted); }
+  .bigtime { font:600 28px/1.2 Consolas,monospace; letter-spacing:.02em; }
+  .timebar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   @media (max-width:850px) { .two { grid-template-columns:1fr; } td, th { padding:5px 4px; } }
 </style>
 </head>
@@ -88,8 +94,10 @@
   <a href="#logins" data-tab="logins">Camera logins</a>
   <a href="#users" data-tab="users">Users</a>
   <a href="#network" data-tab="network">Network</a>
+  <a href="#time" data-tab="time">Time</a>
 </nav>
 <main>
+  <div id="timeWarn" class="warnbox" style="display:none"></div>
   <div id="openWarn" class="warnbox" style="display:none">
     <b>No user accounts yet:</b> anyone who can open this page can change settings and control cameras.
     <a href="#users" style="color:var(--accent)">Create an admin account</a> to require a login.
@@ -99,13 +107,17 @@
   <section class="tab" id="tab-cameras">
     <div class="card">
       <h2>Cameras on the wall</h2>
-      <p class="muted">Cameras found on the mesh or added here. Removing a mesh camera also hides it from mesh discovery (restore it under Network).</p>
+      <p class="muted">Cameras found on the mesh or added here. Removing a mesh camera also hides it from mesh discovery (restore it under Network).
+        <b>Clock</b> is how far the camera's own clock is from CamWall's (see the Time tab).</p>
       <table>
-        <thead><tr><th>Name</th><th>Address</th><th>Found by</th><th>Speed</th><th>PTZ</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>Name</th><th>Address</th><th>Found by</th><th>Speed</th><th>PTZ</th><th>Status</th><th>Clock</th><th></th></tr></thead>
         <tbody id="camRows"></tbody>
       </table>
       <div class="msg" id="camMsg"></div>
-      <p style="margin:12px 0 0"><a class="btn primary" href="#find">+ Find and add cameras</a></p>
+      <pre class="log" id="clockLog"></pre>
+      <p style="margin:12px 0 0;display:flex;gap:8px;flex-wrap:wrap"><a class="btn primary" href="#find">+ Find and add cameras</a>
+        <button class="btn" type="button" id="clockCheckAll" title="Read every camera's clock now">Check clocks</button>
+        <button class="btn" type="button" id="clockSyncAll" title="Set every camera that is more than 2 seconds off to CamWall's time">Sync clocks</button></p>
     </div>
   </section>
 
@@ -281,6 +293,39 @@
       <div id="arednBox"><span class="muted">Open this tab to check.</span></div>
     </div>
   </section>
+
+  <!-- ============================================================ Time -->
+  <section class="tab" id="tab-time">
+    <div class="card">
+      <h2>CamWall's time</h2>
+      <p class="muted">CamWall sets camera clocks from this time, so it has to be right. It trusts this computer's own time sync (and
+        internet time, if you turn that on below); otherwise an admin confirms it here (against a phone, for example).</p>
+      <div class="timebar"><span class="bigtime" id="tNow">--:--:--</span><span id="tDate" class="muted"></span></div>
+      <dl class="kv" id="tStatus"></dl>
+      <div class="timebar" id="tActions"></div>
+      <div class="msg" id="tMsg"></div>
+    </div>
+    <div class="card">
+      <h2>Camera clocks</h2>
+      <form class="form" id="timeForm" style="flex-direction:column;align-items:stretch;gap:10px">
+        <label class="check"><input type="checkbox" id="tAuto"> Keep camera clocks right: check every 10 minutes and set any camera more than 2 seconds off
+          <span class="muted">(each camera can opt out in its settings)</span></label>
+        <label class="check"><input type="checkbox" id="tServer"> Time server: cameras that support it get their time from this computer (UDP port 123)</label>
+        <div class="muted" id="tServerStatus" style="margin:-4px 0 0 24px;font-size:12px"></div>
+        <label class="check"><input type="checkbox" id="tInternet"> Check this computer's clock against internet time</label>
+        <label style="max-width:520px">Internet time servers (one per line) <textarea id="tServers" rows="2" class="mono"></textarea></label>
+        <div><button class="btn primary">Save</button></div>
+      </form>
+      <div class="msg" id="timeMsg"></div>
+      <pre class="log" id="timeLog"></pre>
+    </div>
+    <div class="card">
+      <h2>Clock changes</h2>
+      <p class="muted">Syncs, jumps (a camera lost power or was set by hand) and readings entered by hand. Every reading is also kept in
+        <span class="mono">data/clock-offsets.jsonl</span>, which the CamWall NVR uses to correct footage times.</p>
+      <table><thead><tr><th>When</th><th>Camera</th><th>What</th><th>Clock</th></tr></thead><tbody id="tEvents"></tbody></table>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -311,6 +356,7 @@ function showTab() {
   const t = (location.hash || '#cameras').slice(1);
   const tab = $('tab-' + t) ? t : 'cameras';
   if (tab === 'network' && !arednLoaded && S) { arednLoaded = true; loadAredn(); }
+  if (tab === 'time') loadTimeTab();
   document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + tab));
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
 }
@@ -321,6 +367,7 @@ async function load() {
   S = await api('settings');
   $('openWarn').style.display = S.authRequired ? 'none' : '';
   renderCameras(); renderLogins(); renderUsers(); renderNetwork(); renderSubnets();
+  setTime(S.time);
 }
 
 const originLabel = c => c.origin === 'mesh' ? 'mesh' + (c.meshName && c.meshName !== c.name ? ' (' + c.meshName + ')' : '') : 'added here';
@@ -349,10 +396,11 @@ function renderCameras() {
       ' <span class="tag">' + esc(c.source || '') + '</span></td><td>' + esc(SPEEDS[c.speed] || c.speed) +
       (c.live ? ' <span class="tag cam">streaming</span>' : '') + ' <span class="muted">' + esc(rateText(c)) + '</span></td><td>' +
       (c.ptz ? 'yes' : c.ptzAvailable ? 'off' : '-') + '</td><td><span class="pill ' + c.status + '">' + c.status.toUpperCase() + '</span></td>' +
+      '<td>' + clockCell(c) + '</td>' +
       '<td class="actions"><button class="btn small" data-copylink="' + esc(c.id) + '" title="Copy a link that opens this camera directly">Link</button> ' +
       '<button class="btn small" data-edit="' + esc(c.id) + '">Edit</button> ' +
       '<button class="btn small danger" data-remove="' + esc(c.id) + '">Remove</button></td></tr>';
-    if (editing === c.id) h += '<tr class="edit"><td colspan="7"><form class="form" data-save="' + esc(c.id) + '">' +
+    if (editing === c.id) h += '<tr class="edit"><td colspan="8"><form class="form" data-save="' + esc(c.id) + '">' +
       '<label>Name <input name="name" value="' + esc(c.name) + '" required size="16"></label>' +
       '<label>Login user <input name="user" value="' + esc(c.user || '') + '" size="10" autocomplete="off"></label>' +
       '<label>New password <input name="password" type="password" placeholder="unchanged" size="10" autocomplete="new-password"></label>' +
@@ -368,6 +416,15 @@ function renderCameras() {
         '<label class="grow">Full-screen snapshot URL <input name="hiSnap" value="' + esc(c.hiSnap || '') + '" class="mono" placeholder="(same as wall)"></label>' +
         '<label class="grow">Full-screen live MJPEG URL <input name="hiMjpeg" value="' + esc(c.hiMjpeg || '') + '" class="mono" placeholder="(same as wall)"></label>' +
         '</div></details>' +
+      '<details style="width:100%"' + (c.clock.note && !c.clock.known ? ' open' : '') + '><summary class="muted" style="cursor:pointer">Camera clock</summary>' +
+        '<div class="form" style="margin-top:8px;flex-direction:column;align-items:stretch">' +
+        '<label class="check"><input type="checkbox" name="clockSync"' + (c.clock.sync ? ' checked' : '') + '> Keep this camera\'s clock right' +
+          (S.clockAutoSync ? '' : ' <span class="muted">(automatic sync is off for all cameras in the Time tab)</span>') + '</label>' +
+        '<label class="check"><input type="checkbox" name="hideOsd"' + (c.clock.hideOsd ? ' checked' : '') + (c.onvif ? '' : ' disabled') +
+          '> Hide the date and time the camera writes on its picture <span class="muted">(for a clock that can\'t be fixed' + (c.onvif ? '' : '; needs ONVIF') + ')</span></label>' +
+        '<div class="form"><label>The camera\'s picture shows this time now <input type="datetime-local" step="1" name="camTime"></label>' +
+          '<button class="btn" type="button" data-camtime="' + esc(c.id) + '" title="For cameras CamWall can\'t read: records how far off the camera is">Save reading</button></div>' +
+        '</div></details>' +
       '<button class="btn primary">Save</button> <button class="btn" type="button" data-cancel>Cancel</button> ' +
       '<button class="btn" type="button" data-recheck="' + esc(c.id) + '" title="Inspect the camera again to find its streams (main, sub, live...)">Re-check streams</button>' +
       '<div class="muted" style="width:100%">Direct link: <span class="mono">' + esc(location.origin + '/?cam=' + encodeURIComponent(c.id)) + '</span> ' +
@@ -376,7 +433,7 @@ function renderCameras() {
       (c.error ? '<div class="muted" style="width:100%">Last error: ' + esc(c.error) + '</div>' : '') + '</form></td></tr>';
     return h;
   });
-  $('camRows').innerHTML = rows.join('') || '<tr><td colspan="7" class="empty">No cameras yet. Use <a href="#find" style="color:var(--accent)">Find cameras</a> to add some.</td></tr>';
+  $('camRows').innerHTML = rows.join('') || '<tr><td colspan="8" class="empty">No cameras yet. Use <a href="#find" style="color:var(--accent)">Find cameras</a> to add some.</td></tr>';
 }
 // Picking a stream fills in its addresses.
 $('camRows').addEventListener('change', e => {
@@ -392,6 +449,14 @@ $('camRows').addEventListener('click', async e => {
   const t = e.target;
   if (t.dataset.edit) { editing = editing === t.dataset.edit ? null : t.dataset.edit; renderCameras(); }
   else if (t.dataset.cancel !== undefined) { editing = null; renderCameras(); }
+  else if (t.dataset.clocksync) runClockJob('clock-sync', t.dataset.clocksync, t);
+  else if (t.dataset.camtime) {
+    const f = t.closest('form'), v = f.elements.camTime.value;
+    if (!v) return say('camMsg', 'Enter the date and time the camera\'s picture shows right now.');
+    const camMs = new Date(v).getTime();   // read as this device's local time, like the camera's overlay
+    await act('camMsg', () => api('clock-manual', { id: t.dataset.camtime, cameraMs: camMs, deviceMs: Date.now() }), 'Reading saved.');
+    renderCameras();
+  }
   else if (t.dataset.copylink) {
     const link = location.origin + '/?cam=' + encodeURIComponent(t.dataset.copylink);
     say('camMsg', (await copyText(link)) ? 'Link copied: ' + link : 'Copy this link: ' + link, true);
@@ -423,7 +488,13 @@ $('camRows').addEventListener('submit', async e => {
                  wallStream: v('wallStream'), focusStream: v('focusStream'),
                  gridSnap: v('gridSnap'), gridMjpeg: v('gridMjpeg'), hiSnap: v('hiSnap'), hiMjpeg: v('hiMjpeg') };
   if (v('password')) body.password = v('password');
-  if (await act('camMsg', () => api('camera-update', body), 'Saved.')) { editing = null; renderCameras(); }
+  body.clockSync = f.elements.clockSync.checked;
+  const cam = S.cameras.find(x => x.id === f.dataset.save), hide = f.elements.hideOsd.checked;
+  const ok = await act('camMsg', async () => {
+    await api('camera-update', body);
+    if (cam && cam.onvif && hide !== cam.clock.hideOsd) await api('camera-overlay', { id: cam.id, hide });
+  }, 'Saved.');
+  if (ok) { editing = null; renderCameras(); }
 });
 
 // Clipboard API only works on https or localhost; on a LAN address fall back to the old copy command.
@@ -801,6 +872,137 @@ $('ignRows').addEventListener('click', e => {
   if (h) act('ignMsg', () => api('unignore', { host: h }), h + ' will be picked up on the next mesh scan.');
 });
 
+// ---------------------------------------------------------------- camera clocks
+function clockCell(c) {
+  const k = c.clock;
+  if (k.busy) return '<span class="clock unk">checking...</span>';
+  if (!k.known) return '<span class="clock unk" title="' + esc(k.note || 'not read yet') + '">' + (k.note ? 'can\'t read' : '-') + '</span>';
+  const ok = Math.abs(k.offsetMs) <= 2000;
+  const tip = 'Read ' + ago(k.checkedSec) + ' via ' + k.method + (k.tz ? ', camera time zone ' + k.tz : '') +
+    (k.syncedSec >= 0 ? '; set by CamWall ' + ago(k.syncedSec) : '') + (k.ntp ? '; uses CamWall\'s time server' : '') + (k.note ? '. ' + k.note : '');
+  return '<span class="clock ' + (ok ? 'ok' : 'off') + '" title="' + esc(tip) + '">' + esc(ok ? 'on time' : k.text) + '</span>' +
+    (ok || k.method === 'rtcp' || k.method === 'manual' ? '' : ' <button class="btn small" data-clocksync="' + esc(c.id) + '" title="Set this camera\'s clock to CamWall\'s time now">Sync</button>') +
+    (k.note && !ok ? '<div class="muted" style="font-size:11px;max-width:220px">' + esc(k.note) + '</div>' : '');
+}
+function ago(sec) {
+  if (sec < 0) return 'never';
+  if (sec < 90) return 'just now';
+  if (sec < 5400) return Math.round(sec / 60) + ' min ago';
+  if (sec < 172800) return Math.round(sec / 3600) + ' h ago';
+  return Math.round(sec / 86400) + ' days ago';
+}
+async function runClockJob(kind, id, btn) {
+  const log = $('clockLog');
+  if (btn) btn.disabled = true;
+  say('camMsg', kind === 'clock-sync' ? 'Setting camera clocks...' : 'Reading camera clocks...', true);
+  try {
+    const st = await api(kind, id ? { id } : {});
+    log.style.display = 'block'; log.textContent = '';
+    const j = await poll(st.data.job, j => { log.textContent = j.log.join('\n'); });
+    log.textContent = j.log.join('\n');
+    if (j.error) throw new Error(j.error);
+    say('camMsg', 'Done.', true);
+    await load();
+  } catch (e) { say('camMsg', e.message); }
+  if (btn) btn.disabled = false;
+}
+
+// ---------------------------------------------------------------- time
+let T = null, tAt = 0, timeDirty = false;
+const SOURCE = { internet: 'internet time', system: 'the operating system\'s time sync', operator: 'an admin', unverified: 'not confirmed' };
+function setTime(t) {
+  if (!t) return;
+  T = t; tAt = performance.now();
+  const dev = Date.now(), diff = Math.round((dev - t.nowMs) / 1000);
+  const banner = $('timeWarn');
+  if (!t.trusted) {
+    banner.style.display = '';
+    banner.innerHTML = '<b>Is this time correct?</b> CamWall shows <b class="mono" data-livetime></b>' +
+      (Math.abs(diff) >= 3 ? '; this device shows <b class="mono">' + esc(new Date(dev).toLocaleString()) + '</b> (' + esc(fmtSpan(diff * 1000)) + (diff > 0 ? ' later' : ' earlier') + ')' : '') +
+      '. This computer\'s clock isn\'t synced, so CamWall can\'t confirm it, and sets camera clocks only once the time is confirmed. ' +
+      '<button class="btn small primary" data-timeyes>Yes, it\'s correct</button> <button class="btn small" data-timeset>Use this device\'s time</button>';
+  } else banner.style.display = 'none';
+  $('tStatus').innerHTML = '<dt>Source</dt><dd>' + esc(SOURCE[t.source] || t.source) + (t.trusted ? '' : ' <span class="pill unstable">CHECK</span>') + '</dd>' +
+    '<dt>Detail</dt><dd>' + esc(t.detail) + '</dd>' +
+    (t.verifiedSec >= 0 ? '<dt>Last confirmed</dt><dd>' + esc(ago(t.verifiedSec)) + '</dd>' : '') +
+    '<dt>This device</dt><dd>' + (Math.abs(diff) < 3 ? 'agrees' : esc(fmtSpan(diff * 1000)) + (diff > 0 ? ' ahead of CamWall' : ' behind CamWall')) + '</dd>';
+  $('tActions').innerHTML = '<button class="btn" data-timeyes>Confirm this time is correct</button> <button class="btn" data-timeset title="Use the clock of the phone or computer you are using now">Use this device\'s time</button>' +
+    ' <span class="muted">Or plug a USB GPS receiver into this computer for time without internet (see the documentation).</span>';
+  tickTime();
+}
+function fmtSpan(ms) {
+  ms = Math.abs(ms); const s = ms / 1000;
+  if (s < 60) return Math.round(s) + ' s';
+  if (s < 3600) return Math.round(s / 60) + ' min';
+  if (s < 172800) return Math.round(s / 3600) + ' h';
+  if (s < 5184000) return Math.round(s / 86400) + ' days';
+  return Math.round(s / 2629800) + ' months';
+}
+function tickTime() {
+  if (!T) return;
+  const now = new Date(T.nowMs + (performance.now() - tAt));
+  $('tNow').textContent = now.toLocaleTimeString();
+  $('tDate').textContent = now.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) + ' · ' +
+    Intl.DateTimeFormat().resolvedOptions().timeZone + ' · UTC ' + now.toISOString().slice(11, 19);
+  document.querySelectorAll('[data-livetime]').forEach(e => e.textContent = now.toLocaleString());
+}
+document.addEventListener('click', async e => {
+  const t = e.target;
+  if (t.dataset.timeyes === undefined && t.dataset.timeset === undefined) return;
+  const set = t.dataset.timeset !== undefined;
+  if (set && !confirm('Set CamWall\'s time to this device\'s clock (' + new Date().toLocaleString() + ')?\n\nCamera clocks will then be set from it.')) return;
+  try {
+    await api('time-confirm', set ? { set: true, deviceMs: Date.now() } : {});
+    setTime(await (await fetch('/api/time', { cache: 'no-store' })).json());
+    say('tMsg', set ? 'CamWall now uses this device\'s time.' : 'Time confirmed.', true);
+    loadTimeTab();
+  } catch (err) { say('tMsg', err.message); }
+});
+
+async function loadTimeTab() {
+  try {
+    const t = await api('time');
+    setTime(t);
+    const s = t.settings;
+    if (!timeDirty) {
+      $('tAuto').checked = s.clockAutoSync; $('tServer').checked = s.timeServer; $('tInternet').checked = s.internetTimeCheck;
+      $('tServers').value = (s.timeCheckServers || []).join('\n');
+    }
+    const st = { off: 'Off.', running: 'Running: answering on UDP 123.',
+      windows: 'Windows Time answers on UDP 123 (it serves this computer\'s clock).',
+      'windows-off': 'Windows Time holds UDP 123. ' + (t.helper ? 'Save to let the network helper turn on its time server.' : 'Install CamWall with the installer (network helper) to turn on its time server.'),
+      denied: 'Not allowed to use UDP 123: CamWall needs permission for ports below 1024 (see the documentation).',
+      'in-use': 'UDP 123 is already used by another time server on this computer (chrony or ntpd). Cameras can use that one.' }[t.server] || t.server;
+    $('tServerStatus').textContent = s.timeServer ? st + (t.firewallInSync || t.platform === 'macos' ? '' : ' The firewall doesn\'t allow UDP 123 yet: apply the network settings (Network tab).') : '';
+    const what = { sync: 'set by CamWall', step: 'clock jumped', manual: 'entered by hand', 'sync-failed': 'couldn\'t set' };
+    $('tEvents').innerHTML = (t.events || []).map(ev => {
+      const cam = (S && S.cameras.find(c => c.id === ev.camera)) || { name: ev.camera };
+      const off = ev.offsetMs, prev = ev.previousOffsetMs;
+      const txt = o => Math.abs(o) <= 2000 ? 'on time' : fmtSpan(o) + (o < 0 ? ' behind' : ' ahead');
+      return '<tr><td class="muted">' + esc(new Date(ev.at).toLocaleString()) + '</td><td>' + esc(cam.name) + '</td><td>' + esc(what[ev.event] || ev.event) +
+        (ev.how ? ' <span class="muted">(' + esc(ev.how) + ')</span>' : '') + (ev.error ? ' <span class="muted">' + esc(ev.error) + '</span>' : '') + '</td><td>' +
+        (prev !== undefined && prev !== null ? esc(txt(prev)) + ' &rarr; ' : '') + esc(txt(off)) + '</td></tr>';
+    }).join('') || '<tr><td colspan="4" class="empty">Nothing yet.</td></tr>';
+  } catch (e) { say('tMsg', e.message); }
+}
+$('timeForm').addEventListener('input', () => timeDirty = true);
+$('timeForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  say('timeMsg', '');
+  try {
+    const r = await api('time', { clockAutoSync: $('tAuto').checked, timeServer: $('tServer').checked, internetTimeCheck: $('tInternet').checked,
+                                  timeCheckServers: $('tServers').value.split(/\s+/).filter(x => x) });
+    timeDirty = false;
+    say('timeMsg', 'Saved.', true);
+    if (r.data && r.data.job) {
+      const log = $('timeLog'); log.style.display = 'block';
+      const j = await poll(r.data.job, j => log.textContent = j.log.join('\n'));
+      log.textContent = j.log.join('\n') + (j.error ? '\n' + j.error : '');
+    }
+    await load(); await loadTimeTab();
+  } catch (err) { say('timeMsg', err.message); }
+});
+
 // ---------------------------------------------------------------- session
 async function loadMe() {
   me = await (await fetch('/api/me', { cache: 'no-store' })).json();
@@ -816,6 +1018,10 @@ $('logout').addEventListener('click', async () => {
 });
 
 $('arednRefresh').addEventListener('click', loadAredn);
+$('clockCheckAll').addEventListener('click', e => runClockJob('clock-check', '', e.target));
+$('clockSyncAll').addEventListener('click', e => runClockJob('clock-sync', '', e.target));
+setInterval(tickTime, 250);
+setInterval(() => fetch('/api/time', { cache: 'no-store' }).then(r => r.json()).then(setTime).catch(() => {}), 30000);
 loadMe().then(load).then(() => { showTab(); return loadNetStatus(); }).catch(e => { document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="warnbox">' + esc(e.message) + '</div>'); });
 setInterval(() => { if (!editing && !document.querySelector('#tab-users input[type=password]:focus')) api('settings').then(s => { S = s; renderCameras(); renderVideo(); }).catch(() => {}); }, 10000);
 </script>

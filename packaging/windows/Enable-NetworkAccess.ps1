@@ -33,9 +33,19 @@ if ($ApplyRequest) {
 if ($Remove) {
   Get-NetFirewallRule -DisplayName 'CamWall' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   Get-NetFirewallRule -DisplayName 'CamWall (TCP *)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  Get-NetFirewallRule -DisplayName 'CamWall time server' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  $marker = Join-Path $resultDir 'w32time-before.json'
+  if (Test-Path $marker) {
+    # put Windows Time back the way it was before CamWall's time server
+    $before = Get-Content -Raw $marker | ConvertFrom-Json
+    $w32 = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time'
+    Set-ItemProperty "$w32\TimeProviders\NtpServer" -Name Enabled -Value $(if ($null -ne $before.enabled) { [int]$before.enabled } else { 0 }) -Type DWord
+    Set-ItemProperty "$w32\Config" -Name AnnounceFlags -Value $(if ($null -ne $before.announce) { [int]$before.announce } else { 10 }) -Type DWord
+    Restart-Service W32Time -Force -ErrorAction SilentlyContinue
+  }
   schtasks /delete /tn "$task" /f 2>&1 | Out-Null
   if (Test-Path $resultDir) { Remove-Item -Recurse -Force $resultDir }
-  Write-Host 'Removed the CamWall firewall rule and network helper task.'
+  Write-Host 'Removed the CamWall firewall rules and network helper task.'
   exit 0
 }
 

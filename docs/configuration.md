@@ -41,6 +41,10 @@ Override with `--home <folder>` or the `CAMWALL_HOME` environment variable.
 | `vaapiDevice` | `/dev/dri/renderD128` | Linux VA-API render device |
 | `mdns` | `true` | Announce `camwall.local` on the LAN |
 | `mdnsName` | `"camwall"` | Name to announce (`<name>.local`); change it if you run two CamWalls on one LAN |
+| `clockAutoSync` | `true` | Keep camera clocks right (also in Settings > Time; see [time](time.md)) |
+| `timeServer` | `false` | Answer time requests from cameras on UDP 123 (Settings > Time) |
+| `internetTimeCheck` | `false` | Check this computer's clock against internet time (Settings > Time); off so CamWall contacts nothing on the internet unless you choose |
+| `timeCheckServers` | `["pool.ntp.org", "time.cloudflare.com"]` | Internet time servers for that check |
 | `openAccessWithoutAccounts` | `false` | `true` lets any device use CamWall (including Settings) while no account exists. Not recommended. |
 
 ## Command line

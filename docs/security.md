@@ -20,6 +20,11 @@ internet; use a VPN (e.g. Tailscale or WireGuard) for remote access.
 - **Least privilege**: the service runs as a dedicated unprivileged account. The only privileged part is the
   network helper, which can only change CamWall's own firewall rule, validates every value, and (on Windows) is
   installed where normal users can't modify it. Details: [requirements](requirements.md#permissions-and-system-changes).
+- **Camera clocks** are set only from a time CamWall trusts: internet time, the operating system's time sync, or
+  an admin's confirmation. The optional time server (UDP 123) answers only the allowed networks, and answers
+  "not synchronized" while CamWall's time is unconfirmed, so cameras won't take a wrong time from it. On Windows
+  the network helper can turn on Windows Time's server and its one firewall rule, and turns them off again.
+  See [time](time.md).
 - **Logs** record logins, failed logins, settings changes, snapshot downloads (who, which camera, from where) and
   refused connections. Camera passwords are masked in ffmpeg messages.
 
@@ -30,6 +35,8 @@ internet; use a VPN (e.g. Tailscale or WireGuard) for remote access.
   CamWall-only passwords. For encrypted remote access, use a VPN.
 - Cameras with self-signed HTTPS certificates are accepted without verification (there is usually no other way).
 - CamWall trusts the AREDN node and the cameras on the network it is given.
+- SNTP (the time server) has no authentication, like most camera time sources. Anyone on an allowed network
+  could pretend to be the time server; limit allowed networks to your own.
 
 ## Reporting a problem
 

@@ -413,6 +413,7 @@ namespace CamWall
             lock (c.Lock)
             {
                 if (c.Failures > 0 && c.LastOk != DateTime.MinValue) Log("camera " + c.Name + " back online");
+                if (c.Failures >= 3) c.ClockDue = true;   // it may have lost power: check its clock again
                 c.Jpeg = f; c.Seq++; c.LastOk = now; c.Failures = 0; c.Error = ""; c.LastWasHd = hd;
                 c.FrameTimes.Enqueue(now);
                 while (c.FrameTimes.Count > 0 && (now - c.FrameTimes.Peek()).TotalSeconds > 5) c.FrameTimes.Dequeue();

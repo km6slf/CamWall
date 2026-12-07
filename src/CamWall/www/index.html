@@ -17,6 +17,8 @@
   .spacer { flex:1; }
   header label { color:var(--muted); font-size:13px; display:flex; align-items:center; gap:6px; }
   #banner { display:none; background:var(--bad); color:#fff; padding:6px 14px; font-weight:600; }
+  #timeNote { display:none; background:rgba(210,153,34,.15); border-bottom:1px solid var(--warn); padding:6px 14px; }
+  #timeNote a { color:var(--accent); }
   #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(var(--tile),1fr)); gap:8px; padding:8px; }
   .tile { position:relative; background:#000; border:1px solid var(--line); border-radius:6px; overflow:hidden;
           cursor:pointer; aspect-ratio:3/2; }
@@ -89,6 +91,7 @@
   <button class="btn" id="logout" style="display:none">Log out</button>
 </header>
 <div id="banner"></div>
+<div id="timeNote"><b>CamWall's time isn't confirmed</b>, so it isn't setting camera clocks. <a href="/settings#time">Check it in Settings &gt; Time</a></div>
 <main id="grid"><div class="empty">Connecting to camera server...</div></main>
 
 <div id="focus">
@@ -585,7 +588,13 @@ async function loadMe() {
     $('settingsLink').style.display = me.admin ? '' : 'none';
     $('logout').style.display = me.authRequired ? '' : 'none';
     $('sUser').textContent = me.authRequired ? me.user + ' (' + me.role + ')' : '';
+    if (me.admin) checkTime();
   } catch (e) { setTimeout(loadMe, 3000); }
+}
+// Admins see a note while CamWall can't confirm its time (no internet time, operating system not synced).
+async function checkTime() {
+  try { const t = await (await fetch('/api/time', { cache: 'no-store' })).json(); $('timeNote').style.display = t.ok && !t.trusted ? 'block' : 'none'; } catch (e) { }
+  setTimeout(checkTime, 60000);
 }
 $('logout').addEventListener('click', async () => {
   await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });

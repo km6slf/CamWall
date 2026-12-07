@@ -1,8 +1,9 @@
 #!/bin/sh
 # CamWall network helper (Linux). Runs as root via one sudoers rule (/etc/sudoers.d/camwall), so it does exactly
-# one job and trusts nothing: open CamWall's TCP port in ufw or firewalld, only from the allowed address ranges.
+# one job and trusts nothing: open CamWall's TCP port (and UDP 123 when CamWall's time server is on) in ufw or
+# firewalld, only from the allowed address ranges.
 #   network-helper status
-#   network-helper apply <request-file>     (key=value lines written by CamWall: access, port, allowed)
+#   network-helper apply <request-file>     (key=value lines written by CamWall: access, port, allowed, ntp)
 #   network-helper remove
 # Every value is validated with strict patterns; nothing else on the system is touched.
 set -eu
@@ -59,6 +60,8 @@ case "${1:-}" in
     access=$(sed -n 's/^access=//p' "$f" | head -1)
     port=$(sed -n 's/^port=//p' "$f" | head -1)
     allowed=$(sed -n 's/^allowed=//p' "$f" | head -1)
+    ntp=$(sed -n 's/^ntp=//p' "$f" | head -1)
+    case "${ntp:-0}" in 0|1) ;; *) die "ntp must be 0 or 1" ;; esac
     case "$access" in local|network) ;; *) die "access must be local or network" ;; esac
     echo "$port" | grep -Eq '^[0-9]{1,5}$' && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "port must be 1-65535"
     n=0
@@ -72,8 +75,13 @@ case "${1:-}" in
       for r in $allowed; do
         if [ "$r" = "any" ]; then ufw allow "$port/tcp" comment "$TAG" >/dev/null || echo "skipped: $r"
         else ufw allow from "$r" to any port "$port" proto tcp comment "$TAG" >/dev/null 2>&1 || echo "skipped $r (ufw refused it; IPv6 off in ufw?)"; fi
+        if [ "${ntp:-0}" = "1" ]; then
+          if [ "$r" = "any" ]; then ufw allow 123/udp comment "$TAG" >/dev/null || true
+          else ufw allow from "$r" to any port 123 proto udp comment "$TAG" >/dev/null 2>&1 || true; fi
+        fi
       done
       echo "ufw: TCP $port allowed from: $allowed"
+      if [ "${ntp:-0}" = "1" ]; then echo "ufw: UDP 123 (time server) allowed from: $allowed"; fi
     elif firewalld_active; then
       : > "$STATE/firewalld"
       for r in $allowed; do
@@ -83,11 +91,16 @@ case "${1:-}" in
           rule="rule family=\"$fam\" source address=\"$r\" port port=\"$port\" protocol=\"tcp\" accept"
         fi
         if firewall-cmd --permanent --add-rich-rule="$rule" >/dev/null 2>&1; then echo "$rule" >> "$STATE/firewalld"; else echo "skipped $r (firewalld refused it)"; fi
+        if [ "${ntp:-0}" = "1" ]; then
+          nrule=$(echo "$rule" | sed "s/port port=\"$port\" protocol=\"tcp\"/port port=\"123\" protocol=\"udp\"/")
+          if firewall-cmd --permanent --add-rich-rule="$nrule" >/dev/null 2>&1; then echo "$nrule" >> "$STATE/firewalld"; fi
+        fi
       done
       firewall-cmd --reload >/dev/null
       echo "firewalld: TCP $port allowed from: $allowed"
+      if [ "${ntp:-0}" = "1" ]; then echo "firewalld: UDP 123 (time server) allowed from: $allowed"; fi
     else
-      echo "No active ufw or firewalld: nothing to change. If you manage nftables/iptables yourself, allow TCP $port there."
+      echo "No active ufw or firewalld: nothing to change. If you manage nftables/iptables yourself, allow TCP $port there$([ "${ntp:-0}" = "1" ] && echo " and UDP 123 for the time server")."
     fi
     ;;
   *) echo "usage: network-helper status | apply <request-file> | remove"; exit 1 ;;

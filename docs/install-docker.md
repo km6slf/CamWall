@@ -13,7 +13,7 @@ docker run -d --name camwall --network host \
   -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
 ```
 
-A specific version: add `--build-arg VERSION=2.0.0`.
+A specific version: add `--build-arg VERSION=2.1.0`.
 
 ### Docker Compose
 
@@ -49,7 +49,11 @@ the AREDN node, and announces `camwall.local`, all of which need the host's netw
 (`-p 8088:8088`), viewing works but scanning for cameras and `camwall.local` don't, and CamWall sees every viewer
 as coming from Docker's bridge address (so "allowed networks" must include it).
 
-The container makes no firewall changes: open TCP 8088 on the host if it runs ufw/firewalld.
+The container makes no firewall changes: open TCP 8088 on the host if it runs ufw/firewalld (and UDP 123 if you
+turn on CamWall's time server, which works with host networking).
+
+The time server can't use port 123 if the host already runs a time server on it (chrony with `allow`, or ntpd).
+Settings > Time then says so; point cameras at the host's time server instead.
 
 ## Video encoding
 

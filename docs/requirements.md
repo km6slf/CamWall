@@ -73,6 +73,7 @@ rights while you watch cameras.
 | Data folder `C:\ProgramData\CamWall`, access limited to the service, SYSTEM and Administrators | accounts, cameras, encrypted camera passwords, logs | uninstaller asks whether to delete it |
 | Windows Firewall rule **CamWall**: inbound TCP 8088, **only for `CamWall.exe`**, **Private** networks, from private address ranges (10.x, 172.16-31.x, 192.168.x, 100.64-127.x, IPv6 local) | lets LAN/mesh/VPN devices connect | uninstaller |
 | Scheduled task **CamWall Network Helper**: runs `tools\windows\NetworkHelper.ps1` as SYSTEM when CamWall asks; the service account may **start** it but not change it | lets an admin change the port, network types and address ranges in Settings without an admin prompt; the helper only ever edits the "CamWall" rule and validates every value | uninstaller |
+| Only when **Time server** is turned on (Settings > Time): Windows Time's NTP server turned on (`NtpServer\Enabled=1`, `AnnounceFlags=5`) and firewall rule **CamWall time server** (inbound UDP 123 for the Windows Time service, same networks and ranges) | cameras set their clocks from this computer; Windows Time already owns port 123 | turning the option off, or the uninstaller, restores the previous Windows Time settings |
 | Optional: FFmpeg via winget (`Gyan.FFmpeg`, machine-wide) | live video, snapshot stamps | Apps & Features |
 | Start menu / desktop shortcuts | open http://localhost:8088/ | uninstaller |
 
@@ -86,9 +87,9 @@ admin prompt to update the firewall rule.
 |---|---|---|
 | Files in `/opt/camwall`, link `/usr/bin/camwall` | program | `apt remove camwall` / `install.sh --uninstall` |
 | System account **`camwall`** (no login, no password), added to `video` and `render` groups if they exist | runs the service; the groups allow GPU video encoding | `apt purge camwall` |
-| systemd service **camwall** (`/lib/systemd/system/camwall.service`) with `CAP_NET_BIND_SERVICE` (to allow ports below 1024 such as 80) and `ProtectSystem=full`, `ProtectHome=true`, `PrivateTmp=true` | runs CamWall at boot, restarts it | as above |
+| systemd service **camwall** (`/lib/systemd/system/camwall.service`) with `CAP_NET_BIND_SERVICE` (to allow ports below 1024 such as 80, and UDP 123 for the time server) and `ProtectSystem=full`, `ProtectHome=true`, `PrivateTmp=true` | runs CamWall at boot, restarts it | as above |
 | Data in `/var/lib/camwall` (mode 750, owned by `camwall`; key files mode 600) | settings, cameras, logs | `apt purge camwall` |
-| **Network helper** `/usr/lib/camwall/network-helper` (root, mode 755) and **one sudoers rule** `/etc/sudoers.d/camwall` that lets `camwall` run exactly `network-helper status` and `network-helper apply /var/lib/camwall/data/network-request.txt` | lets Settings > Network open CamWall's port in **ufw** or **firewalld** (only from the allowed address ranges); it touches only rules tagged "camwall" and validates every value | `apt remove camwall` |
+| **Network helper** `/usr/lib/camwall/network-helper` (root, mode 755) and **one sudoers rule** `/etc/sudoers.d/camwall` that lets `camwall` run exactly `network-helper status` and `network-helper apply /var/lib/camwall/data/network-request.txt` | lets Settings > Network open CamWall's port in **ufw** or **firewalld** (only from the allowed address ranges), plus UDP 123 when the time server is on; it touches only rules tagged "camwall" and validates every value | `apt remove camwall` |
 | Menu entry `/usr/share/applications/camwall.desktop` | opens the wall in a browser | as above |
 
 The service does not use `NoNewPrivileges=true`, because the helper is started through sudo; it is otherwise
@@ -111,7 +112,8 @@ ask for **Local Network** access the first time CamWall contacts cameras; allow 
 
 ### Docker
 
-The container runs CamWall as an unprivileged `camwall` user. **Host networking** is recommended so CamWall can
+The container runs CamWall as an unprivileged `camwall` user. The program file has the `cap_net_bind_service`
+file capability, so the optional time server can use UDP 123 without root. **Host networking** is recommended so CamWall can
 discover cameras (multicast) and announce `camwall.local`; this gives the container the host's network view, not
 extra privileges. GPU encoding needs `/dev/dri` (Intel/AMD) or the NVIDIA Container Toolkit. No firewall changes
 are made from inside the container: open the port on the host.
@@ -125,5 +127,9 @@ are made from inside the container: open the port on the host.
 | Outbound | cameras' HTTP/HTTPS (80/443/8000/8080...), RTSP (554), ONVIF | pictures, video, PTZ |
 | Outbound | UDP 3702 multicast | ONVIF camera discovery during a network scan |
 | Outbound | the AREDN node's web port (80/8080) | mesh host list, AREDN setup assistant |
+| Inbound | UDP 123, only when **Time server** is on | cameras set their clocks from CamWall ([time](time.md)) |
+| Outbound | UDP 123 to `pool.ntp.org` / `time.cloudflare.com`, every 30 minutes, only when **Check this computer's clock against internet time** is on (off by default) | internet time check |
 
-CamWall never contacts the internet: no telemetry, no update checks, no cloud services.
+CamWall never contacts the internet: no telemetry, no update checks, no cloud services. The one exception is
+the internet time check, which is off unless you turn it on (a standard time request that carries no
+information about you or your cameras).

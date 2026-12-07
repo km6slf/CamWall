@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.0
+
+Camera clocks and time ([docs/time.md](docs/time.md)).
+
+- **Clock check**: every camera's clock is read every 10 minutes and after it comes back online (ONVIF; Hikvision
+  and Dahua HTTP APIs for cameras without ONVIF; RTCP sender reports as a read-only fallback). Settings > Cameras
+  has a **Clock** column ("45 d behind"), **Check clocks** and **Sync clocks**, and a **Sync** button per camera.
+- **Automatic sync**: cameras more than 2 seconds off are set to CamWall's time (UTC, keeping their time zone).
+  On by default; each camera can opt out.
+- **CamWall's own time**: the operating system's sync status, or optionally internet time (off by default;
+  corrects a wrong computer clock without changing it); offline, admins confirm it ("Is this time correct?") or take it from
+  their phone. Cameras are only set from a trusted time.
+- **Time server** (optional): SNTP on UDP 123 on Linux, macOS and Docker; on Windows the network helper turns on
+  Windows Time's server. Synced ONVIF cameras are pointed at it. The network helpers open UDP 123 when it's on.
+- **Offset log** `data/clock-offsets.jsonl`: every reading, sync and clock jump, for correcting recordings later.
+  Settings > Time lists recent changes.
+- **Hide the camera's date overlay** (ONVIF) for clocks that can't be fixed; **enter a reading by hand** for
+  cameras that can't be read.
+- **Fix**: cameras with clocks far off can now be added and controlled. ONVIF logins are stamped with the camera's
+  own time; many cameras rejected CamWall's logins before.
+- Docker images give CamWall the `cap_net_bind_service` capability for the time server.
+
 ## 2.0.0
 
 First public release.
