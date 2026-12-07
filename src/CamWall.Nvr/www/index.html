@@ -171,7 +171,7 @@ code { font:12px ui-monospace, Consolas, monospace; }
         <option value="priority" title="No alert first, then Low, then Medium, oldest first within each. Footage near High alerts and notes is never deleted; if only that is left, recording stops.">Delete the lowest-priority footage (by alert level)</option>
         <option value="oldest">Delete the oldest footage</option><option value="stop">Stop recording</option></select></label></div>
     <div class="dim small" id="storagehint" style="margin:-4px 0 8px"></div>
-    <div><span class="dim small">Camera kit</span><table id="kit"></table></div>
+    <div><span class="dim small">Camera kit</span><table id="kit"></table><div class="small" id="kitest" style="margin-top:4px"></div></div>
     <div class="row"><button value="cancel" formnovalidate>Cancel</button><button class="pri" id="depsave" value="save">Save</button><span id="deperr" class="dim"></span></div>
   </form>
 </dialog>
@@ -355,6 +355,11 @@ class Player {
 
 // ---------------------------------------------------------------- the timeline
 const sevRank = s => ({ high: 3, medium: 2, low: 1 })[s] || 0;
+// storage estimates
+const fmtHours = h => h == null ? '' : h < 1 ? Math.max(1, Math.round(h * 60)) + ' min' : h < 48 ? (+h.toFixed(1)) + ' h' : Math.round(h / 24) + ' days';
+const estText = s => (s.rateGbPerHour > 0 ? 'recording about ' + s.rateGbPerHour + ' GB/h' : '') +
+  (s.hoursToLimit != null ? (s.rateGbPerHour > 0 ? ', ' : '') + 'limit reached in about ' + fmtHours(s.hoursToLimit) : '') +
+  (s.projectedGb != null ? (s.rateGbPerHour > 0 || s.hoursToLimit != null ? ', ' : '') + 'about ' + s.projectedGb + ' GB by the planned end' : '');
 class Timeline {
   constructor(canvas, onSeek) {
     this.c = canvas; this.onSeek = onSeek; this.span = 3600 * 1000; this.center = Date.now(); this.cursor = null; this.data = null; this.marks = {};
@@ -506,6 +511,8 @@ function onTime(utc) {
   tl.draw();
   $('pp').textContent = player.playing() ? 'Pause' : 'Play';
 }
+// CamWall AI's description of an event (its language model), when it sent one
+const aiDesc = e => { let t = ''; try { const a = e.ai_json ? JSON.parse(e.ai_json) : null; t = a && typeof a === 'object' ? a.description || '' : ''; } catch (x) { } return t ? '<br><span class="small">AI: ' + esc(t) + '</span>' : ''; };
 async function loadEvents() {
   const q = new URLSearchParams();
   if (!$('fallcams').checked) q.set('camera', curCam());
@@ -516,7 +523,7 @@ async function loadEvents() {
   events = (d.events || []).sort((a, b) => a.start_utc - b.start_utc);
   $('evlist').innerHTML = events.slice().reverse().map(e =>
     '<div class="ev" data-id="' + e.id + '"><span class="sev ' + esc(e.severity) + '"></span><span><b>' + esc(e.alert || 'event') + '</b> · ' + esc(e.cameraName) +
-    '<br><span class="dim small">' + fmtTime(e.start_utc) + ' · ' + Math.max(0, Math.round(((e.end_utc || e.start_utc) - e.start_utc) / 1000)) + ' s</span></span>' +
+    '<br><span class="dim small">' + fmtTime(e.start_utc) + ' · ' + Math.max(0, Math.round(((e.end_utc || e.start_utc) - e.start_utc) / 1000)) + ' s</span>' + aiDesc(e) + '</span>' +
     '<select data-ev="' + e.id + '">' + ['New', 'Reviewed', 'Escalated', 'Dismissed'].map(s => '<option' + (s === e.review_state ? ' selected' : '') + '>' + s + '</option>').join('') + '</select></div>').join('') ||
     '<p class="dim">No events.</p>';
 }
@@ -602,8 +609,10 @@ setInterval(() => {
 async function loadDeps() {
   const d = await api('/api/deployments');
   const rows = d.deployments || [];
-  const gbText = x => x.used_gb == null ? '<span class="dim">deleted</span>' : x.used_gb + ' GB' + (x.storage_gb ? ' of ' + x.storage_gb + ' GB' +
-    (x.used_gb >= 0.8 * x.storage_gb ? ' <span class="pf-warn">(' + Math.round(100 * x.used_gb / x.storage_gb) + '%)</span>' : '') : x.state === 'closed' ? '' : ' <span class="dim">(no limit)</span>');
+  const gbText = x => { const s = x.storage; if (!s) return '<span class="dim">deleted</span>';
+    const est = estText(s);
+    return s.usedGb + ' GB' + (s.limitGb ? ' of ' + s.limitGb + ' GB' + (s.usedGb >= 0.8 * s.limitGb ? ' <span class="pf-warn">(' + Math.round(100 * s.usedGb / s.limitGb) + '%)</span>' : '')
+      : x.state === 'closed' ? '' : ' <span class="dim">(no limit)</span>') + (est ? '<br><span class="dim">' + est + '</span>' : ''); };
   $('deptable').innerHTML = '<tr><th>Name</th><th>Location</th><th>Planned</th><th>State</th><th>Storage used</th><th></th></tr>' + rows.map(x =>
     '<tr><td><a href="#" data-dep="' + x.id + '">' + esc(x.name) + '</a></td><td>' + esc(x.location) + '</td><td class="small">' + (x.start_utc ? fmtTime(x.start_utc) : '-') + ' → ' + (x.end_utc ? fmtTime(x.end_utc) : '-') +
     '</td><td>' + esc(x.state) + (x.hold ? ' · hold' : '') + (x.deleted_utc ? ' · recordings deleted' : '') + '</td><td class="small">' + gbText(x) + '</td><td><button data-copy="' + x.id + '">Copy</button></td></tr>').join('');
@@ -629,6 +638,7 @@ async function editDep(dep) {
     (st.maxGb != null ? '; the limit can be at most ' + st.maxGb + ' GB' : freeGb != null ? '' : '') +
     (st.usedGb ? '; this deployment uses ' + st.usedGb + ' GB now' : '') + '. Main-stream cameras use about 0.6 GB per hour each, sub-stream about 0.13 GB.';
   const kit = dep ? dep.cameras : [];
+  setTimeout(kitEstimate, 0);
   $('kit').innerHTML = '<tr><th></th><th>Camera</th><th>Position</th><th>Record</th><th title="The main stream is recorded throughout and kept only around the chosen triggers (10 s before to 30 s after). The sub-stream, when recorded, is always kept.">Keep main</th></tr>' + cams.map(c => {
     const k = kit.find(x => x.camera_id === c.id);
     return '<tr><td><input type="checkbox" data-kc="' + esc(c.id) + '"' + (k ? ' checked' : '') + '></td><td>' + esc(c.name) + '</td><td><input data-kp="' + esc(c.id) + '" value="' + esc(k ? k.position || '' : '') + '"></td>' +
@@ -640,6 +650,24 @@ async function editDep(dep) {
   $('deperr').textContent = '';
   $('depdlg').showModal();
 }
+// the set-up form's estimate: the ticked cameras at their streams' bitrate caps, over the planned hours (or per 12 h)
+function kitEstimate() {
+  const r = (status && status.streamGbPerHour) || { Main: 0.585, Sub: 0.135 }, f = $('depform');
+  let lo = 0, hi = 0;
+  for (const x of $('kit').querySelectorAll('input[data-kc]:checked')) {
+    const id = x.dataset.kc, mode = $('kit').querySelector('[data-km="' + CSS.escape(id) + '"]').value, when = $('kit').querySelector('[data-kw="' + CSS.escape(id) + '"]').value;
+    const main = mode === 'Main' || mode === 'Both' ? r.Main : 0, sub = mode === 'Sub' || mode === 'Both' ? r.Sub : 0;
+    hi += main + sub; lo += (when === 'always' ? main : 0) + sub;   // a main stream kept only around triggers: between none and all of it
+  }
+  const s = f.start.value ? new Date(f.start.value).getTime() : 0, e = f.end.value ? new Date(f.end.value).getTime() : 0;
+  const hours = s && e > s ? (e - s) / 3600000 : 12, gb = v => (+(v * hours).toFixed(1));
+  const lim = +f.storage_gb.value || 0;
+  $('kitest').innerHTML = !hi ? '' : 'Estimate: about ' + (lo === hi ? hi.toFixed(2) : lo.toFixed(2) + '–' + hi.toFixed(2)) + ' GB/h, so ' + (lo === hi ? gb(hi) : gb(lo) + '–' + gb(hi)) + ' GB ' +
+    (s && e > s ? 'for the planned ' + (+hours.toFixed(1)) + ' h' : 'per 12 h (set a planned start and end for the whole deployment)') +
+    (lim ? (gb(hi) > lim ? '. <span class="pf-warn">More than the ' + lim + ' GB limit: it would be reached after about ' + fmtHours(lim / hi) + '.</span>' : '; fits the ' + lim + ' GB limit.') : '.');
+}
+$('depform').addEventListener('change', kitEstimate);
+$('depform').addEventListener('input', e => { if (e.target.name === 'storage_gb') kitEstimate(); });
 $('depsave').onclick = async e => {
   e.preventDefault();
   const f = $('depform');
@@ -665,6 +693,7 @@ async function showDep(id) {
     (i.state !== 'ok' && i.state !== 'na' ? '<button data-waive="' + esc(i.key) + '">' + (i.waived ? 'Un-waive' : 'Waive') + '</button>' : '') + '</td></tr>').join('');
   const exports = (d.exports || []).map(e => '<li><a href="' + e.url + '">' + esc(e.kind) + '</a> <span class="dim small">' + fmtTime(e.created_utc) + ' · ' + (e.sha256 || '').slice(0, 12) + '</span></li>').join('');
   const counts = (d.eventCounts || []).map(c => esc(c.severity) + '/' + esc(c.review_state) + ': ' + c.n).join(', ');
+  const sums = (d.summaries || []).map(m => '<li><b>' + fmtTime(m.start_utc) + ' - ' + fmtTime(m.end_utc) + '</b><div class="small">' + esc(m.text) + '</div></li>').join('');
   box.innerHTML = '<div class="row" style="margin-top:0"><h3 style="margin:0">' + esc(x.name) + '</h3><span class="dim">' + esc(x.state) + '</span>' +
     '<button data-edit="1">Edit</button>' + (x.state === 'plan' ? '<button class="pri" data-start="1"' + (pf.allGreen ? '' : ' title="Preflight not all green"') + '>Start deployment</button>' : '') +
     (x.state !== 'closed' || !x.deleted_utc ? '<button data-close="1">' + (x.state === 'closed' ? 'Rebuild evidence package' : 'End deployment and close out') + '</button>' : '') +
@@ -672,9 +701,9 @@ async function showDep(id) {
     '<p class="dim small">' + esc(x.location || '') + ' · ' + (x.start_utc ? fmtTime(x.start_utc) : '?') + ' → ' + (x.end_utc ? fmtTime(x.end_utc) : '?') + ' ' + esc(x.tz || '') +
     ' · agency ' + esc(x.agency || '-') + (x.is_government ? ' (government)' : '') + ' · retention ' + x.retention_days + ' days after close-out</p>' +
     (s => '<p class="small' + (s.state ? ' pf-warn' : '') + '">Storage: ' + (s.usedGb || 0) + ' GB used' + (s.limitGb ? ' of a ' + s.limitGb + ' GB limit (' + Math.round(100 * (s.usedGb || 0) / s.limitGb) + '%); when reached: ' +
-      (s.whenFull === 'stop' ? 'stop recording' : s.whenFull === 'oldest' ? 'delete the oldest footage' : 'delete the lowest-priority footage') : ', <b>no limit set</b>') + (s.state ? ' · ' + esc(s.state) : '') + '</p>')(d.storage || {}) +
+      (s.whenFull === 'stop' ? 'stop recording' : s.whenFull === 'oldest' ? 'delete the oldest footage' : 'delete the lowest-priority footage') : ', <b>no limit set</b>') + (s.state ? ' · ' + esc(s.state) : '') + (estText(s) ? '<br><span class="dim">Estimate: ' + estText(s) + '.</span>' : '') + '</p>')(d.storage || {}) +
     '<h4>Preflight ' + (pf.allGreen ? '<span class="pf-ok">all green</span>' : '<span class="pf-warn">not all green</span>') + '</h4><table>' + items + '</table>' +
-    '<h4>Events</h4><p class="small">' + (counts || 'none') + '</p><h4>Close-out downloads</h4><ul>' + (exports || '<li class="dim">none yet</li>') + '</ul><div id="depmsg" class="small"></div>';
+    '<h4>Events</h4><p class="small">' + (counts || 'none') + '</p>' + (sums ? '<h4>CamWall AI summaries</h4><ul>' + sums + '</ul>' : '') + '<h4>Close-out downloads</h4><ul>' + (exports || '<li class="dim">none yet</li>') + '</ul><div id="depmsg" class="small"></div>';
   box.onclick = async e => {
     const t = e.target, act = async (path, body) => { const r = await api('/api/deployments/' + id + path, { json: body || {} }); if (!r.ok) $('depmsg').textContent = r.error; return r; };
     if (t.dataset.edit) editDep(d);
@@ -697,11 +726,15 @@ async function loadHardware() {
   const off = (clock.offsets || []).map(o => '<tr><td>' + esc(o.camera_id) + '</td><td>' + o.offset_ms + ' ms</td><td>' + esc(o.method) + '</td><td>' + esc(o.keeper) + '</td><td>' + fmtTime(o.measured_utc) + '</td></tr>').join('');
   const sg = h.storage || {}, usedPct = sg.totalGb ? Math.round(100 * (sg.totalGb - sg.freeGb) / sg.totalGb) : 0;
   const storage = '<h3 style="margin-top:0">Storage</h3>' + (sg.warning ? '<p class="pf-warn small">' + esc(sg.warning) + '</p>' : '') +
-    '<p class="small">Recordings use <b>' + (sg.recordingsGb || 0) + ' GB</b> · drive ' + sg.freeGb + ' GB free of ' + sg.totalGb + ' GB (' + h.freePercent + '% free)</p>' +
+    '<p class="small">Recordings use <b>' + (sg.recordingsGb || 0) + ' GB</b> · drive ' + sg.freeGb + ' GB free of ' + sg.totalGb + ' GB (' + h.freePercent + '% free)' +
+      (sg.rateGbPerHour > 0 ? '<br>Estimate: recording about <b>' + sg.rateGbPerHour + ' GB/h</b> across all cameras' +
+        (sg.hoursUntilGuard != null ? '; at this rate the drive reaches its 10% reserve (where the oldest footage starts being deleted) in about <b>' + fmtHours(sg.hoursUntilGuard) + '</b>' : '') : '') + '</p>' +
     '<div style="height:8px;background:#21262d;border-radius:4px;overflow:hidden;max-width:520px;margin-bottom:8px"><div style="height:100%;width:' + usedPct + '%;background:' +
       (h.freePercent < 10 ? 'var(--bad,#e5484d)' : h.freePercent < 20 ? '#f08c2e' : '#4da3ff') + '"></div></div>' +
-    ((sg.running || []).length ? '<table><tr><th>Running deployment</th><th>Used</th><th>Limit</th><th>When full</th><th></th></tr>' + sg.running.map(d => '<tr><td>' + esc(d.name) + '</td><td>' + d.usedGb + ' GB</td><td>' +
-      (d.limitGb ? d.limitGb + ' GB (' + Math.round(100 * d.usedGb / d.limitGb) + '%)' : '<span class="pf-warn">none</span>') + '</td><td class="small">' +
+    ((sg.running || []).length ? '<table><tr><th>Running deployment</th><th>Used</th><th>Rate</th><th>Limit</th><th>Limit reached in</th><th>At planned end</th><th>When full</th><th></th></tr>' + sg.running.map(d => '<tr><td>' + esc(d.name) + '</td><td>' + d.usedGb + ' GB</td><td>' +
+      (d.rateGbPerHour > 0 ? d.rateGbPerHour + ' GB/h' : '') + '</td><td>' +
+      (d.limitGb ? d.limitGb + ' GB (' + Math.round(100 * d.usedGb / d.limitGb) + '%)' : '<span class="pf-warn">none</span>') + '</td><td>' + (d.hoursToLimit != null ? 'about ' + fmtHours(d.hoursToLimit) : '') +
+      '</td><td>' + (d.projectedGb != null ? 'about ' + d.projectedGb + ' GB' : '') + '</td><td class="small">' +
       esc(d.limitGb ? ({ stop: 'stop recording', oldest: 'delete oldest' })[d.whenFull] || 'delete lowest priority' : '') + '</td><td class="small dim">' + esc(d.state || '') + '</td></tr>').join('') + '</table>' : '') +
     '<table><tr><th>Camera</th><th>Stream</th><th>Used</th><th>Pieces</th><th>Since</th></tr>' + ((sg.cameras || []).map(c => '<tr><td>' + esc(c.name) + '</td><td>' + esc(c.stream) + '</td><td>' + c.gb + ' GB</td><td>' + c.segments +
       '</td><td class="small">' + (c.firstUtc ? fmtTime(c.firstUtc) : '') + '</td></tr>').join('') || '<tr><td class="dim" colspan="5">nothing recorded</td></tr>') + '</table>' +

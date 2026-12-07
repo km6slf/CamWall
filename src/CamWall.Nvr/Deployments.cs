@@ -134,7 +134,7 @@ namespace CamWall.Nvr
             {
                 if (method == "POST") { object data; string err = SaveDeployment(s, S.Parse(S.ReadBody(ctx)), out data); Reply(ctx, err, data); }
                 else S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "deployments", Db.Query("SELECT * FROM deployments ORDER BY id DESC").Select(r =>
-                    { r["used_gb"] = r["deleted_utc"] == null ? (object)Math.Round(DeploymentBytes(U.L(r, "id")) / 1e9, 2) : null; return (object)r; }).ToList() } });
+                    { r["storage"] = r["deleted_utc"] == null ? DeploymentStorage(U.L(r, "id")) : null; return (object)r; }).ToList() } });
                 return;
             }
             long id; if (!long.TryParse(seg[1], out id) || Db.Row("SELECT id FROM deployments WHERE id=@p0", id) == null) { S.WriteJson(ctx, 404, AddonServer.Err("no such deployment")); return; }
@@ -219,6 +219,8 @@ namespace CamWall.Nvr
             return null;
         }
 
+        Dictionary<string, object> StorageWithMax(long id) { var s = DeploymentStorage(id); s["maxGb"] = Math.Round(MaxDeploymentGb(id), 1); return s; }
+
         Dictionary<string, object> DeploymentDetail(long id)
         {
             var d = Db.Row("SELECT * FROM deployments WHERE id=@p0", id);
@@ -227,9 +229,9 @@ namespace CamWall.Nvr
             var counts = Db.Query("SELECT severity, review_state, COUNT(*) n FROM events WHERE deployment_id=@p0 GROUP BY severity, review_state", id);
             var exports = Db.Query("SELECT id, kind, sha256, created_utc, created_by, bytes FROM exports WHERE deployment_id=@p0 ORDER BY id", id);
             foreach (var e in exports) e["url"] = "/api/exports/" + e["id"] + "/file";
-            return new Dictionary<string, object> { { "ok", true }, { "deployment", d }, { "cameras", cams }, { "eventCounts", counts }, { "exports", exports },
-                { "storage", new Dictionary<string, object> { { "usedGb", Math.Round(DeploymentBytes(id) / 1e9, 2) }, { "limitGb", d == null ? null : d["storage_gb"] },
-                    { "whenFull", d == null ? null : d["when_full"] }, { "maxGb", Math.Round(MaxDeploymentGb(id), 1) }, { "state", LimitState(id) } } } };
+            var summaries = Db.Query("SELECT id, level, start_utc, end_utc, text FROM summaries WHERE deployment_id=@p0 ORDER BY end_utc DESC LIMIT 48", id);   // CamWall AI's
+            return new Dictionary<string, object> { { "ok", true }, { "deployment", d }, { "cameras", cams }, { "eventCounts", counts }, { "exports", exports }, { "summaries", summaries },
+                { "storage", StorageWithMax(id) } };
         }
 
         // ---- preflight: one screen, every item green or explicitly waived

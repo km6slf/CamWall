@@ -14,7 +14,8 @@
 //   /api/deployments...                                see Deployments.cs [manage_deployments]
 //   GET  /relay/{camera}/{stream}/{variant}.mp4?k=     live fMP4 relay (token from /api/svc/relays, or a session)
 // Signed service calls answered here: GET /api/svc/relays, POST /api/svc/events, POST /api/svc/audit (CamWall AI's face
-// watch audit rows, copied into this audit log), GET /api/svc/deployment (the running deployment and its is_government flag).
+// watch audit rows, copied into this audit log), GET /api/svc/deployment (the running deployment and its is_government flag),
+// POST /api/svc/summaries (CamWall AI's periodic situational summaries, shown on the deployment page).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -118,7 +119,9 @@ namespace CamWall.Nvr
                 { "id", S.Peers.MyId }, { "paired", cw != null }, { "camwall", cw == null ? null : cw.Name },
                 { "ai", S.Peers.OfKind("ai") != null }, { "canPair", ctx.Request.IsLoopback },
                 { "cameras", Cameras().Count }, { "recording", Recorders().Count(r => r.Running) },
-                { "diskWarning", StorageWarning != null ? (DiskWarning != null ? DiskWarning + " " : "") + StorageWarning : DiskWarning }, { "freeGb", Math.Round(FreeBytes() / 1e9, 1) }, { "freePercent", Math.Round(FreePercent(), 1) }, { "devMode", DevMode },
+                { "diskWarning", StorageWarning != null ? (DiskWarning != null ? DiskWarning + " " : "") + StorageWarning : DiskWarning }, { "freeGb", Math.Round(FreeBytes() / 1e9, 1) },
+                { "streamGbPerHour", new Dictionary<string, object> { { "Main", Math.Round(EncoderPool.CapKbps("Main", 0, 0, U.S(Cfg, "quality", "Normal"), "av1", 0) * 3600 / 8e6, 3) },
+                    { "Sub", Math.Round(EncoderPool.CapKbps("Sub", 0, 0, U.S(Cfg, "quality", "Normal"), "av1", 0) * 3600 / 8e6, 3) } } }, { "freePercent", Math.Round(FreePercent(), 1) }, { "devMode", DevMode },
                 { "nowUtc", Crypto.NowMs() }, { "hostTime", HostTimeSource() },
                 { "deployment", running == null ? null : new Dictionary<string, object> { { "id", running["id"] }, { "name", running["name"] } } },
                 { "loggedIn", s != null }, { "user", s == null ? null : s.User }, { "role", s == null ? null : s.Role },
@@ -147,6 +150,33 @@ namespace CamWall.Nvr
                 { "storage", StorageSummary() } };
         }
 
+        // Recording rate over the last hour (or since recording began, if less), in GB per hour: all cameras, or a
+        // deployment's kit.
+        double RateGbPerHour(long? deployment)
+        {
+            long now = Crypto.NowMs(), since = now - 3600000;
+            string cams = deployment == null ? "" : " AND camera_id IN (SELECT camera_id FROM deployment_cameras WHERE deployment_id=" + deployment.Value + ")";
+            long bytes = Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments WHERE end_utc>@p0" + cams, since);
+            long first = Db.Long("SELECT COALESCE(MIN(start_utc),0) FROM segments WHERE end_utc>@p0" + cams, since);
+            long span = now - Math.Max(since, first);
+            return bytes == 0 || span < 60000 ? 0 : bytes / 1e9 * 3600000.0 / span;
+        }
+
+        // used, limit and the estimates for one deployment: rate, hours until its limit, total at its planned end
+        public Dictionary<string, object> DeploymentStorage(long id)
+        {
+            var d = Db.Row("SELECT name, state, storage_gb, when_full, end_utc FROM deployments WHERE id=@p0", id);
+            double used = DeploymentBytes(id) / 1e9, limit = U.D(d, "storage_gb", 0);
+            bool run = U.S(d, "state") == "running";
+            double rate = run ? RateGbPerHour(id) : 0;
+            long end = U.L(d, "end_utc", 0), now = Crypto.NowMs();
+            return new Dictionary<string, object> {
+                { "id", id }, { "name", U.S(d, "name") }, { "usedGb", Math.Round(used, 2) }, { "limitGb", d == null ? null : d["storage_gb"] }, { "whenFull", d == null ? null : d["when_full"] },
+                { "state", LimitState(id) }, { "rateGbPerHour", Math.Round(rate, 3) },
+                { "hoursToLimit", run && limit > 0 && rate > 0.0001 ? (object)Math.Round(Math.Max(0, limit - used) / rate, 1) : null },
+                { "projectedGb", run && end > now && rate > 0 ? (object)Math.Round(used + rate * (end - now) / 3600000.0, 1) : null } };
+        }
+
         // what the recordings use, per camera and stream, against the drive
         Dictionary<string, object> StorageSummary()
         {
@@ -154,10 +184,12 @@ namespace CamWall.Nvr
                          .Select(r => (object)new Dictionary<string, object> { { "camera", r["camera_id"] }, { "name", CamName(U.S(r, "camera_id")) }, { "stream", r["stream"] },
                              { "gb", Math.Round(U.L(r, "bytes") / 1e9, 2) }, { "segments", r["n"] }, { "firstUtc", r["first"] } }).ToList();
             var deps = Db.Query("SELECT id, name, storage_gb, when_full FROM deployments WHERE state='running'")
-                         .Select(d => (object)new Dictionary<string, object> { { "id", d["id"] }, { "name", d["name"] }, { "usedGb", Math.Round(DeploymentBytes(U.L(d, "id")) / 1e9, 2) },
-                             { "limitGb", d["storage_gb"] }, { "whenFull", d["when_full"] }, { "state", LimitState(U.L(d, "id")) } }).ToList();
+                         .Select(d => (object)DeploymentStorage(U.L(d, "id"))).ToList();
             long free = FreeBytes(), total = TotalBytes(RecDir);
+            double rate = RateGbPerHour(null);
+            double usable = (free - total * U.D(U.O(Cfg, "retention"), "diskGuardPercent", 10) / 100.0) / 1e9;   // before the disk guard starts deleting
             return new Dictionary<string, object> {
+                { "rateGbPerHour", Math.Round(rate, 3) }, { "hoursUntilGuard", rate > 0.0001 ? (object)Math.Round(Math.Max(0, usable) / rate, 1) : null },
                 { "recordingsGb", Math.Round(Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments") / 1e9, 2) }, { "freeGb", Math.Round(free / 1e9, 1) },
                 { "totalGb", Math.Round(total / 1e9, 1) }, { "cameras", cams }, { "running", deps }, { "warning", StorageWarning ?? DiskWarning } };
         }
@@ -473,6 +505,7 @@ namespace CamWall.Nvr
         {
             if (name == "audit") { SvcAudit(ctx, caller, body); return true; }
             if (name == "deployment") { SvcDeployment(ctx); return true; }
+            if (name == "summaries") { SvcSummaries(ctx, caller, body); return true; }
             if (name != "relays" && name != "events") return false;
             if (name == "relays") { S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "relays", Relays(ctx) } }); return true; }
             int n = StoreEvents(caller, S.Parse(body));
@@ -502,6 +535,36 @@ namespace CamWall.Nvr
                     Db.Exec("INSERT INTO audit(utc,user,action,detail_json) VALUES(@p0,@p1,@p2,@p3)", utc - caller.ClockOffsetMs, U.S(e, "user", "system"), action, U.Json.Serialize(d));
                     n++;
                 }
+            S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "stored", n } });
+        }
+
+        // POST /api/svc/summaries {summaries:[{id, level ("15min"...), startUtc, endUtc, text, eventIds:[...], model, deploymentId?}]}
+        // from CamWall AI. Stored in summaries, tied to the deployment given, else the one running; the same period and
+        // level again replaces the earlier text. Times are the AI's, like its events.
+        void SvcSummaries(WebContext ctx, Peer caller, byte[] body)
+        {
+            if (caller.Kind != "ai") { S.WriteJson(ctx, 403, AddonServer.Err("only CamWall AI sends summaries")); return; }
+            var running = Db.Row("SELECT id FROM deployments WHERE state='running' ORDER BY id DESC LIMIT 1");
+            int n = 0;
+            foreach (var o in U.A(S.Parse(body), "summaries"))
+            {
+                var e = o as Dictionary<string, object>;
+                string text = U.S(e, "text");
+                long start = U.L(e, "startUtc"), end = U.L(e, "endUtc");
+                if (e == null || string.IsNullOrWhiteSpace(text) || start <= 0 || end < start) continue;
+                if (text.Length > 4000) text = text.Substring(0, 4000);
+                string level = U.S(e, "level", "summary");
+                if (level.Length > 20) level = level.Substring(0, 20);
+                long dep = U.L(e, "deploymentId", 0);
+                if (dep <= 0 && running != null) dep = U.L(running, "id");
+                object ev = e.ContainsKey("eventIds") ? e["eventIds"] : null;
+                var meta = new Dictionary<string, object> { { "id", U.S(e, "id") }, { "model", U.S(e, "model") }, { "eventIds", ev } };
+                var have = Db.Row("SELECT id FROM summaries WHERE start_utc=@p0 AND end_utc=@p1 AND level=@p2", start, end, level);
+                if (have != null) Db.Exec("UPDATE summaries SET text=@p1, event_ids=@p2, deployment_id=@p3 WHERE id=@p0", U.L(have, "id"), text, U.Json.Serialize(meta), dep > 0 ? (object)dep : null);
+                else Db.Exec("INSERT INTO summaries(deployment_id,level,start_utc,end_utc,text,event_ids) VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
+                             dep > 0 ? (object)dep : null, level, start, end, text, U.Json.Serialize(meta));
+                n++;
+            }
             S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "stored", n } });
         }
 
