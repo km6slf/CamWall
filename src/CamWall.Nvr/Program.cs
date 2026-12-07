@@ -1,0 +1,71 @@
+// CamWall NVR - entry point.
+//
+//   CamWallNVR [--home <dir>]         run (as a service, or in a terminal)
+//   CamWallNVR --version
+//
+// Home directory, first match wins: --home, CAMWALL_NVR_HOME, the program's folder if config.json is there,
+// else %ProgramData%\CamWallNVR (Windows), /var/lib/camwall-nvr (Linux), /Library/Application Support/CamWallNVR.
+//
+// This is the CamWall 2.2 / NVR milestone 1 skeleton: it pairs with CamWall and syncs the camera list, accounts
+// and clock offsets through CamWall.Core's AddonServer. The recorder, segment index, timeline, playback, export,
+// retention and deployments are built on top in Nvr.cs (see the TODO markers there).
+using System;
+using System.IO;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace CamWall.Nvr
+{
+    public static class Program
+    {
+        public const int DefaultPort = 8089;
+
+        public static int Main(string[] args)
+        {
+            var a = new System.Collections.Generic.List<string>(args);
+            if (a.Contains("--version")) { Console.WriteLine("CamWall NVR " + typeof(Program).Assembly.GetName().Version.ToString(3)); return 0; }
+            string appDir = AppContext.BaseDirectory;
+            string home = ResolveHome(a, appDir);
+            try { Directory.CreateDirectory(home); }
+            catch (Exception e) { Console.Error.WriteLine("CamWall NVR: can't use " + home + " (" + e.Message + "). Use --home <folder>."); return 2; }
+
+            var server = NvrServer.Create(appDir, home, DefaultPort);
+
+            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = new string[0], ContentRootPath = appDir });
+            builder.Host.UseWindowsService(o => o.ServiceName = "CamWallNVR");
+            builder.Host.UseSystemd();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(k =>
+            {
+                k.AddServerHeader = false;
+                k.AllowSynchronousIO = true;
+                k.Limits.MaxRequestBodySize = 2L * 1024 * 1024 * 1024;   // SD-card imports can be large
+                k.Limits.MinResponseDataRate = null;
+                k.ListenAnyIP(server.Port);
+            });
+            var app = builder.Build();
+            app.Run(ctx => System.Threading.Tasks.Task.Factory.StartNew(
+                () => { var wc = new WebContext(ctx); if (!server.Handle(wc)) server.NotFound(wc); },
+                System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default));
+            app.Lifetime.ApplicationStopping.Register(server.Shutdown);
+            try { app.Run(); }
+            catch (IOException e) { Console.Error.WriteLine("CamWall NVR: could not start on port " + server.Port + ": " + e.Message); return 4; }
+            return 0;
+        }
+
+        static string ResolveHome(System.Collections.Generic.List<string> a, string appDir)
+        {
+            int i = a.IndexOf("--home");
+            if (i >= 0 && i + 1 < a.Count) return Path.GetFullPath(a[i + 1]);
+            string env = Environment.GetEnvironmentVariable("CAMWALL_NVR_HOME");
+            if (!string.IsNullOrEmpty(env)) return Path.GetFullPath(env);
+            if (File.Exists(Path.Combine(appDir, "config.json"))) return appDir;
+            if (OperatingSystem.IsWindows()) return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "CamWallNVR");
+            if (OperatingSystem.IsMacOS()) return "/Library/Application Support/CamWallNVR";
+            return "/var/lib/camwall-nvr";
+        }
+    }
+}

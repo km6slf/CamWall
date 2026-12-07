@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  if ! getent passwd camwall-nvr >/dev/null; then
+    adduser --system --group --home /var/lib/camwall-nvr --no-create-home --quiet camwall-nvr
+  fi
+  # hardware video encoding (VA-API / QSV / NVENC) needs the device groups
+  for g in video render; do getent group "$g" >/dev/null && adduser --quiet camwall-nvr "$g" || true; done
+  mkdir -p /var/lib/camwall-nvr
+  [ -f /var/lib/camwall-nvr/config.json ] || cp /opt/camwall-nvr/config.example.json /var/lib/camwall-nvr/config.json
+  chown camwall-nvr:camwall-nvr /var/lib/camwall-nvr /var/lib/camwall-nvr/config.json
+  chmod 750 /var/lib/camwall-nvr
+  if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow 8089/tcp comment "CamWall NVR" >/dev/null || true; fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable camwall-nvr >/dev/null
+    systemctl restart camwall-nvr
+  fi
+  echo "CamWall NVR is running on port 8089. Open http://localhost:8089/ on this computer for the pairing code."
+  command -v ffmpeg >/dev/null || echo "Install ffmpeg 6 or later (e.g. 'sudo apt install ffmpeg'): the NVR can't record without it."
+fi
+exit 0

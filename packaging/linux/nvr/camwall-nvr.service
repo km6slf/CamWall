@@ -1,0 +1,29 @@
+[Unit]
+Description=CamWall NVR (recording and playback for CamWall)
+Documentation=https://github.com/km6slf/CamWall
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=camwall-nvr
+Group=camwall-nvr
+ExecStart=/opt/camwall-nvr/CamWallNVR --home /var/lib/camwall-nvr
+WorkingDirectory=/var/lib/camwall-nvr
+StateDirectory=camwall-nvr
+StateDirectoryMode=0750
+Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-nvr/.net
+Restart=always
+RestartSec=3
+# stopping the service also stops every recorder ffmpeg it started
+KillMode=control-group
+TimeoutStopSec=20
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+# recordings on an external disk: add it here, e.g. ReadWritePaths=/mnt/ssd/camwall-recordings
+# (and set "recordings" in /var/lib/camwall-nvr/config.json)
+
+[Install]
+WantedBy=multi-user.target

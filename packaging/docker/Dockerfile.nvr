@@ -1,0 +1,26 @@
+# CamWall NVR container image, built from a CamWall NVR release on GitHub (x64 or ARM64, picked automatically).
+#   docker build -f Dockerfile.nvr -t camwall-nvr https://github.com/km6slf/CamWall.git#main:packaging/docker
+#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped camwall-nvr
+# Another release:  --build-arg VERSION=0.1.0      From your own build (dist/nvr-linux-*): use Dockerfile.nvr.local
+# Hardware encoding: Intel/AMD add --device /dev/dri; NVIDIA add --gpus all (with the NVIDIA container toolkit).
+# Without either, the NVR uses SVT-AV1 on the CPU or copies. Debian trixie: the NVR needs ffmpeg 6 or later.
+FROM debian:trixie-slim
+ARG VERSION=0.1.0
+ARG TARGETARCH
+RUN set -eu \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates libssl3 zlib1g libstdc++6 curl \
+ && arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
+ && curl -fsSL "https://github.com/km6slf/CamWall/releases/download/nvr-v${VERSION}/camwall-nvr-${VERSION}-linux-${arch}.tar.gz" | tar -xz -C /tmp \
+ && mv "/tmp/camwall-nvr-${VERSION}-linux-${arch}/app" /opt/camwall-nvr \
+ && rm -rf /tmp/camwall-nvr-* \
+ && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --home-dir /var/lib/camwall-nvr --shell /usr/sbin/nologin camwall-nvr \
+ && mkdir -p /var/lib/camwall-nvr && chown camwall-nvr:camwall-nvr /var/lib/camwall-nvr
+ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-nvr/.net \
+    CAMWALL_NVR_HOME=/var/lib/camwall-nvr \
+    NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
+USER camwall-nvr
+VOLUME /var/lib/camwall-nvr
+EXPOSE 8089
+ENTRYPOINT ["/opt/camwall-nvr/CamWallNVR"]

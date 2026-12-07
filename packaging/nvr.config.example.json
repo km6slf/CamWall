@@ -1,0 +1,15 @@
+{
+  "port": 8089,
+  "viewerUrl": null,
+  "segmentSeconds": 10,
+  "encoder": "auto",
+  "quality": "Normal",
+  "encoderSessions": { "nvenc": 8, "qsv": 16, "amf": 8, "vaapi": 16 },
+  "archiveAv1": true,
+  "motion": "auto",
+  "motionFraction": 0.02,
+  "clockSync": true,
+  "meshNetworks": ["10.0.0.0/8"],
+  "retention": { "days": 30, "maxGb": 0, "eventDays": 90, "diskGuardPercent": 10 },
+  "cameras": {}
+}

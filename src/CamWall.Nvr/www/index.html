@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamWall NVR</title>
+<!-- Plain HTML/JS, no build step and nothing from a CDN: this page must work on an offline AREDN mesh. -->
+<style>
+:root { --bg:#111418; --panel:#1b2027; --line:#2c333d; --text:#e6e9ee; --dim:#9aa4b2; --acc:#4da3ff; --rec:#2f9e5b; --gap:#b84a4a;
+        --low:#e3c34d; --medium:#f08c2e; --high:#e5484d; --note:#7aa7ff; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+header { display:flex; align-items:center; gap:14px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+header h1 { font-size:16px; margin:0; }
+nav button { background:none; border:0; color:var(--dim); padding:6px 10px; font:inherit; cursor:pointer; border-radius:6px; }
+nav button.on { color:var(--text); background:#2a313b; }
+#hdrinfo { margin-left:auto; color:var(--dim); font-size:12px; text-align:right; }
+.warn { background:#5a2323; color:#ffd7d7; padding:6px 14px; }
+main { padding:12px 14px; }
+.hidden { display:none !important; }
+button, select, input, textarea { font:inherit; color:var(--text); background:#232a33; border:1px solid var(--line); border-radius:6px; padding:5px 9px; }
+button { cursor:pointer; } button:hover { border-color:#3d4652; } button.pri { background:#1f5fa8; border-color:#1f5fa8; }
+button:disabled { opacity:.5; cursor:default; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+.dim { color:var(--dim); } .small { font-size:12px; }
+#playgrid { display:grid; grid-template-columns: minmax(0,1fr) 340px; gap:12px; }
+@media (max-width: 900px) { #playgrid { grid-template-columns: 1fr; } }
+.vwrap { position:relative; background:#000; aspect-ratio:16/9; border-radius:6px; overflow:hidden; }
+.vwrap video { width:100%; height:100%; object-fit:contain; display:block; }
+.vwrap .ts { position:absolute; left:8px; top:6px; background:rgba(0,0,0,.55); padding:2px 7px; border-radius:4px; font:12px ui-monospace, Consolas, monospace; }
+.vwrap .msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); pointer-events:none; text-align:center; padding:20px; }
+canvas.tl { width:100%; height:74px; display:block; background:#0c0f13; border:1px solid var(--line); border-radius:6px; cursor:grab; touch-action:none; }
+canvas.tl.drag { cursor:grabbing; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
+#evlist { max-height:560px; overflow:auto; }
+.ev { display:grid; grid-template-columns: 10px 1fr auto; gap:8px; padding:6px 4px; border-bottom:1px solid var(--line); cursor:pointer; align-items:center; }
+.ev:hover { background:#222933; }
+.sev { width:10px; height:10px; border-radius:50%; }
+.sev.low { background:var(--low); } .sev.medium { background:var(--medium); } .sev.high { background:var(--high); }
+table { border-collapse:collapse; width:100%; } td, th { text-align:left; padding:5px 7px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--dim); font-weight:500; }
+.pf-ok { color:#5bd38a; } .pf-fail { color:#ff7070; } .pf-warn, .pf-manual { color:#ffc45c; } .pf-na { color:var(--dim); }
+#syncgrid { display:grid; gap:8px; grid-template-columns: repeat(2, minmax(0,1fr)); }
+dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; max-width:640px; width:95%; }
+dialog::backdrop { background:rgba(0,0,0,.6); }
+label.f { display:block; margin:6px 0; } label.f span { display:block; color:var(--dim); font-size:12px; margin-bottom:2px; }
+label.f input, label.f select, label.f textarea { width:100%; }
+.legend span { display:inline-block; margin-right:12px; } .legend i { display:inline-block; width:12px; height:10px; margin-right:4px; vertical-align:middle; }
+code { font:12px ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CamWall NVR</h1>
+  <nav id="nav">
+    <button data-v="play" class="on">Playback</button>
+    <button data-v="sync">Sync view</button>
+    <button data-v="deps">Deployments</button>
+    <button data-v="status">Status</button>
+  </nav>
+  <div id="hdrinfo"></div>
+</header>
+<div id="diskwarn" class="warn hidden"></div>
+
+<main>
+<!-- sign-in (direct, from CamWall's account copy) -->
+<section id="v-login" class="hidden panel" style="max-width:380px">
+  <h3 style="margin-top:0">Sign in</h3>
+  <p class="dim small">Open the NVR from a camera's Recordings link in CamWall, or sign in with your CamWall account.</p>
+  <label class="f"><span>User</span><input id="lu" autocomplete="username"></label>
+  <label class="f"><span>Password</span><input id="lp" type="password" autocomplete="current-password"></label>
+  <div class="row"><button class="pri" id="lbtn">Sign in</button><span id="lerr" class="dim"></span></div>
+  <div id="pairbox" class="hidden" style="margin-top:14px">
+    <p class="dim small">Not paired with CamWall yet. In CamWall, go to Settings &gt; Add-ons and enter this NVR's address and the pairing code.</p>
+    <button id="pairbtn">Show pairing code</button> <b id="paircode" style="font-size:20px;letter-spacing:2px"></b>
+  </div>
+</section>
+
+<!-- single-camera playback -->
+<section id="v-play" class="hidden">
+  <div class="row">
+    <select id="cam"></select>
+    <select id="stream" title="Recorded stream"></select>
+    <input id="goto" type="datetime-local" step="1" title="Go to time">
+    <button id="gobtn">Go</button>
+    <span id="tzname" class="dim small"></span>
+  </div>
+  <div id="playgrid">
+    <div>
+      <div class="vwrap"><video id="vid" playsinline muted></video><div class="ts" id="vts">--</div><div class="msg" id="vmsg"></div></div>
+      <div class="row">
+        <button id="pp" title="Play / pause (space)">Play</button>
+        <button id="prevev" title="Previous event">&#9664;&#9664; Event</button>
+        <button id="nextev" title="Next event">Event &#9654;&#9654;</button>
+        <button id="stepf" title="Step one frame (pauses)">Step</button>
+        <select id="speed" title="Speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option><option>16</option></select>
+        <button id="live" title="Jump to the newest recording">Newest</button>
+        <span class="dim small" id="pinfo"></span>
+      </div>
+      <canvas class="tl" id="tl"></canvas>
+      <div class="row">
+        <select id="zoom" title="Zoom"><option value="86400">24 h</option><option value="21600">6 h</option><option value="3600" selected>1 h</option><option value="900">15 min</option><option value="300">5 min</option><option value="60">1 min</option></select>
+        <span class="legend small dim"><span><i style="background:var(--rec)"></i>recorded</span><span><i style="background:repeating-linear-gradient(45deg,var(--gap) 0 2px,transparent 2px 5px)"></i>gap</span>
+          <span><i style="background:var(--low)"></i>low</span><span><i style="background:var(--medium)"></i>medium</span><span><i style="background:var(--high)"></i>high</span><span><i style="background:var(--note)"></i>note</span></span>
+      </div>
+      <div class="row">
+        <button id="markin">Mark in</button><button id="markout">Mark out</button>
+        <span id="marks" class="dim small"></span>
+        <button id="exportbtn" class="pri" disabled>Export clip</button>
+        <button id="notebtn">Note at this time</button>
+        <span id="expres" class="small"></span>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="row" style="margin-top:0"><b>Events</b>
+        <select id="fsev"><option value="">any severity</option><option>low</option><option>medium</option><option>high</option></select>
+        <select id="fstate"><option value="">any state</option><option>New</option><option>Reviewed</option><option>Escalated</option><option>Dismissed</option></select>
+        <label class="small"><input type="checkbox" id="fallcams"> all cameras</label>
+      </div>
+      <div id="evlist"></div>
+    </div>
+  </div>
+</section>
+
+<!-- sync view: 2-4 cameras at the same UTC moment -->
+<section id="v-sync" class="hidden">
+  <div class="row"><span class="dim">Cameras:</span><span id="synccams"></span>
+    <input id="syncgoto" type="datetime-local" step="1"><button id="syncgo" class="pri">Show</button>
+    <button id="syncpp">Play</button>
+    <select id="syncspeed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option></select>
+    <span class="ts dim" id="syncts"></span></div>
+  <div id="syncgrid"></div>
+  <p class="dim small">A comparison tool, not a live wall: every picture shows the same UTC moment.</p>
+</section>
+
+<!-- deployments -->
+<section id="v-deps" class="hidden">
+  <div class="row"><button class="pri" id="newdep">New deployment</button></div>
+  <div class="panel"><table id="deptable"></table></div>
+  <div id="depdetail" class="panel hidden" style="margin-top:12px"></div>
+</section>
+
+<!-- status / hardware -->
+<section id="v-status" class="hidden">
+  <div class="panel" id="statusbox"></div>
+</section>
+</main>
+
+<dialog id="depdlg">
+  <form method="dialog" id="depform">
+    <h3 style="margin-top:0" id="depdlgtitle">Deployment</h3>
+    <input type="hidden" name="id">
+    <label class="f"><span>Name</span><input name="name" required placeholder="Water Follies 2027"></label>
+    <label class="f"><span>Location</span><input name="location"></label>
+    <div class="row"><label class="f" style="flex:1"><span>Planned start (local)</span><input type="datetime-local" name="start"></label>
+      <label class="f" style="flex:1"><span>Planned end (local)</span><input type="datetime-local" name="end"></label></div>
+    <label class="f"><span>Time zone</span><input name="tz"></label>
+    <div class="row"><label class="f" style="flex:1"><span>Served agency</span><input name="agency"></label>
+      <label class="small"><input type="checkbox" name="is_government"> government agency</label></div>
+    <div class="row"><label class="f" style="flex:1"><span>RACES contact</span><input name="races_contact"></label>
+      <label class="f" style="flex:1"><span>Net control</span><input name="net_control"></label></div>
+    <div class="row"><label class="f"><span>Retention days after close-out</span><input type="number" min="1" name="retention_days" value="30"></label>
+      <label class="small"><input type="checkbox" name="hold"> evidence hold</label></div>
+    <div><span class="dim small">Camera kit</span><table id="kit"></table></div>
+    <div class="row"><button value="cancel" formnovalidate>Cancel</button><button class="pri" id="depsave" value="save">Save</button><span id="deperr" class="dim"></span></div>
+  </form>
+</dialog>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const fmtTime = ms => { const d = new Date(ms); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
+const fmtHM = ms => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+const toLocalInput = ms => { const d = new Date(ms); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+async function api(path, opts) {
+  const o = Object.assign({ credentials: 'same-origin' }, opts || {});
+  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers = { 'Content-Type': 'application/json' }; if (!o.method) o.method = 'POST'; }
+  const r = await fetch(path, o);
+  let d = null; try { d = await r.json(); } catch (e) { d = { ok: false, error: 'HTTP ' + r.status }; }
+  if (r.status === 401 && path !== '/api/login') showLogin();
+  return d;
+}
+
+// ---------------------------------------------------------------- header, sign-in, navigation
+let status = null, view = 'play';
+async function loadStatus() {
+  status = await api('/api/status');
+  const s = status;
+  $('hdrinfo').innerHTML = (s.user ? esc(s.user) + ' · ' : '') + (s.paired ? 'paired with ' + esc(s.camwall) : 'not paired') + (s.ai ? ' · CamWall AI' : ' · motion events') +
+    (s.deployment ? ' · <b>' + esc(s.deployment.name) + '</b>' : '') + '<br>time: ' + esc(s.hostTime) + ' · ' + s.recording + ' recording' + (s.devMode ? ' · DEV MODE' : '');
+  $('diskwarn').textContent = s.diskWarning || '';
+  $('diskwarn').classList.toggle('hidden', !s.diskWarning);
+  return s;
+}
+function showLogin() {
+  for (const v of ['play', 'sync', 'deps', 'status']) $('v-' + v).classList.add('hidden');
+  $('v-login').classList.remove('hidden');
+  $('pairbox').classList.toggle('hidden', !(status && status.canPair && !status.paired));
+}
+$('lbtn').onclick = async () => {
+  const r = await api('/api/login', { json: { user: $('lu').value, password: $('lp').value } });
+  if (!r.ok) { $('lerr').textContent = r.error; return; }
+  $('v-login').classList.add('hidden'); start();
+};
+$('pairbtn').onclick = async () => { const r = await api('/api/pair/code'); $('paircode').textContent = r.code || r.error; };
+$('nav').onclick = e => { const v = e.target.dataset && e.target.dataset.v; if (v) show(v); };
+function show(v) {
+  view = v;
+  for (const b of $('nav').children) b.classList.toggle('on', b.dataset.v === v);
+  for (const x of ['play', 'sync', 'deps', 'status']) $('v-' + x).classList.toggle('hidden', x !== v);
+  if (v === 'deps') loadDeps();
+  if (v === 'status') loadHardware();
+  if (v === 'sync') setupSync();
+}
+
+// ---------------------------------------------------------------- the player
+// MSE fed with whole fMP4 segments (each carries its own init; timestamps restart at 0 per segment), placed on
+// one media timeline with timestampOffset = (segment start - base) / 1000, so currentTime maps straight to UTC.
+// Browsers without MSE (iPhone Safari) play the HLS playlist the NVR builds from the segment index.
+const MS = window.ManagedMediaSource || window.MediaSource;
+const canMse = !!MS;
+const typeOk = mime => { try { return !!mime && MS.isTypeSupported('video/mp4; codecs="' + mime + '"'); } catch (e) { return false; } };
+const av1Ok = canMse && typeOk('av01.0.08M.08');
+
+class Player {
+  constructor(video, onTime) {
+    this.v = video; this.onTime = onTime || (() => {}); this.cam = null; this.stream = ''; this.gen = 0; this.rate = 1;
+    video.addEventListener('timeupdate', () => this.onTime(this.utc()));
+    video.addEventListener('waiting', () => this.skipGap());
+    setInterval(() => this.tick(), 500);
+  }
+  utc() {
+    if (this.hls) { const sd = this.v.getStartDate && this.v.getStartDate(); const t0 = sd && !isNaN(sd.getTime()) ? sd.getTime() : this.base; return t0 + this.v.currentTime * 1000; }
+    return this.base == null ? null : this.base + this.v.currentTime * 1000;
+  }
+  async open(cam, stream, utc, play) {
+    const gen = ++this.gen;
+    this.cam = cam; this.stream = stream || ''; this.base = null; this.segs = []; this.queue = []; this.loadedUntil = 0; this.fetching = false; this.wantPlay = play;
+    this.msg('');
+    if (!canMse) return this.openHls(cam, utc, play);
+    const list = await api('/api/segments?camera=' + encodeURIComponent(cam) + '&stream=' + encodeURIComponent(this.stream) + '&from=' + (utc - 15000) + '&to=' + (utc + 600000));
+    if (gen !== this.gen) return;
+    this.stream = list.stream; this.mesh = list.mesh;
+    const segs = (list.segments || []).filter(s => s.end_utc > utc);
+    if (!segs.length) { this.msg('Nothing recorded at ' + fmtTime(utc) + '.'); this.v.removeAttribute('src'); this.v.load(); return; }
+    this.segs = segs; this.next = 0; this.base = segs[0].start_utc; this.target = Math.max(utc, segs[0].start_utc);
+    this.loadedUntil = segs[segs.length - 1].end_utc;
+    this.ms = new MS(); this.sb = null; this.sbMime = null;
+    if (window.ManagedMediaSource) this.v.disableRemotePlayback = true;
+    this.v.src = URL.createObjectURL(this.ms);
+    this.ms.addEventListener('sourceopen', () => { if (gen === this.gen) this.pump(); }, { once: true });
+  }
+  openHls(cam, utc, play) {
+    this.hls = true; this.base = utc;
+    const tc = this.v.canPlayType('video/mp4; codecs="av01.0.08M.08"') ? '' : '&tc=h264';
+    this.v.src = '/api/play/' + encodeURIComponent(cam) + '/' + utc + '.m3u8?stream=' + encodeURIComponent(this.stream) + tc;
+    if (play) this.v.play().catch(() => {});
+  }
+  msg(t) { const m = this.v.parentNode.querySelector('.msg'); if (m) m.textContent = t; }
+  segUrl(s) {
+    let q = '';
+    if (!typeOk(s.mime)) q = '?tc=' + (av1Ok ? 'av1' : 'h264');   // the NVR transcodes on the fly
+    return '/api/seg/' + s.id + '.mp4' + q;
+  }
+  async pump() {
+    if (this.fetching || !this.ms || this.ms.readyState !== 'open') return;
+    if (this.next >= this.segs.length) return this.more();
+    const ahead = this.base + this.v.currentTime * 1000;
+    if (this.started && this.segs[this.next].start_utc - ahead > 40000) return;   // keep about 40 s buffered ahead
+    const gen = this.gen, s = this.segs[this.next];
+    this.fetching = true;
+    try {
+      const r = await fetch(this.segUrl(s), { credentials: 'same-origin' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const mime = r.headers.get('X-Mime') || s.mime || 'avc1.640028';
+      const buf = await r.arrayBuffer();
+      if (gen !== this.gen) return;
+      const type = 'video/mp4; codecs="' + mime + '"';
+      if (!this.sb) { this.sb = this.ms.addSourceBuffer(type); this.sb.mode = 'segments'; this.sbMime = mime; this.sb.addEventListener('updateend', () => this.afterAppend()); }
+      else if (mime !== this.sbMime && this.sb.changeType) { this.sb.changeType(type); this.sbMime = mime; }
+      this.sb.timestampOffset = (s.start_utc - this.base) / 1000;
+      this.sb.appendBuffer(buf);
+      this.next++;
+    } catch (e) { console.warn('segment', s.id, e); this.next++; this.fetching = false; this.msg('Could not load a segment: ' + e.message); }
+  }
+  afterAppend() {
+    this.fetching = false;
+    if (!this.started) {
+      this.started = true;
+      this.v.currentTime = (this.target - this.base) / 1000;
+      this.v.playbackRate = this.rate;
+      if (this.wantPlay) this.v.play().catch(() => {});
+    }
+    // drop what's well behind the playhead
+    const b = this.sb.buffered, ct = this.v.currentTime;
+    if (b.length && ct - b.start(0) > 90 && !this.sb.updating) { this.fetching = true; this.sb.remove(b.start(0), ct - 30); return; }
+    this.pump();
+  }
+  async more() {
+    if (this.fetchingList || this.cam == null) return;
+    this.fetchingList = true;
+    const gen = this.gen;
+    try {
+      const list = await api('/api/segments?camera=' + encodeURIComponent(this.cam) + '&stream=' + encodeURIComponent(this.stream) + '&from=' + this.loadedUntil + '&to=' + (this.loadedUntil + 600000));
+      if (gen !== this.gen) return;
+      const seen = new Set(this.segs.map(s => s.id));
+      const add = (list.segments || []).filter(s => !seen.has(s.id) && s.start_utc >= this.loadedUntil - 1000);
+      if (add.length) { this.segs.push(...add); this.loadedUntil = add[add.length - 1].end_utc; this.pump(); }
+    } finally { this.fetchingList = false; }
+  }
+  // the playhead reached a hole in the recording: jump to the next recorded part
+  skipGap() {
+    if (!this.sb || this.hls) return;
+    const b = this.sb.buffered, t = this.v.currentTime;
+    for (let i = 0; i < b.length; i++) if (b.start(i) > t + 0.05 && (i === 0 || b.end(i - 1) <= t + 0.3)) { this.v.currentTime = b.start(i) + 0.01; return; }
+  }
+  tick() {
+    if (!this.sb) return;
+    this.pump();
+    if (!this.v.paused) {
+      const b = this.sb.buffered, t = this.v.currentTime;
+      let inside = false; for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.1) inside = true;
+      if (!inside) this.skipGap();
+    }
+    this.onTime(this.utc());
+  }
+  setRate(r) { this.rate = r; this.v.playbackRate = r; }
+  playing() { return !this.v.paused; }
+  toggle() { if (this.v.paused) this.v.play().catch(() => {}); else this.v.pause(); }
+  step() { this.v.pause(); this.v.currentTime += 1 / 15; }
+  // seek inside what's loaded, or reopen at the new time
+  seek(utc, play) {
+    if (this.sb && this.base != null && !this.hls) {
+      const t = (utc - this.base) / 1000, b = this.sb.buffered;
+      for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.2) { this.v.currentTime = t; if (play) this.v.play().catch(() => {}); return; }
+    }
+    this.started = false;
+    this.open(this.cam, this.stream, utc, play !== undefined ? play : this.playing());
+  }
+}
+
+// ---------------------------------------------------------------- the timeline
+class Timeline {
+  constructor(canvas, onSeek) {
+    this.c = canvas; this.onSeek = onSeek; this.span = 3600 * 1000; this.center = Date.now(); this.cursor = null; this.data = null; this.marks = {};
+    this.cache = { from: 0, to: 0, cam: null, stream: null, at: 0 };
+    let drag = null;
+    canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, center: this.center, moved: false }; canvas.setPointerCapture(e.pointerId); canvas.classList.add('drag'); });
+    canvas.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      if (Math.abs(dx) > 3) drag.moved = true;
+      this.center = drag.center - dx / canvas.clientWidth * this.span;
+      this.draw();
+    });
+    canvas.addEventListener('pointerup', e => {
+      canvas.classList.remove('drag');
+      if (drag && !drag.moved) { const r = canvas.getBoundingClientRect(); this.onSeek(this.x2t(e.clientX - r.left)); }
+      else if (drag) { this.onSeek(this.center); }
+      drag = null; this.load();
+    });
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      const z = [86400, 21600, 3600, 900, 300, 60], cur = z.indexOf(this.span / 1000);
+      const i = Math.max(0, Math.min(z.length - 1, (cur < 0 ? 2 : cur) + (e.deltaY > 0 ? -1 : 1)));
+      this.setSpan(z[i]); $('zoom').value = z[i];
+    }, { passive: false });
+    window.addEventListener('resize', () => this.draw());
+  }
+  setSpan(sec) { this.span = sec * 1000; this.load(); this.draw(); }
+  x2t(x) { return this.center - this.span / 2 + x / this.c.clientWidth * this.span; }
+  t2x(t) { return (t - (this.center - this.span / 2)) / this.span * this.c.clientWidth; }
+  async load(force) {
+    if (!this.cam) return;
+    const from = this.center - this.span, to = this.center + this.span;
+    const c = this.cache;
+    if (!force && c.cam === this.cam && c.stream === this.stream && from >= c.from && to <= c.to && Date.now() - c.at < 15000) return;
+    const f = Math.floor(from - this.span), t = Math.ceil(to + this.span);
+    const d = await api('/api/timeline?camera=' + encodeURIComponent(this.cam) + '&stream=' + encodeURIComponent(this.stream || '') + '&from=' + f + '&to=' + t);
+    if (!d.ok) return;
+    this.data = d; Object.assign(this.cache, { from: f, to: t, cam: this.cam, stream: this.stream, at: Date.now() });
+    this.draw();
+  }
+  draw() {
+    const c = this.c, dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+    c.width = W * dpr; c.height = H * dpr;
+    const g = c.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+    const a = this.center - this.span / 2, b = this.center + this.span / 2, barY = 26, barH = 22;
+    const d = this.data;
+    if (d) {
+      g.fillStyle = '#2f9e5b';
+      for (const [s, e] of d.spans) { if (e < a || s > b) continue; const x0 = Math.max(0, this.t2x(s)), x1 = Math.min(W, this.t2x(e)); g.fillRect(x0, barY, Math.max(1, x1 - x0), barH); }
+      // gaps hatched
+      for (const gp of d.gaps) {
+        const x0 = Math.max(0, this.t2x(gp.start_utc)), x1 = Math.min(W, this.t2x(gp.end_utc));
+        if (x1 <= x0) continue;
+        g.save(); g.beginPath(); g.rect(x0, barY, x1 - x0, barH); g.clip(); g.strokeStyle = '#b84a4a'; g.lineWidth = 1.5;
+        for (let x = x0 - barH; x < x1; x += 5) { g.beginPath(); g.moveTo(x, barY + barH); g.lineTo(x + barH, barY); g.stroke(); }
+        g.restore();
+      }
+      const col = { low: '#e3c34d', medium: '#f08c2e', high: '#e5484d' };
+      for (const ev of d.events) {
+        const x0 = this.t2x(ev.start_utc), x1 = this.t2x(ev.end_utc || ev.start_utc);
+        if (x1 < 0 || x0 > W) continue;
+        g.fillStyle = col[ev.severity] || '#e3c34d'; g.fillRect(x0, barY + barH + 2, Math.max(2, x1 - x0), 6);
+      }
+      g.fillStyle = '#7aa7ff';
+      for (const n of d.notes) { const x = this.t2x(n.utc); if (x >= 0 && x <= W) g.fillRect(x - 1, barY - 6, 3, 6); }
+    }
+    // export marks
+    if (this.marks.in && this.marks.out) { g.fillStyle = 'rgba(77,163,255,.25)'; g.fillRect(this.t2x(this.marks.in), barY - 2, this.t2x(this.marks.out) - this.t2x(this.marks.in), barH + 4); }
+    // ticks
+    const steps = [60e3, 300e3, 600e3, 900e3, 1800e3, 3600e3, 7200e3, 10800e3];
+    let step = steps.find(s => this.span / s <= 12) || 21600e3;
+    const off = new Date().getTimezoneOffset() * 60000;
+    g.fillStyle = '#9aa4b2'; g.strokeStyle = '#3a424d'; g.font = '11px system-ui'; g.lineWidth = 1;
+    for (let t = Math.ceil((a - off) / step) * step + off; t < b; t += step) {
+      const x = Math.round(this.t2x(t)) + 0.5;
+      const hour = new Date(t).getMinutes() === 0;
+      g.beginPath(); g.moveTo(x, hour ? 12 : 17); g.lineTo(x, barY); g.stroke();
+      g.fillText(new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? new Date(t).toLocaleDateString() : fmtHM(t), x + 3, 11);
+    }
+    // now and the playhead
+    const nx = this.t2x(Date.now()); if (nx >= 0 && nx <= W) { g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(nx, 0, W - nx, H); }
+    if (this.cursor) { const x = Math.round(this.t2x(this.cursor)) + 0.5; g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.beginPath(); g.moveTo(x, 14); g.lineTo(x, H); g.stroke(); }
+  }
+}
+
+// ---------------------------------------------------------------- playback page
+let cams = [], player, tl, events = [];
+async function loadCams() {
+  const d = await api('/api/cameras');
+  cams = d.cameras || [];
+  $('cam').innerHTML = cams.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('');
+}
+function curCam() { return $('cam').value; }
+function setStreams() {
+  const c = cams.find(x => x.id === curCam());
+  const st = c ? c.streams.map(s => s.stream) : [];
+  $('stream').innerHTML = st.map(s => '<option>' + esc(s) + '</option>').join('');
+  $('stream').classList.toggle('hidden', st.length < 2);
+  const tz = c && c.tz; $('tzname').textContent = 'times in ' + TZ + (tz && tz !== TZ ? ' (camera/deployment: ' + tz + ')' : '');
+}
+function go(utc, play) {
+  history.replaceState(null, '', '?cam=' + encodeURIComponent(curCam()) + '&utc=' + Math.round(utc));
+  tl.cam = curCam(); tl.stream = $('stream').value; tl.center = utc; tl.cursor = utc; tl.load(true); tl.draw();
+  player.started = false;
+  player.open(curCam(), $('stream').value, utc, play);
+  loadEvents();
+}
+function onTime(utc) {
+  if (utc == null) return;
+  $('vts').textContent = fmtTime(utc);
+  tl.cursor = utc;
+  if (utc < tl.center - tl.span * 0.4 || utc > tl.center + tl.span * 0.4) { tl.center = utc; tl.load(); }
+  tl.draw();
+  $('pp').textContent = player.playing() ? 'Pause' : 'Play';
+}
+async function loadEvents() {
+  const q = new URLSearchParams();
+  if (!$('fallcams').checked) q.set('camera', curCam());
+  if ($('fsev').value) q.set('severity', $('fsev').value);
+  if ($('fstate').value) q.set('state', $('fstate').value);
+  q.set('limit', '300');
+  const d = await api('/api/events?' + q);
+  events = (d.events || []).sort((a, b) => a.start_utc - b.start_utc);
+  $('evlist').innerHTML = events.slice().reverse().map(e =>
+    '<div class="ev" data-id="' + e.id + '"><span class="sev ' + esc(e.severity) + '"></span><span><b>' + esc(e.alert || 'event') + '</b> · ' + esc(e.cameraName) +
+    '<br><span class="dim small">' + fmtTime(e.start_utc) + ' · ' + Math.max(0, Math.round(((e.end_utc || e.start_utc) - e.start_utc) / 1000)) + ' s</span></span>' +
+    '<select data-ev="' + e.id + '">' + ['New', 'Reviewed', 'Escalated', 'Dismissed'].map(s => '<option' + (s === e.review_state ? ' selected' : '') + '>' + s + '</option>').join('') + '</select></div>').join('') ||
+    '<p class="dim">No events.</p>';
+}
+$('evlist').addEventListener('change', async e => {
+  const id = e.target.dataset.ev; if (!id) return;
+  const r = await api('/api/events/' + id, { method: 'PATCH', json: { state: e.target.value } });
+  if (!r.ok) alert(r.error);
+});
+$('evlist').addEventListener('click', e => {
+  if (e.target.tagName === 'SELECT') return;
+  const row = e.target.closest('.ev'); if (!row) return;
+  const ev = events.find(x => String(x.id) === row.dataset.id); if (!ev) return;
+  if (ev.camera_id !== curCam()) { $('cam').value = ev.camera_id; setStreams(); }
+  go(ev.start_utc - 5000, true);   // 5 s pre-roll
+});
+for (const id of ['fsev', 'fstate', 'fallcams']) $(id).onchange = loadEvents;
+$('cam').onchange = () => { setStreams(); go(player.utc() || Date.now() - 60000, player.playing()); };
+$('stream').onchange = () => go(player.utc() || Date.now() - 60000, player.playing());
+$('gobtn').onclick = () => { const t = new Date($('goto').value).getTime(); if (!isNaN(t)) go(t, true); };
+$('pp').onclick = () => player.toggle();
+$('stepf').onclick = () => player.step();
+$('speed').onchange = () => player.setRate(+$('speed').value);
+$('zoom').onchange = () => tl.setSpan(+$('zoom').value);
+$('live').onclick = () => { const c = cams.find(x => x.id === curCam()); const st = c && c.streams.find(s => s.stream === $('stream').value) || (c && c.streams[0]); go(st ? st.lastUtc - 20000 : Date.now() - 60000, true); };
+function jumpEvent(dir) {
+  const now = player.utc() || Date.now();
+  const list = events.filter(e => $('fallcams').checked || e.camera_id === curCam());
+  const ev = dir > 0 ? list.find(e => e.start_utc > now + 6000) : list.slice().reverse().find(e => e.start_utc < now - 6000);
+  if (ev) { if (ev.camera_id !== curCam()) { $('cam').value = ev.camera_id; setStreams(); } go(ev.start_utc - 5000, true); }
+}
+$('prevev').onclick = () => jumpEvent(-1);
+$('nextev').onclick = () => jumpEvent(1);
+document.addEventListener('keydown', e => { if (view === 'play' && e.code === 'Space' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); player.toggle(); } });
+function showMarks() {
+  const m = tl.marks;
+  $('marks').textContent = (m.in ? 'in ' + fmtTime(m.in) : '') + (m.out ? ' · out ' + fmtTime(m.out) : '');
+  $('exportbtn').disabled = !(m.in && m.out && m.out > m.in);
+  tl.draw();
+}
+$('markin').onclick = () => { tl.marks.in = player.utc(); showMarks(); };
+$('markout').onclick = () => { tl.marks.out = player.utc(); showMarks(); };
+$('exportbtn').onclick = async () => {
+  $('expres').textContent = 'Exporting...';
+  const r = await api('/api/export', { json: { camera: curCam(), stream: $('stream').value, from: Math.round(tl.marks.in), to: Math.round(tl.marks.out) } });
+  $('expres').innerHTML = r.ok ? '<a href="' + r.url + '">' + esc(r.file) + '</a> · <a href="' + r.sidecarUrl + '">sidecar</a> · SHA-256 ' + r.sha256.slice(0, 12) + '...' : esc(r.error);
+};
+$('notebtn').onclick = async () => {
+  const utc = player.utc() || Date.now();
+  const text = prompt('Note at ' + fmtTime(utc) + ' (goes to the deployment log):'); if (!text) return;
+  const r = await api('/api/notes', { json: { camera: curCam(), utc: Math.round(utc), text } });
+  if (!r.ok) alert(r.error); else tl.load(true);
+};
+
+// ---------------------------------------------------------------- sync view
+let syncPlayers = [];
+function setupSync() {
+  if ($('synccams').children.length) return;
+  $('synccams').innerHTML = cams.map((c, i) => '<label class="small"><input type="checkbox" value="' + esc(c.id) + '"' + (i < 2 ? ' checked' : '') + '> ' + esc(c.name) + '</label> ').join('');
+  $('syncgoto').value = toLocalInput((player && player.utc()) || Date.now() - 120000);
+}
+$('syncgo').onclick = () => {
+  const ids = [...$('synccams').querySelectorAll('input:checked')].map(x => x.value).slice(0, 4);
+  if (ids.length < 2) { alert('Pick 2 to 4 cameras.'); return; }
+  const t = new Date($('syncgoto').value).getTime();
+  for (const p of syncPlayers) { p.gen++; p.v.pause(); }
+  $('syncgrid').innerHTML = ids.map(id => '<div><div class="small dim">' + esc((cams.find(c => c.id === id) || {}).name || id) + '</div><div class="vwrap"><video playsinline muted></video><div class="ts"></div><div class="msg"></div></div></div>').join('');
+  syncPlayers = [...$('syncgrid').querySelectorAll('video')].map((v, i) => {
+    const p = new Player(v, utc => { if (utc != null) v.parentNode.querySelector('.ts').textContent = fmtTime(utc); });
+    p.setRate(+$('syncspeed').value); p.open(ids[i], '', t, false); return p;
+  });
+};
+$('syncpp').onclick = () => { const play = !syncPlayers.some(p => p.playing()); for (const p of syncPlayers) play ? p.v.play().catch(() => {}) : p.v.pause(); $('syncpp').textContent = play ? 'Pause' : 'Play'; };
+$('syncspeed').onchange = () => { for (const p of syncPlayers) p.setRate(+$('syncspeed').value); };
+// keep the followers on the first camera's UTC (within half a second)
+setInterval(() => {
+  if (view !== 'sync' || syncPlayers.length < 2) return;
+  const m = syncPlayers[0].utc(); if (m == null) return;
+  $('syncts').textContent = fmtTime(m);
+  for (const p of syncPlayers.slice(1)) { const u = p.utc(); if (u != null && Math.abs(u - m) > 500) p.seek(m, syncPlayers[0].playing()); }
+}, 1000);
+
+// ---------------------------------------------------------------- deployments
+async function loadDeps() {
+  const d = await api('/api/deployments');
+  const rows = d.deployments || [];
+  $('deptable').innerHTML = '<tr><th>Name</th><th>Location</th><th>Planned</th><th>State</th><th></th></tr>' + rows.map(x =>
+    '<tr><td><a href="#" data-dep="' + x.id + '">' + esc(x.name) + '</a></td><td>' + esc(x.location) + '</td><td class="small">' + (x.start_utc ? fmtTime(x.start_utc) : '-') + ' → ' + (x.end_utc ? fmtTime(x.end_utc) : '-') +
+    '</td><td>' + esc(x.state) + (x.hold ? ' · hold' : '') + (x.deleted_utc ? ' · recordings deleted' : '') + '</td><td><button data-copy="' + x.id + '">Copy</button></td></tr>').join('');
+}
+$('deptable').onclick = async e => {
+  if (e.target.dataset.dep) { e.preventDefault(); showDep(+e.target.dataset.dep); }
+  if (e.target.dataset.copy) { const r = await api('/api/deployments', { json: { copyFrom: +e.target.dataset.copy } }); if (!r.ok) alert(r.error); loadDeps(); }
+};
+$('newdep').onclick = () => editDep(null);
+async function editDep(dep) {
+  const f = $('depform');
+  f.reset();
+  const d = dep ? dep.deployment : {};
+  f.id.value = d.id || ''; f.name.value = d.name || ''; f.location.value = d.location || ''; f.tz.value = d.tz || TZ;
+  f.start.value = d.start_utc ? toLocalInput(d.start_utc) : ''; f.end.value = d.end_utc ? toLocalInput(d.end_utc) : '';
+  f.agency.value = d.agency || ''; f.is_government.checked = !!d.is_government; f.races_contact.value = d.races_contact || ''; f.net_control.value = d.net_control || '';
+  f.retention_days.value = d.retention_days || 30; f.hold.checked = !!d.hold;
+  const kit = dep ? dep.cameras : [];
+  $('kit').innerHTML = '<tr><th></th><th>Camera</th><th>Position</th><th>Record</th></tr>' + cams.map(c => {
+    const k = kit.find(x => x.camera_id === c.id);
+    return '<tr><td><input type="checkbox" data-kc="' + esc(c.id) + '"' + (k ? ' checked' : '') + '></td><td>' + esc(c.name) + '</td><td><input data-kp="' + esc(c.id) + '" value="' + esc(k ? k.position || '' : '') + '"></td>' +
+      '<td><select data-km="' + esc(c.id) + '">' + ['Sub', 'Main', 'Both', 'SD'].map(m => '<option' + ((k ? k.record_mode : 'Sub') === m ? ' selected' : '') + '>' + m + '</option>').join('') + '</select></td></tr>';
+  }).join('');
+  $('depdlgtitle').textContent = dep ? 'Edit deployment' : 'New deployment';
+  $('deperr').textContent = '';
+  $('depdlg').showModal();
+}
+$('depsave').onclick = async e => {
+  e.preventDefault();
+  const f = $('depform');
+  const cameras = [...$('kit').querySelectorAll('input[data-kc]:checked')].map(x => { const id = x.dataset.kc;
+    return { camera: id, position: $('kit').querySelector('[data-kp="' + CSS.escape(id) + '"]').value, recordMode: $('kit').querySelector('[data-km="' + CSS.escape(id) + '"]').value }; });
+  const body = { name: f.name.value, location: f.location.value, tz: f.tz.value, agency: f.agency.value, is_government: f.is_government.checked,
+    races_contact: f.races_contact.value, net_control: f.net_control.value, retention_days: +f.retention_days.value, hold: f.hold.checked, cameras };
+  if (f.start.value) body.start = new Date(f.start.value).getTime();
+  if (f.end.value) body.end = new Date(f.end.value).getTime();
+  const r = await api('/api/deployments' + (f.id.value ? '/' + f.id.value : ''), { json: body });
+  if (!r.ok) { $('deperr').textContent = r.error; return; }
+  $('depdlg').close(); loadDeps(); showDep(r.deployment.id);
+};
+async function showDep(id) {
+  const d = await api('/api/deployments/' + id);
+  const pf = await api('/api/deployments/' + id + '/preflight');
+  const x = d.deployment, box = $('depdetail');
+  box.classList.remove('hidden');
+  const items = (pf.items || []).map(i => '<tr><td class="pf-' + i.state + '">' + (i.state === 'ok' ? '&#10003;' : i.state === 'na' ? '&#8211;' : i.waived ? 'waived' : i.state) + '</td><td>' + esc(i.label) +
+    '<div class="dim small">' + esc(i.detail) + '</div></td><td>' + (i.key === 'time' && i.state !== 'ok' ? '<button data-time="1">Time is correct</button>' : '') +
+    (i.state !== 'ok' && i.state !== 'na' ? '<button data-waive="' + esc(i.key) + '">' + (i.waived ? 'Un-waive' : 'Waive') + '</button>' : '') + '</td></tr>').join('');
+  const exports = (d.exports || []).map(e => '<li><a href="' + e.url + '">' + esc(e.kind) + '</a> <span class="dim small">' + fmtTime(e.created_utc) + ' · ' + (e.sha256 || '').slice(0, 12) + '</span></li>').join('');
+  const counts = (d.eventCounts || []).map(c => esc(c.severity) + '/' + esc(c.review_state) + ': ' + c.n).join(', ');
+  box.innerHTML = '<div class="row" style="margin-top:0"><h3 style="margin:0">' + esc(x.name) + '</h3><span class="dim">' + esc(x.state) + '</span>' +
+    '<button data-edit="1">Edit</button>' + (x.state === 'plan' ? '<button class="pri" data-start="1"' + (pf.allGreen ? '' : ' title="Preflight not all green"') + '>Start deployment</button>' : '') +
+    (x.state !== 'closed' || !x.deleted_utc ? '<button data-close="1">' + (x.state === 'closed' ? 'Rebuild evidence package' : 'End deployment and close out') + '</button>' : '') +
+    '<label class="small"><input type="checkbox" data-hold="1"' + (x.hold ? ' checked' : '') + '> evidence hold</label></div>' +
+    '<p class="dim small">' + esc(x.location || '') + ' · ' + (x.start_utc ? fmtTime(x.start_utc) : '?') + ' → ' + (x.end_utc ? fmtTime(x.end_utc) : '?') + ' ' + esc(x.tz || '') +
+    ' · agency ' + esc(x.agency || '-') + (x.is_government ? ' (government)' : '') + ' · retention ' + x.retention_days + ' days after close-out</p>' +
+    '<h4>Preflight ' + (pf.allGreen ? '<span class="pf-ok">all green</span>' : '<span class="pf-warn">not all green</span>') + '</h4><table>' + items + '</table>' +
+    '<h4>Events</h4><p class="small">' + (counts || 'none') + '</p><h4>Close-out downloads</h4><ul>' + (exports || '<li class="dim">none yet</li>') + '</ul><div id="depmsg" class="small"></div>';
+  box.onclick = async e => {
+    const t = e.target, act = async (path, body) => { const r = await api('/api/deployments/' + id + path, { json: body || {} }); if (!r.ok) $('depmsg').textContent = r.error; return r; };
+    if (t.dataset.edit) editDep(d);
+    if (t.dataset.time) { await act('/preflight', { confirmTime: { source: 'operator' } }); showDep(id); }
+    if (t.dataset.waive) { const wv = (pf.items.find(i => i.key === t.dataset.waive) || {}).waived; const reason = wv ? null : prompt('Reason for waiving?', 'checked by hand'); if (!wv && reason == null) return; await act('/preflight', { waive: { [t.dataset.waive]: wv ? false : reason } }); showDep(id); }
+    if (t.dataset.start) { let r = await act('/start'); if (!r.ok && confirm(r.error + '\n\nStart anyway?')) r = await act('/start', { force: true }); showDep(id); loadDeps(); loadStatus(); }
+    if (t.dataset.close) { if (!confirm('Close out this deployment? Recording of kit-only cameras stops, and the evidence package and ICS 214 draft are built.')) return; $('depmsg').textContent = 'Building the evidence package...'; await act('/close'); showDep(id); loadDeps(); loadStatus(); }
+  };
+  box.onchange = async e => { if (e.target.dataset.hold) await api('/api/deployments/' + id + '/hold', { json: { hold: e.target.checked } }); };
+}
+
+// ---------------------------------------------------------------- status / hardware
+async function loadHardware() {
+  const h = await api('/api/hardware');
+  const clock = await api('/api/clock');
+  const enc = (h.encoders || []).map(e => '<tr><td>' + esc(e.name) + '</td><td>' + esc(e.codec) + '</td><td>' + esc(e.family) + '</td><td class="' + (e.ok ? 'pf-ok' : 'pf-na') + '">' + (e.ok ? 'works' : 'no') +
+    '</td><td>' + (e.ok ? e.speed + 'x' : '') + '</td><td>' + (e.ok ? e.probeKbps + ' kbit/s' : '') + '</td><td>' + e.inUse + '</td><td class="dim small">' + esc(e.error) + '</td></tr>').join('');
+  const rec = (h.recorders || []).map(r => '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.stream) + '</td><td>' + esc(r.state) + '</td><td>' + esc(r.encoder) + (r.copyFallbackUntil ? ' (copy fallback)' : '') +
+    '</td><td>' + esc(r.codec || '') + ' ' + (r.width ? r.width + 'x' + r.height : '') + '</td><td>' + r.segments + '</td><td>' + (r.lastEndUtc ? fmtTime(r.lastEndUtc) : '') + '</td><td class="dim small">' + esc(r.error) + '</td></tr>').join('');
+  const off = (clock.offsets || []).map(o => '<tr><td>' + esc(o.camera_id) + '</td><td>' + o.offset_ms + ' ms</td><td>' + esc(o.method) + '</td><td>' + esc(o.keeper) + '</td><td>' + fmtTime(o.measured_utc) + '</td></tr>').join('');
+  $('statusbox').innerHTML = '<h3 style="margin-top:0">Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
+    '<h3>Encoders</h3><p class="dim small">Probed ' + (h.encodersProbedUtc ? fmtTime(h.encodersProbedUtc) : 'not yet') + ' with 2 s of 1080p30 test video. Order: AV1 hardware, HEVC hardware, H.264 hardware, SVT-AV1 (CPU), then copy. ' +
+    'NVENC session limit ' + ((h.sessionLimits || {}).nvenc || 8) + '.</p><table><tr><th>Encoder</th><th>Codec</th><th>Family</th><th>Status</th><th>Speed</th><th>Probe bitrate</th><th>In use</th><th></th></tr>' + enc + '</table>' +
+    '<p class="small">Background AV1 archive: ' + esc(h.archive) + ' · copied segments waiting: ' + h.copySegmentsWaiting + '</p>' +
+    '<p class="small">ffmpeg: <code>' + esc(h.ffmpeg) + '</code> ' + esc(h.ffmpegVersion) + '<br>Recordings: <code>' + esc(h.recordings) + '</code> · ' + h.freePercent + '% free · segments ' + h.segmentSeconds + ' s</p>' +
+    '<h3>Camera clocks</h3><p class="dim small">' + esc(clock.status) + '</p><table><tr><th>Camera</th><th>Offset</th><th>Method</th><th>Keeper</th><th>Measured</th></tr>' + (off || '<tr><td class="dim" colspan="5">no readings</td></tr>') + '</table>';
+}
+
+// ---------------------------------------------------------------- start
+async function start() {
+  const s = await loadStatus();
+  if (!s.loggedIn) { showLogin(); return; }
+  await loadCams();
+  player = player || new Player($('vid'), onTime);
+  tl = tl || new Timeline($('tl'), utc => { player.seek(utc); tl.cursor = utc; tl.draw(); });
+  const q = new URLSearchParams(location.search);
+  if (q.get('cam') && cams.some(c => c.id === q.get('cam'))) $('cam').value = q.get('cam');
+  setStreams();
+  show('play');
+  if (!cams.length) { player.msg('No recordings yet.'); return; }
+  let utc = +q.get('utc') || 0;
+  if (!utc && q.get('utc')) utc = new Date(q.get('utc')).getTime();
+  if (!utc) { const c = cams.find(x => x.id === curCam()); const st = c && c.streams[0]; utc = st ? st.lastUtc - 30000 : Date.now() - 60000; }
+  $('goto').value = toLocalInput(utc);
+  go(utc, false);
+  setInterval(loadStatus, 30000);
+}
+start();
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+[ -d /run/systemd/system ] && systemctl daemon-reload || true
+if [ "$1" = "purge" ]; then
+  # Recordings are evidence: even a purge leaves them (and the account that owns them) for an admin to remove.
+  echo "CamWall NVR's settings, database and recordings are still in /var/lib/camwall-nvr (or the \"recordings\" folder"
+  echo "set in its config.json). Delete them, and the 'camwall-nvr' user (deluser --system camwall-nvr), if not needed."
+fi
+exit 0
