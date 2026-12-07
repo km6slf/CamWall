@@ -93,6 +93,8 @@ namespace CamWall
         public const string HPeer = "X-CamWall-Peer", HTime = "X-CamWall-Time", HSig = "X-CamWall-Sig";
         public const int WindowMs = 10 * 60 * 1000;
         static readonly HttpClient Client = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2), UseProxy = false }) { Timeout = TimeSpan.FromSeconds(30) };
+        // for calls allowed more than 30 s (timeoutMs above 30000, e.g. the NVR asking CamWall AI for a shift summary)
+        static readonly HttpClient LongClient = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2), UseProxy = false }) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         static readonly JsonCompat Json = new JsonCompat();
 
         static string Canonical(string method, string pathAndQuery, long ms, byte[] body)
@@ -142,7 +144,7 @@ namespace CamWall
                 if (body.Length > 0 || method != "GET") { req.Content = new ByteArrayContent(body); req.Content.Headers.TryAddWithoutValidation("Content-Type", "application/json"); }
                 long t0 = Crypto.NowMs();
                 using (var cts = new System.Threading.CancellationTokenSource(timeoutMs))
-                using (var resp = Client.Send(req, cts.Token))
+                using (var resp = (timeoutMs > 30000 ? LongClient : Client).Send(req, cts.Token))
                 {
                     r.Status = (int)resp.StatusCode;
                     using (var s = resp.Content.ReadAsStream()) { var m = new MemoryStream(); s.CopyTo(m); r.Body = m.ToArray(); }

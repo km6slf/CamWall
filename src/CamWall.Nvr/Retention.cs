@@ -121,9 +121,8 @@ namespace CamWall.Nvr
             if (summary.Count > 0)
             {
                 Db.Audit("system", "retention.delete", summary);
-                var ai = S.Peers.OfKind("ai");
-                if (ai != null) ThreadPool.QueueUserWorkItem(_ => Svc.Call(ai, S.Peers.MyId, "POST", "/api/svc/retention", new Dictionary<string, object> { { "deletions", summary } }, 15000));
             }
+            FlushDeletions(deps > 0 ? "deployment retention" : "retention");   // CamWall AI deletes its tracks and crops for these times (Contracts.cs)
             return new Dictionary<string, object> { { "ok", true }, { "deployments", deps }, { "deleted", summary }, { "freePercent", Math.Round(free, 1) } };
         }
 
@@ -163,6 +162,7 @@ namespace CamWall.Nvr
             try { if (File.Exists(full)) File.Delete(full); }
             catch (Exception e) { Log("retention: could not delete " + full + ": " + e.Message); return; }
             Db.Exec("DELETE FROM segments WHERE id=@p0", U.L(s, "id"));
+            RecordDeletion(cam, U.L(s, "start_utc"), U.L(s, "end_utc"));
             try
             {
                 // remove the hour and day folders once empty

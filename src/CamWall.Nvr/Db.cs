@@ -64,6 +64,38 @@ CREATE INDEX segments_held ON segments(held, end_utc);
 ALTER TABLE deployments ADD COLUMN storage_gb REAL;
 ALTER TABLE deployments ADD COLUMN when_full TEXT DEFAULT 'priority';
 ",
+            // 4: SD-card import and fetch, audio, body re-identification setting, the time source at start, shift
+            // summaries, and the outbox for calls to CamWall AI that must not be lost (retention deletions)
+            @"
+ALTER TABLE deployments ADD COLUMN reid_allowed INTEGER;
+ALTER TABLE deployments ADD COLUMN time_source TEXT;
+ALTER TABLE deployments ADD COLUMN summary_state TEXT;
+ALTER TABLE segments ADD COLUMN audio TEXT;
+ALTER TABLE segments ADD COLUMN time_unverified INTEGER DEFAULT 0;
+ALTER TABLE segments ADD COLUMN import_id INTEGER;
+CREATE TABLE imports(id INTEGER PRIMARY KEY AUTOINCREMENT, deployment_id INTEGER, camera_id TEXT, stream TEXT, source TEXT, path TEXT,
+    state TEXT, tz TEXT, time_basis TEXT, created_utc INTEGER, created_by TEXT, started_utc INTEGER, finished_utc INTEGER,
+    files INTEGER DEFAULT 0, files_done INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0, bytes_done INTEGER DEFAULT 0,
+    segments INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0, unverified INTEGER DEFAULT 0, error TEXT, options TEXT);
+CREATE TABLE import_files(id INTEGER PRIMARY KEY AUTOINCREMENT, import_id INTEGER NOT NULL, name TEXT, path TEXT, camera_id TEXT,
+    bytes INTEGER, state TEXT, time_from TEXT, camera_local TEXT, camera_utc INTEGER, start_utc INTEGER, end_utc INTEGER,
+    offset_ms INTEGER, interval_id INTEGER, pieces INTEGER, unverified INTEGER DEFAULT 0, segments INTEGER DEFAULT 0, note TEXT, error TEXT);
+CREATE INDEX import_files_imp ON import_files(import_id);
+CREATE TABLE sd_fetches(id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, camera_id TEXT NOT NULL, start_utc INTEGER, end_utc INTEGER,
+    state TEXT, method TEXT, attempts INTEGER DEFAULT 0, next_utc INTEGER, error TEXT, created_utc INTEGER, done_utc INTEGER,
+    bytes INTEGER, segments INTEGER, uri TEXT);
+CREATE UNIQUE INDEX sd_fetches_event ON sd_fetches(event_id);
+CREATE TABLE svc_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, path TEXT NOT NULL, body TEXT, created_utc INTEGER,
+    attempts INTEGER DEFAULT 0, next_utc INTEGER, last_error TEXT);
+CREATE INDEX summaries_dep ON summaries(deployment_id, level, start_utc);
+ALTER TABLE deployments ADD COLUMN jurisdiction TEXT;
+ALTER TABLE deployments ADD COLUMN face_ack TEXT;
+ALTER TABLE deployments ADD COLUMN llm TEXT;
+ALTER TABLE deployments ADD COLUMN report_json TEXT;
+CREATE TABLE usb_exports(id INTEGER PRIMARY KEY AUTOINCREMENT, deployment_id INTEGER NOT NULL, target TEXT, folder TEXT, state TEXT,
+    files INTEGER DEFAULT 0, files_done INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0, bytes_done INTEGER DEFAULT 0, verified INTEGER DEFAULT 0,
+    error TEXT, created_utc INTEGER, created_by TEXT, finished_utc INTEGER, manifest_sha256 TEXT);
+",
         };
 
         public void Open(string path)

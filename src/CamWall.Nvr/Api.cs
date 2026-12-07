@@ -5,17 +5,21 @@
 //   GET  /api/timeline?camera=&from=&to=&stream=       spans, gaps, events, notes [view_recordings]
 //   GET  /api/segments?camera=&stream=&from=&to=       segment list for the MSE player [view_recordings]
 //   GET  /api/play/{camera}/{utc}.m3u8?stream=&dur=&tc= HLS for Safari [view_recordings]
-//   GET  /api/seg/{id}.mp4|.init.mp4|.m4s?tc=h264|av1&low=1  one segment (or its HLS init/media part), HTTP ranges, optional transcode [view_recordings]
+//   GET  /api/seg/{id}.mp4|.init.mp4|.m4s?tc=h264|av1&low=1&full=1  one segment (mesh viewers get low unless full=1) (or its HLS init/media part), HTTP ranges, optional transcode [view_recordings]
 //   GET  /api/events?..., PATCH /api/events/{id}       [view_recordings]
 //   POST /api/export, GET /api/exports, /api/exports/{id}/file|sidecar   [export_clips]
 //   POST /api/notes, GET /api/notes                    [view_recordings]
 //   GET  /api/clock?camera=                            offsets [view_recordings]
 //   GET  /api/boxes?camera=&from=&to=                  CamWall AI's recorded detection boxes, for playback overlays [view_recordings]
-//   /api/deployments...                                see Deployments.cs [manage_deployments]
+//   /api/deployments...                                see Deployments.cs and Handoff.cs (usb, purge) [manage_deployments]
+//   /api/import...                                     SD-card import, see Import.cs [manage_deployments]
+//   /api/sd-fetch...                                   clips from camera SD cards, see SdFetch.cs
+//   GET  /api/gps                                      GPS time source state (Gps.cs) [view_recordings]
 //   GET  /relay/{camera}/{stream}/{variant}.mp4?k=     live fMP4 relay (token from /api/svc/relays, or a session)
 // Signed service calls answered here: GET /api/svc/relays, POST /api/svc/events, POST /api/svc/audit (CamWall AI's face
 // watch audit rows, copied into this audit log), GET /api/svc/deployment (the running deployment and its is_government flag),
-// POST /api/svc/summaries (CamWall AI's periodic situational summaries, shown on the deployment page).
+// POST /api/svc/summaries (CamWall AI's periodic situational summaries, shown on the deployment page),
+// GET /api/svc/deployment-policy (Contracts.cs).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -53,7 +57,7 @@ namespace CamWall.Nvr
                         {
                             var b = S.Parse(S.ReadBody(ctx));
                             var body = new Dictionary<string, object> { { "camera", U.S(b, "camera") }, { "user", s.User ?? "" } };
-                            foreach (var k in new[] { "record", "recordStream", "recordMainWhen" }) if (b.ContainsKey(k)) body[k] = b[k];
+                            foreach (var k in new[] { "record", "recordStream", "recordMainWhen", "recordAudio" }) if (b.ContainsKey(k)) body[k] = b[k];
                             var r = S.CamWall.PostCameraRecord(body);
                             var d = Svc.JsonOf(r);
                             if (!r.Ok) { Reply(ctx, d != null && d.ContainsKey("error") ? U.S(d, "error") : "CamWall did not accept the change (" + (r.Error ?? "HTTP " + r.Status) + ")."); return true; }
@@ -86,6 +90,9 @@ namespace CamWall.Nvr
                     case "clock": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, ClockApi(ctx)); return true;
                     case "boxes": if (Need(ctx, s, "view_recordings")) BoxesApi(ctx); return true;
                     case "deployments": DeploymentsRoute(ctx, s, seg, method); return true;
+                    case "import": ImportRoute(ctx, s, seg, method); return true;            // SD-card import (Import.cs)
+                    case "sd-fetch": SdFetchRoute(ctx, s, seg, method); return true;         // clips fetched from camera SD cards (SdFetch.cs)
+                    case "gps": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, GpsApi()); return true;
                     case "retention":
                         if (!s.Admin) { S.WriteJson(ctx, 403, AddonServer.Err("admins only")); return true; }
                         S.Json200(ctx, RetentionPass()); return true;
@@ -138,7 +145,9 @@ namespace CamWall.Nvr
                 { "diskWarning", StorageWarning != null ? (DiskWarning != null ? DiskWarning + " " : "") + StorageWarning : DiskWarning }, { "freeGb", Math.Round(FreeBytes() / 1e9, 1) },
                 { "streamGbPerHour", new Dictionary<string, object> { { "Main", Math.Round(EncoderPool.CapKbps("Main", 0, 0, U.S(Cfg, "quality", "Normal"), "av1", 0) * 3600 / 8e6, 3) },
                     { "Sub", Math.Round(EncoderPool.CapKbps("Sub", 0, 0, U.S(Cfg, "quality", "Normal"), "av1", 0) * 3600 / 8e6, 3) } } }, { "freePercent", Math.Round(FreePercent(), 1) }, { "devMode", DevMode },
-                { "nowUtc", Crypto.NowMs() }, { "hostTime", HostTimeSource() },
+                { "nowUtc", Crypto.NowMs() }, { "hostTime", HostTimeSource() }, { "gps", GpsSummary() }, { "mesh", IsMeshViewer(ctx) },
+                // CamWall AI's viewer address, for the header's Search link (the AI's /search.html)
+                { "aiViewerUrl", S.Peers.OfKind("ai") == null ? null : (S.Peers.OfKind("ai").ViewerUrl ?? S.Peers.OfKind("ai").ServiceUrl) },
                 { "deployment", running == null ? null : new Dictionary<string, object> { { "id", running["id"] }, { "name", running["name"] } } },
                 { "loggedIn", s != null }, { "user", s == null ? null : s.User }, { "role", s == null ? null : s.Role },
                 { "perms", s == null ? new List<string>() : (s.Admin ? new List<string> { "view_recordings", "export_clips", "manage_deployments" } : s.Perms) } };
@@ -146,6 +155,8 @@ namespace CamWall.Nvr
 
         string HostTimeSource()
         {
+            string gps = GpsTimeSource();
+            if (gps != null) return gps;
             var r = Db.Row("SELECT time_confirm FROM deployments WHERE time_confirm IS NOT NULL ORDER BY id DESC LIMIT 1");
             if (r != null)
                 try { var d = U.Json.Deserialize<Dictionary<string, object>>(U.S(r, "time_confirm")); return U.S(d, "source", "operator") + ", confirmed " + U.Iso(U.L(d, "utc")) + " by " + U.S(d, "by"); } catch { }
@@ -224,7 +235,7 @@ namespace CamWall.Nvr
                     { "mainWhen", MainWhen(id) },
                     // CamWall's own recording settings for the camera, and the running deployment whose kit overrides them
                     { "record", c == null ? null : (object)U.B(c, "record") }, { "recordStream", c == null ? null : U.S(c, "recordStream", "Sub") },
-                    { "recordMainWhen", c == null ? null : MainWhenOf(U.S(c, "recordMainWhen")) },
+                    { "recordMainWhen", c == null ? null : MainWhenOf(U.S(c, "recordMainWhen")) }, { "recordAudio", c == null ? null : (object)U.B(c, "recordAudio") },
                     { "kitOverride", Db.Row("SELECT d.name, dc.record_mode, dc.main_when FROM deployment_cameras dc JOIN deployments d ON d.id=dc.deployment_id WHERE d.state='running' AND dc.camera_id=@p0 ORDER BY d.id DESC LIMIT 1", id) },
                     // the continuous stream first (the player opens the first): Sub when the main stream is kept only around triggers
                     { "streams", stored.Where(r => string.Equals(U.S(r, "camera_id"), id, StringComparison.OrdinalIgnoreCase))
@@ -263,10 +274,13 @@ namespace CamWall.Nvr
                                 cam, stream, from, now, to);
             var events = Db.Query("SELECT id, start_utc, end_utc, alert, severity, review_state, score, source FROM events WHERE camera_id=@p0 AND COALESCE(end_utc,start_utc)>=@p1 AND start_utc<@p2 ORDER BY start_utc LIMIT 2000", cam, from, to);
             var notes = Db.Query("SELECT id, utc, author, text, deployment_id FROM notes WHERE (camera_id=@p0 OR camera_id IS NULL) AND utc>=@p1 AND utc<@p2 ORDER BY utc", cam, from, to);
+            // imported footage whose time couldn't be checked against the camera's clock-offset log
+            var unverified = Db.Query("SELECT start_utc, end_utc, import_id FROM segments WHERE camera_id=@p0 AND stream=@p1 AND time_unverified=1 AND end_utc>@p2 AND start_utc<@p3 ORDER BY start_utc LIMIT 2000", cam, stream, from, to)
+                               .Select(r => (object)new object[] { r["start_utc"], r["end_utc"] }).ToList();
             var streams = Db.Query("SELECT DISTINCT stream FROM segments WHERE camera_id=@p0", cam).Select(r => (object)U.S(r, "stream")).ToList();
             return new Dictionary<string, object> {
                 { "ok", true }, { "camera", cam }, { "name", CamName(cam) }, { "stream", stream }, { "streams", streams }, { "from", from }, { "to", to }, { "nowUtc", now },
-                { "spans", spans }, { "bytes", bytes }, { "gaps", gaps }, { "events", events }, { "notes", notes }, { "faceMarks", FaceMarks(ctx, cam, from, to) } };
+                { "spans", spans }, { "bytes", bytes }, { "gaps", gaps }, { "events", events }, { "notes", notes }, { "unverified", unverified }, { "faceMarks", FaceMarks(ctx, cam, from, to) } };
         }
 
         // Face watch matches on this camera, for users with face_search only: asked of CamWall AI with a token for the
@@ -289,7 +303,7 @@ namespace CamWall.Nvr
             string cam = ctx.Request.QueryString["camera"];
             long now = Crypto.NowMs(), from = Q(ctx, "from", now - 600000), to = Q(ctx, "to", from + 600000);
             string stream = StreamFor(cam, ctx.Request.QueryString["stream"]);
-            var list = Db.Query("SELECT id, start_utc, end_utc, mime, codec, bytes, init_bytes, width, height, encoder FROM segments WHERE camera_id=@p0 AND stream=@p1 AND end_utc>@p2 AND start_utc<@p3 ORDER BY start_utc LIMIT 500",
+            var list = Db.Query("SELECT id, start_utc, end_utc, mime, codec, bytes, init_bytes, width, height, encoder, audio, source, time_unverified FROM segments WHERE camera_id=@p0 AND stream=@p1 AND end_utc>@p2 AND start_utc<@p3 ORDER BY start_utc LIMIT 500",
                                 cam, stream, from, to);
             return new Dictionary<string, object> { { "ok", true }, { "camera", cam }, { "stream", stream }, { "segments", list }, { "mesh", IsMeshViewer(ctx) } };
         }
@@ -339,7 +353,8 @@ namespace CamWall.Nvr
             string file = FullPath(U.S(r, "path"));
             string mime = U.S(r, "mime");
             string tc = ctx.Request.QueryString["tc"];
-            bool low = ctx.Request.QueryString["low"] == "1" || (IsMeshViewer(ctx) && ctx.Request.QueryString["full"] != "1");
+            // mesh viewers get the reduced transcode unless they asked for full quality
+            bool low = ctx.Request.QueryString["full"] != "1" && (ctx.Request.QueryString["low"] == "1" || IsMeshViewer(ctx));
             string codec = U.S(r, "codec");
             if (low && string.IsNullOrEmpty(tc)) tc = codec == "av1" ? "av1" : "h264";
             if ((!string.IsNullOrEmpty(tc) && tc != codec) || low)
@@ -426,13 +441,13 @@ namespace CamWall.Nvr
                 if (File.Exists(outFile)) return outFile;
                 string enc = Encoders.BestFor(codec);
                 if (enc == null) { err = "no " + codec + " encoder"; return null; }
-                int cap = low ? (codec == "h264" ? 600 : 350) : EncoderPool.CapKbps(U.S(r, "stream"), (int)U.L(r, "width"), (int)U.L(r, "height"), "High", codec, 0);
+                int cap = low ? (int)(codec == "h264" ? U.L(Cfg, "meshKbpsH264", 600) : U.L(Cfg, "meshKbpsAv1", 350)) : EncoderPool.CapKbps(U.S(r, "stream"), (int)U.L(r, "width"), (int)U.L(r, "height"), "High", codec, 0);
                 tcSem.Wait();
                 try
                 {
                     string tmp = outFile + ".tmp";
-                    var res = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc) + "-i " + Ff.Q(FullPath(U.S(r, "path"))) + " -map 0:v:0 -an " +
-                                     (low ? "-vf scale=-2:360 " : "") + Encoders.Args(enc, "Normal", cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 60000);
+                    var res = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc) + "-i " + Ff.Q(FullPath(U.S(r, "path"))) + " -map 0:v:0 -map 0:a? -c:a copy " +
+                                     (low ? "-vf scale=-2:" + MeshHeight + " " : "") + Encoders.Args(enc, "Normal", cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 60000);
                     if (res.Exit != 0 || !File.Exists(tmp)) { err = "transcode failed: " + Ff.LastLine(res.Err); try { File.Delete(tmp); } catch { } return null; }
                     File.Move(tmp, outFile, true);
                 }
@@ -443,12 +458,16 @@ namespace CamWall.Nvr
             return outFile;
         }
 
-        // Viewers in the AREDN ranges (meshNetworks, default 10.0.0.0/8) that aren't on a directly attached network.
+        // Viewers in the AREDN ranges (meshNetworks, default 10.0.0.0/8) that aren't on a directly attached network,
+        // the same idea as CamWall's allowed-networks lists. "meshLoopback": true treats this computer as a mesh
+        // viewer too (for testing the reduced playback without a second computer).
+        int MeshHeight { get { return (int)Math.Max(144, Math.Min(1080, U.L(Cfg, "meshHeight", 360))); } }
         bool IsMeshViewer(WebContext ctx)
         {
             var ip = ctx.Request.RemoteAddress;
             if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-            if (IPAddress.IsLoopback(ip) || Net.OnLocalLan(ip)) return false;
+            if (IPAddress.IsLoopback(ip)) return U.B(Cfg, "meshLoopback");
+            if (Net.OnLocalLan(ip)) return false;
             var nets = U.A(Cfg, "meshNetworks").Select(x => Convert.ToString(x)).ToList();
             if (!Cfg.ContainsKey("meshNetworks")) nets.Add("10.0.0.0/8");
             foreach (var n in nets)
@@ -525,6 +544,7 @@ namespace CamWall.Nvr
         {
             if (name == "audit") { SvcAudit(ctx, caller, body); return true; }
             if (name == "deployment") { SvcDeployment(ctx); return true; }
+            if (name.StartsWith("deployment-policy")) { SvcDeploymentPolicy(ctx, caller); return true; }   // Contracts.cs
             if (name == "summaries") { SvcSummaries(ctx, caller, body); return true; }
             if (name != "relays" && name != "events") return false;
             if (name == "relays") { S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "relays", Relays(ctx) } }); return true; }
@@ -540,6 +560,8 @@ namespace CamWall.Nvr
             if (caller.Kind != "ai") { S.WriteJson(ctx, 403, AddonServer.Err("only CamWall AI sends audit rows")); return; }
             object el; var b = S.Parse(body);
             int n = 0;
+            // one row {user, action, detail, utc?} (CamWall AI's search entries), or a batch {entries:[...]}
+            if (!b.ContainsKey("entries") && b.ContainsKey("action")) b["entries"] = new List<object> { new Dictionary<string, object>(b) };
             if (b.TryGetValue("entries", out el) && el is List<object>)
                 foreach (var o in (List<object>)el)
                 {
@@ -551,6 +573,7 @@ namespace CamWall.Nvr
                     if (utc <= 0) utc = Crypto.NowMs();
                     object det; e.TryGetValue("detail", out det);
                     var d = det as Dictionary<string, object> ?? new Dictionary<string, object>();
+                    if (det != null && !(det is Dictionary<string, object>)) d["text"] = Convert.ToString(det, CultureInfo.InvariantCulture);
                     d["aiUtc"] = utc; d["aiPeer"] = caller.Id;
                     Db.Exec("INSERT INTO audit(utc,user,action,detail_json) VALUES(@p0,@p1,@p2,@p3)", utc - caller.ClockOffsetMs, U.S(e, "user", "system"), action, U.Json.Serialize(d));
                     n++;
@@ -591,10 +614,11 @@ namespace CamWall.Nvr
         // GET /api/svc/deployment: {ok, deployment: {id, name, isGovernment, agency, faceMode, faceBasis, faceRef} | null}
         void SvcDeployment(WebContext ctx)
         {
-            var d = Db.Row("SELECT id,name,is_government,agency,face_mode,face_basis,face_ref FROM deployments WHERE state='running' ORDER BY id DESC LIMIT 1");
+            var d = Db.Row("SELECT id,name,is_government,agency,face_mode,face_basis,face_ref,reid_allowed,jurisdiction,face_ack FROM deployments WHERE state='running' ORDER BY id DESC LIMIT 1");
             object dep = d == null ? null : new Dictionary<string, object> {
                 { "id", Convert.ToString(d["id"], CultureInfo.InvariantCulture) }, { "name", d["name"] }, { "isGovernment", d["is_government"] != null && Convert.ToInt64(d["is_government"]) != 0 },
-                { "agency", d["agency"] }, { "faceMode", d["face_mode"] }, { "faceBasis", d["face_basis"] }, { "faceRef", d["face_ref"] } };
+                { "agency", d["agency"] }, { "faceMode", d["face_mode"] }, { "faceBasis", d["face_basis"] }, { "faceRef", d["face_ref"] }, { "reidAllowed", ReidAllowed(d) },
+                { "jurisdiction", JurisdictionOf(d) }, { "faceAck", FaceAckOf(d) } };
             S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "deployment", dep } });
         }
 
