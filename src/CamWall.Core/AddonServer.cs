@@ -409,6 +409,13 @@ namespace CamWall
         // salted hash in CamWall's account copy), with the same throttle (5 failures from an address: 2 minutes).
         void Login(WebContext ctx)
         {
+            // Across a routed (AREDN RF) link, people sign in only through CamWall links (a 5-minute token), so no
+            // password crosses the radio in clear text; the account copy never crosses it either.
+            if (!ctx.Request.IsLoopback && !Net.OnLocalLan(ctx.Request.RemoteAddress))
+            {
+                WriteJson(ctx, 403, Err("From across a radio link, open " + Product + " from CamWall (the Recordings or add-on links), so no password crosses the link."));
+                return;
+            }
             string ip = ctx.Request.RemoteAddress.ToString();
             lock (loginFails)
             {

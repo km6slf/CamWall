@@ -162,7 +162,9 @@ and for one use. It signs the user in to the NVR and carries their permissions. 
 the recording at the event's time.
 
 Users can also sign in on an add-on's own page with their CamWall name and password. The add-on checks them
-against its account copy, so this works only where the copy exists (an add-on on CamWall's computer or LAN). After
+against its account copy, so this works only where the copy exists (an add-on on CamWall's computer or LAN), and only
+from the add-on's own computer or LAN: from across a radio link, people open the add-on through CamWall's links, so no
+password crosses the link. After
 5 wrong passwords, that name is locked for 2 minutes. A password change or role change in CamWall reaches the add-on
 within a minute, and ends sessions signed in with the old password.
 
