@@ -211,6 +211,7 @@ namespace CamWall
         {
             var usable = new List<StreamInfo>();
             foreach (var s in c.Streams) if (s.Snapshot != null || s.Mjpeg != null) usable.Add(s);
+            if (usable.Count == 0) foreach (var s in c.Streams) if (s.Rtsp != null) usable.Add(s);   // RTSP-only camera: pictures through ffmpeg
             if (usable.Count == 0) return;
             bool live = c.Speed == "live";
             Comparison<StreamInfo> cmp = delegate(StreamInfo a, StreamInfo b)
@@ -245,9 +246,11 @@ namespace CamWall
             var f = StreamByKey(c, fullKey) ?? w;
             c.WallStream = w.Key; c.FocusStream = f.Key;
             c.GridSnap = w.Snapshot; c.GridMjpeg = w.Mjpeg;
-            bool same = f == w || (f.Snapshot == w.Snapshot && f.Mjpeg == w.Mjpeg);
+            c.GridRtsp = w.Snapshot == null && w.Mjpeg == null ? w.Rtsp : null;   // pictures from RTSP only when there's nothing else
+            bool same = f == w || (f.Snapshot == w.Snapshot && f.Mjpeg == w.Mjpeg && (f.Snapshot != null || f.Mjpeg != null || f.Rtsp == w.Rtsp));
             c.HiSnap = same ? null : f.Snapshot;
             c.HiMjpeg = same ? null : f.Mjpeg;
+            c.HiRtsp = same || f.Snapshot != null || f.Mjpeg != null ? null : f.Rtsp;
         }
 
         // Older saved cameras only have snapshot URLs: describe them as streams so Settings can show them.

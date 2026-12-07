@@ -74,6 +74,18 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
   `CamWallAI-<v>-windows-x64-setup.exe`, `.deb`, tarballs, Docker), built from `packaging/` with
   `-Product NVR|AI|All` or `nvr|ai|all`. See [docs/nvr.md](docs/nvr.md), [docs/ai.md](docs/ai.md) and
   [docs/building.md](docs/building.md).
+- **RTSP-only cameras** ([docs/cameras.md](docs/cameras.md)): **Add by URL** takes RTSP main and sub-stream
+  addresses (with any snapshot or MJPEG address), tests them (RTSP DESCRIBE, then one frame through ffmpeg for the
+  codec and size) and records them in the camera's streams. Wall pictures come from the video through ffmpeg (a
+  frame every 10 s unwatched, 5-10 per second watched), live video, Save snapshot, NVR recording and CamWall AI all
+  work. The camera editor's **Video streams (RTSP)** changes the addresses later, after testing them.
+- **Make and model templates** (`www/camera-templates.json`): RTSP, snapshot paths and ports for Hikvision,
+  Dahua/Amcrest/Lorex, Reolink, Axis, Uniview, Hanwha/Wisenet, Foscam, Tapo/VIGI, UniFi Protect, Annke, Swann,
+  Wyze, Eufy, Bosch, Vivotek, Mobotix and generic cameras, with unconfirmed paths marked. **Add by URL** fills the
+  addresses in from a make, model, address and channel and tests them; **Inspect** tries the templates' RTSP paths
+  when a camera has no ONVIF; **Scan** shows the guessed make.
+- **Record audio** per camera (CamWall NVR section of the camera editor, off by default, with a notice on consent
+  laws): `recordAudio` in the camera list for add-ons and in `POST /api/svc/camera-record`.
 
 ## CamWall NVR 0.1.0 and CamWall AI 1.0.0
 

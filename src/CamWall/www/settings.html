@@ -163,18 +163,31 @@
 
     <div class="card">
       <h2>Add by URL</h2>
-      <p class="muted">For cameras without ONVIF: an address that returns a JPEG picture (like <span class="mono">http://192.168.1.50/cgi-bin/snapshot.cgi</span>)
-        and/or a live MJPEG stream (like <span class="mono">http://192.168.1.50:8080/video</span>). No PTZ.</p>
+      <p class="muted">For cameras without ONVIF: an RTSP video address (like <span class="mono">rtsp://192.168.1.50:554/stream1</span>), an address that returns a
+        JPEG picture (like <span class="mono">http://192.168.1.50/cgi-bin/snapshot.cgi</span>), a live MJPEG stream, or a mix. A camera with RTSP only gets its
+        wall pictures from the video stream (needs ffmpeg). No PTZ.</p>
+      <form class="form" id="tplForm" style="margin-bottom:8px">
+        <label>Make <select id="tBrand"><option value="">(choose to fill in the addresses)</option></select></label>
+        <label>Model <select id="tModel"></select></label>
+        <label>Camera address <input id="tHost" placeholder="192.168.1.50" size="16" autocomplete="off"></label>
+        <label title="1 for a single camera; the camera's channel on an NVR or DVR">Channel <input id="tCh" type="number" min="1" max="128" value="1" style="width:64px"></label>
+        <button class="btn" id="tFill" title="Fill in the addresses from the template, then test them with the login below">Fill in and test</button>
+      </form>
+      <div class="muted" id="tNote" style="font-size:12px;margin:-2px 0 8px"></div>
       <form class="form" id="urlForm">
         <label>Name <input id="uName" required size="16"></label>
+        <label class="grow">RTSP main stream <input id="uRtsp" placeholder="rtsp://..." class="mono"></label>
+        <label class="grow">RTSP sub-stream (optional) <input id="uRtspSub" placeholder="rtsp://..." class="mono"></label>
         <label class="grow">Snapshot URL <input id="uSnap" placeholder="http://..."></label>
         <label class="grow">Live MJPEG URL <input id="uMjpeg" placeholder="http://..."></label>
         <label class="grow">HD snapshot URL (optional) <input id="uHd" placeholder="http://..."></label>
-        <label>User name <input id="uUser" autocomplete="off" size="10"></label>
+        <label>User name <input id="uUser" autocomplete="off" size="10" placeholder="saved logins"></label>
         <label>Password <input id="uPass" type="password" autocomplete="new-password" size="10"></label>
+        <button class="btn" type="button" id="uTest">Test</button>
         <button class="btn primary" id="uGo">Test and add</button>
       </form>
       <div class="msg" id="uMsg"></div>
+      <div id="uResults" style="font-size:13px"></div>
     </div>
   </section>
 
@@ -435,6 +448,9 @@ async function load() {
   setTime(S.time);
 }
 
+const AUDIO_NOTICE = 'Recording audio may need the consent of everyone recorded; in Washington, RCW 9.73.030 generally requires all-party consent for private conversations.';
+// the RTSP address of a camera's Main or Sub stream (first one with that role)
+function rtspOf(c, role) { const s = (c.streams || []).find(x => x.rtsp && x.role === role); return s ? s.rtsp : ''; }
 const originLabel = c => c.origin === 'mesh' ? 'mesh' + (c.meshName && c.meshName !== c.name ? ' (' + c.meshName + ')' : '') : 'added here';
 const SPEEDS = { mesh: 'Mesh-friendly', fast: 'Fast snapshots', live: 'Live' };
 const SPEED_HELP = 'Mesh-friendly: a picture every few seconds (best for radio links). Fast: pictures back to back while someone watches. ' +
@@ -449,7 +465,7 @@ function streamText(s) {
   return s.label + (raw ? '  (camera calls it “' + raw + '”)' : '');
 }
 function streamSelect(name, streams, sel) {
-  return '<select name="' + name + '">' + streams.filter(s => s.snapshot || s.mjpeg).map(s =>
+  return '<select name="' + name + '">' + streams.filter(s => s.snapshot || s.mjpeg || s.rtsp).map(s =>
     '<option value="' + esc(s.key) + '"' + (s.key === sel ? ' selected' : '') + '>' + esc(streamText(s)) + '</option>').join('') + '</select>';
 }
 function rateText(c) { return c.status !== 'live' ? '' : c.fps >= 1 ? Math.round(c.fps) + ' fps' : c.fps > 0 ? (1 / c.fps).toFixed(0) + 's/frame' : ''; }
@@ -480,6 +496,15 @@ function renderCameras() {
         '<label class="grow">Wall live MJPEG URL <input name="gridMjpeg" value="' + esc(c.gridMjpeg || '') + '" class="mono" placeholder="(none)"></label>' +
         '<label class="grow">Full-screen snapshot URL <input name="hiSnap" value="' + esc(c.hiSnap || '') + '" class="mono" placeholder="(same as wall)"></label>' +
         '<label class="grow">Full-screen live MJPEG URL <input name="hiMjpeg" value="' + esc(c.hiMjpeg || '') + '" class="mono" placeholder="(same as wall)"></label>' +
+        '<label class="grow" title="Used for pictures only when the wall has no snapshot or MJPEG address (ffmpeg takes frames from the video)">Wall pictures from RTSP <input name="gridRtsp" value="' + esc(c.gridRtsp || '') + '" class="mono" placeholder="(none)"></label>' +
+        '<label class="grow" title="Used for pictures only when full screen has no snapshot or MJPEG address">Full-screen pictures from RTSP <input name="hiRtsp" value="' + esc(c.hiRtsp || '') + '" class="mono" placeholder="(same as wall)"></label>' +
+        '</div></details>' +
+      '<details style="width:100%"><summary class="muted" style="cursor:pointer">Video streams (RTSP)' + (rtspOf(c, 'Main') || rtspOf(c, 'Sub') ? '' : ': none') + '</summary>' +
+        '<div class="form" style="margin-top:8px">' +
+        '<label class="grow">Main stream <input name="rtspMain" value="' + esc(rtspOf(c, 'Main')) + '" class="mono" placeholder="rtsp://... (none)"></label>' +
+        '<label class="grow">Sub-stream <input name="rtspSub" value="' + esc(rtspOf(c, 'Sub')) + '" class="mono" placeholder="rtsp://... (none)"></label>' +
+        '<button class="btn" type="button" data-rtsp="' + esc(c.id) + '" title="Test these addresses with the camera\'s login (or the user and new password above) and use them for live video, recording and analysis">Test and save streams</button>' +
+        '<div class="muted" style="width:100%;font-size:12px">The NVR records and CamWall AI analyses these streams. Write addresses without the login; the camera\'s login is used.</div>' +
         '</div></details>' +
       '<details style="width:100%"' + (c.clock.note && !c.clock.known ? ' open' : '') + '><summary class="muted" style="cursor:pointer">Camera clock</summary>' +
         '<div class="form" style="margin-top:8px;flex-direction:column;align-items:stretch">' +
@@ -500,6 +525,8 @@ function renderCameras() {
           .map(o => '<option value="' + o[0] + '"' + ((c.recordMainWhen || 'always') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></label>' +
         '<label class="check" title="Viewers get this camera from the NVR\'s relay, so the camera\'s stream crosses the radio link once"><input type="checkbox" name="liveViaNvr"' +
           (c.liveViaNvr ? ' checked' : '') + '> Live video through the NVR' + (c.relays ? '' : ' <span class="muted">(no relay reported yet)</span>') + '</label>' +
+        '<label class="check"><input type="checkbox" name="recordAudio"' + (c.recordAudio ? ' checked' : '') + '> Record audio</label>' +
+        '<div class="muted" style="width:100%;font-size:12px">' + esc(AUDIO_NOTICE) + '</div>' +
         '</div></details>' : '') +
       '<details style="width:100%"><summary class="muted" style="cursor:pointer">Live video codec' + (c.videoCodec ? ': ' + esc(CODECS[c.videoCodec] || c.videoCodec) : '') + '</summary>' +
         '<div class="form" style="margin-top:8px"><label>For this camera <select name="videoCodec"><option value="">Same as all cameras (' + esc(CODECS[S.videoCodec] || 'Auto') + ')</option>' +
@@ -523,14 +550,28 @@ $('camRows').addEventListener('change', e => {
   const c = S.cameras.find(x => x.id === f.dataset.save);
   const w = c.streams.find(s => s.key === f.elements.wallStream.value), fs = c.streams.find(s => s.key === f.elements.focusStream.value) || w;
   f.elements.gridSnap.value = w.snapshot || ''; f.elements.gridMjpeg.value = w.mjpeg || '';
-  const same = fs === w || (fs.snapshot === w.snapshot && fs.mjpeg === w.mjpeg);
+  f.elements.gridRtsp.value = !w.snapshot && !w.mjpeg ? w.rtsp || '' : '';
+  const same = fs === w || (fs.snapshot === w.snapshot && fs.mjpeg === w.mjpeg && (fs.snapshot || fs.mjpeg || fs.rtsp === w.rtsp));
   f.elements.hiSnap.value = same ? '' : fs.snapshot || ''; f.elements.hiMjpeg.value = same ? '' : fs.mjpeg || '';
+  f.elements.hiRtsp.value = same || fs.snapshot || fs.mjpeg ? '' : fs.rtsp || '';
 });
 $('camRows').addEventListener('click', async e => {
   const t = e.target;
   if (t.dataset.edit) { editing = editing === t.dataset.edit ? null : t.dataset.edit; renderCameras(); }
   else if (t.dataset.cancel !== undefined) { editing = null; renderCameras(); }
   else if (t.dataset.clocksync) runClockJob('clock-sync', t.dataset.clocksync, t);
+  else if (t.dataset.rtsp) {
+    const f = t.closest('form'), c = S.cameras.find(x => x.id === t.dataset.rtsp);
+    t.disabled = true;
+    say('camMsg', 'Testing ' + c.name + '\'s RTSP addresses (this can take up to half a minute)...', true);
+    try {
+      const body = { id: c.id, mainUrl: f.elements.rtspMain.value.trim(), subUrl: f.elements.rtspSub.value.trim() };
+      if (f.elements.password.value) { body.user = f.elements.user.value; body.password = f.elements.password.value; }
+      const r = await api('camera-rtsp', body);
+      say('camMsg', 'Streams saved.' + (r.data.main ? ' Main: ' + r.data.main + '.' : '') + (r.data.sub ? ' Sub: ' + r.data.sub + '.' : ''), true);
+      S = await api('settings'); renderCameras();
+    } catch (err) { say('camMsg', err.message); t.disabled = false; }
+  }
   else if (t.dataset.camtime) {
     const f = t.closest('form'), v = f.elements.camTime.value;
     if (!v) return say('camMsg', 'Enter the date and time the camera\'s picture shows right now.');
@@ -567,10 +608,10 @@ $('camRows').addEventListener('submit', async e => {
   const f = e.target, v = n => f.elements[n].value;
   const body = { id: f.dataset.save, name: v('name'), user: v('user'), speed: v('speed'), ptz: f.elements.ptz.checked,
                  wallStream: v('wallStream'), focusStream: v('focusStream'),
-                 gridSnap: v('gridSnap'), gridMjpeg: v('gridMjpeg'), hiSnap: v('hiSnap'), hiMjpeg: v('hiMjpeg') };
+                 gridSnap: v('gridSnap'), gridMjpeg: v('gridMjpeg'), hiSnap: v('hiSnap'), hiMjpeg: v('hiMjpeg'), gridRtsp: v('gridRtsp'), hiRtsp: v('hiRtsp') };
   if (v('password')) body.password = v('password');
   body.clockSync = f.elements.clockSync.checked;
-  if (f.elements.record) { body.record = f.elements.record.checked; body.recordStream = v('recordStream'); body.recordMainWhen = v('recordMainWhen'); body.liveViaNvr = f.elements.liveViaNvr.checked; }
+  if (f.elements.record) { body.record = f.elements.record.checked; body.recordStream = v('recordStream'); body.recordMainWhen = v('recordMainWhen'); body.liveViaNvr = f.elements.liveViaNvr.checked; body.recordAudio = f.elements.recordAudio.checked; }
   body.videoCodec = v('videoCodec');
   if (f.elements.overlays) body.overlays = f.elements.overlays.checked;
   const cam = S.cameras.find(x => x.id === f.dataset.save), hide = f.elements.hideOsd.checked;
@@ -642,12 +683,14 @@ function showInspect(j) {
   res.innerHTML =
     '<b>Camera found' + (r.knownAs ? ' (already on the wall as "' + esc(r.knownAs) + '")' : '') + '</b>' +
     '<dl class="kv">' +
-      (device ? '<dt>Device</dt><dd>' + esc(device) + (r.firmware ? ' · firmware ' + esc(r.firmware) : '') + '</dd>' : '') +
+      (device ? '<dt>Device</dt><dd>' + esc(device) + (r.firmware ? ' · firmware ' + esc(r.firmware) : '') + '</dd>' :
+        r.templateName ? '<dt>Make</dt><dd>' + esc(r.templateName) + ' <span class="muted">(its RTSP paths worked)</span></dd>' :
+        r.brandGuess ? '<dt>Make</dt><dd>' + esc(r.brandGuess) + ' <span class="muted">(guessed)</span></dd>' : '') +
       '<dt>Address</dt><dd>' + esc(r.host) + (r.ip && r.ip !== r.host ? ' (' + esc(r.ip) + ')' : '') + '</dd>' +
       '<dt>Open ports</dt><dd>' + esc((r.openPorts || []).join(', ')) + '</dd>' +
       '<dt>Connected by</dt><dd>' + esc(r.source) + ', login ' + esc(r.user || '(none)') + '</dd>' +
       '<dt>PTZ</dt><dd>' + (r.ptzAvailable ? 'yes' : 'no (fixed camera)') + '</dd>' +
-      '<dt>Live video</dt><dd>' + (streams.some(s => s.mjpeg) ? 'yes (MJPEG)' : streams.some(s => s.rtsp) ? 'RTSP only (shown as video when CamWall\'s encoder is available)' : 'no: snapshots only') + '</dd>' +
+      '<dt>Live video</dt><dd>' + (streams.some(s => s.mjpeg) ? 'yes (MJPEG)' : streams.some(s => s.rtsp) ? 'RTSP' + (streams.some(s => s.snapshot) ? '' : ' only: wall pictures come from the video stream') + ' (shown as video when CamWall\'s encoder is available)' : 'no: snapshots only') + '</dd>' +
     '</dl>' +
     (profiles ? '<table style="margin-bottom:12px"><thead><tr><th>Stream</th><th>Size · codec</th><th>Camera calls it</th><th>Snapshot</th><th>Live MJPEG</th><th>RTSP video</th></tr></thead><tbody>' + profiles + '</tbody></table>' : '') +
     (r.knownAs ? '' :
@@ -704,7 +747,8 @@ function renderScan() {
   $('sResults').style.display = 'block';
   $('sRows').innerHTML = list.map(h => {
     const target = h.onvifPort && h.onvifPort !== 80 ? h.ip + ':' + h.onvifPort : h.ip;
-    return '<tr><td class="mono">' + esc(h.ip) + '</td><td>' + esc(h.name || '') + '</td><td>' + esc(h.device || '') + '</td><td class="mono">' +
+    return '<tr><td class="mono">' + esc(h.ip) + '</td><td>' + esc(h.name || '') + '</td><td>' + esc(h.device || '') +
+      (h.brand ? ' <span class="tag" title="Guessed from what the device says about itself">' + esc(h.brand) + '</span>' : '') + '</td><td class="mono">' +
       esc(h.ports.join(', ')) + '</td><td>' + (h.likely ? '<span class="tag cam">camera?</span>' : '') + esc(h.hints.join('; ')) + '</td><td class="actions">' +
       (h.knownAs ? '<span class="muted">on wall: ' + esc(h.knownAs) + '</span>'
                  : '<button class="btn small primary" data-inspect="' + esc(target) + '">Inspect</button>') + '</td></tr>';
@@ -719,13 +763,90 @@ $('sRows').addEventListener('click', e => {
 });
 
 // ---------------------------------------------------------------- add by URL
+const URL_FIELDS = { rtspUrl: 'uRtsp', rtspSubUrl: 'uRtspSub', snapUrl: 'uSnap', mjpegUrl: 'uMjpeg', hdUrl: 'uHd' };
+const URL_NAMES = { rtspUrl: 'RTSP main', rtspSubUrl: 'RTSP sub', snapUrl: 'Snapshot', mjpegUrl: 'Live MJPEG', hdUrl: 'HD snapshot' };
+function urlBody() {
+  const b = { name: $('uName').value, user: $('uUser').value, password: $('uPass').value };
+  for (const k in URL_FIELDS) b[k] = $(URL_FIELDS[k]).value.trim();
+  if (tplFilled) b.template = tplFilled;
+  return b;
+}
+async function testUrls() {
+  const b = urlBody();
+  if (!Object.keys(URL_FIELDS).some(k => b[k])) throw new Error('Enter at least one address to test.');
+  $('uResults').innerHTML = '';
+  const r = await api('url-test', b);
+  $('uResults').innerHTML = Object.keys(URL_FIELDS).filter(k => r.data[k]).map(k => '<div><b>' + esc(URL_NAMES[k]) + ':</b> <span style="color:var(--' +
+    (r.data[k].ok ? 'live' : 'bad') + ')">' + esc(r.data[k].ok ? r.data[k].text : 'failed: ' + r.data[k].text) + '</span></div>').join('');
+  return r.data;
+}
+$('uTest').addEventListener('click', async () => {
+  $('uTest').disabled = true; say('uMsg', 'Testing (up to half a minute)...', true);
+  try { await testUrls(); say('uMsg', ''); } catch (err) { say('uMsg', err.message); }
+  $('uTest').disabled = false;
+});
 $('urlForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('uGo').disabled = true; say('uMsg', 'Testing...', true);
-  const ok = await act('uMsg', () => api('camera-add-url', { name: $('uName').value, snapUrl: $('uSnap').value, hdUrl: $('uHd').value, mjpegUrl: $('uMjpeg').value,
-                                                            user: $('uUser').value, password: $('uPass').value }), 'Added.');
-  if (ok) $('urlForm').reset();
+  const ok = await act('uMsg', () => api('camera-add-url', urlBody()), 'Added. It will appear on the wall within a few seconds.');
+  if (ok) { $('urlForm').reset(); $('uResults').innerHTML = ''; tplFilled = ''; }
   $('uGo').disabled = false;
+});
+
+// Make and model templates (www/camera-templates.json): fill in the addresses, then test them.
+let TPL = null, tplFilled = '';
+async function loadTemplates() {
+  try { TPL = await api('templates'); } catch (e) { $('tNote').textContent = 'Templates not available: ' + e.message; return; }
+  $('tBrand').innerHTML = '<option value="">(choose to fill in the addresses)</option>' +
+    TPL.brands.map(b => '<option value="' + esc(b.id) + '">' + esc(b.brand) + '</option>').join('');
+  showModels();
+}
+function tplBrand() { return TPL && TPL.brands.find(b => b.id === $('tBrand').value); }
+function tplModel() { const b = tplBrand(); return b && b.models.find(m => m.id === $('tModel').value); }
+function showModels() {
+  const b = tplBrand();
+  $('tModel').innerHTML = b ? b.models.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>').join('') : '';
+  showTplNote();
+}
+function showTplNote() {
+  const m = tplModel();
+  if (!m) { $('tNote').textContent = TPL && !TPL.ffmpeg ? 'ffmpeg wasn\'t found: RTSP-only cameras can\'t show pictures until it is installed.' : ''; return; }
+  const unsure = (m.unsure || []).map(f => ({ main: 'RTSP main path', sub: 'RTSP sub path', snapshot: 'snapshot path' })[f] || f);
+  $('tNote').textContent = (m.notes || '') + (unsure.length ? ' Not confirmed by the maker\'s documentation: ' + unsure.join(', ') + ' (tested before use).' : '') +
+    (!m.main && !m.snapshot ? ' This template has no fixed addresses.' : '');
+}
+$('tBrand').addEventListener('change', showModels);
+$('tModel').addEventListener('change', showTplNote);
+function tplUrl(scheme, host, port, defPort, path, ch) {
+  if (!path) return '';
+  const p = path.replace(/\{ch2\}/g, String(ch).padStart(2, '0')).replace(/\{ch-1\}/g, String(ch - 1)).replace(/\{ch\}/g, String(ch));
+  return scheme + '://' + host + (port && port !== defPort ? ':' + port : '') + p;
+}
+$('tplForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const b = tplBrand(), m = tplModel(), host = $('tHost').value.trim().replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '');
+  if (!m) return say('uMsg', 'Choose the make and model first.');
+  if (!host) return say('uMsg', 'Enter the camera\'s address.');
+  const ch = Math.max(1, parseInt($('tCh').value, 10) || 1);
+  const filled = {
+    rtspUrl: tplUrl('rtsp', host, m.rtspPort, 554, m.main, ch), rtspSubUrl: tplUrl('rtsp', host, m.rtspPort, 554, m.sub, ch),
+    snapUrl: m.httpPort ? tplUrl('http', host, m.httpPort, 80, m.snapshot, ch) : '', mjpegUrl: '', hdUrl: '' };
+  for (const k in URL_FIELDS) $(URL_FIELDS[k]).value = filled[k];
+  if (!$('uName').value) $('uName').value = b.brand.split(/[ /]/)[0] + ' ' + host + (ch > 1 ? ' ch' + ch : '');
+  tplFilled = m.id;
+  if (!filled.rtspUrl && !filled.snapUrl) return say('uMsg', 'This template has no fixed addresses: enter them below.', true);
+  if (Object.values(filled).some(u => u.includes('{'))) return say('uMsg', 'Replace the {placeholder} in the address with the value from the camera, then press Test.', true);
+  $('tFill').disabled = true; say('uMsg', 'Testing the template\'s addresses (up to half a minute)...', true);
+  try {
+    const res = await testUrls();
+    // addresses the template only guessed: drop the ones that failed, keep what works
+    const dropped = [];
+    const okMain = (res.rtspUrl && res.rtspUrl.ok) || (res.snapUrl && res.snapUrl.ok);
+    if (okMain) for (const k of ['rtspSubUrl', 'snapUrl']) if (res[k] && !res[k].ok) { $(URL_FIELDS[k]).value = ''; dropped.push(URL_NAMES[k]); }
+    say('uMsg', okMain ? 'Ready: check the name, then press "Test and add".' + (dropped.length ? ' (Removed what didn\'t work: ' + dropped.join(', ') + '.)' : '')
+                       : 'The template\'s addresses didn\'t work with this login. Check the login, the address, or try another model.', okMain);
+  } catch (err) { say('uMsg', err.message); }
+  $('tFill').disabled = false;
 });
 
 // ---------------------------------------------------------------- camera logins
@@ -1278,7 +1399,7 @@ $('clockCheckAll').addEventListener('click', e => runClockJob('clock-check', '',
 $('clockSyncAll').addEventListener('click', e => runClockJob('clock-sync', '', e.target));
 setInterval(tickTime, 250);
 setInterval(() => fetch('/api/time', { cache: 'no-store' }).then(r => r.json()).then(setTime).catch(() => {}), 30000);
-loadMe().then(load).then(() => { showTab(); findAddons(false); return loadNetStatus(); }).catch(e => { document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="warnbox">' + esc(e.message) + '</div>'); });
+loadMe().then(load).then(() => { showTab(); findAddons(false); loadTemplates(); return loadNetStatus(); }).catch(e => { document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="warnbox">' + esc(e.message) + '</div>'); });
 setInterval(() => { if (!editing && !document.querySelector('#tab-users input[type=password]:focus')) api('settings').then(s => { S = s; renderCameras(); renderVideo(); if (!addonEdit) renderAddons(); }).catch(() => {}); }, 10000);
 </script>
 </body>

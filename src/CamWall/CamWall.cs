@@ -40,6 +40,7 @@ namespace CamWall
         public string MeshName;          // mesh host name, for mesh cameras (Name may be renamed)
         public string DeviceUrl, MediaUrl, PtzUrl, PtzToken, GridSnap, HiSnap;
         public string GridMjpeg, HiMjpeg;           // live MJPEG for the wall / full screen (null = snapshots only)
+        public string GridRtsp, HiRtsp;             // RTSP for the wall / full screen when that stream has no snapshot or MJPEG (pictures via ffmpeg)
         public string WallStream, FocusStream;      // StreamInfo keys chosen for the wall / full screen
         public List<StreamInfo> Streams = new List<StreamInfo>();
         public string Speed = "mesh";               // "mesh" (gentle snapshots), "fast" (snapshots back to back), "live" (MJPEG)
@@ -51,6 +52,7 @@ namespace CamWall
         public string RecordStream = "Sub";         // which stream the NVR records: "Sub", "Main", "Both" or "SD" (SD card only)
         public string RecordMainWhen = "always";    // when the NVR keeps the main stream: "always", "motion", "alerts" or "either"
         public bool LiveViaNvr;                     // take live video from the NVR's relay instead of the camera
+        public bool RecordAudio;                    // the NVR records the camera's audio too (off by default: consent laws)
         public bool Overlays = true;                // CamWall AI detection overlays allowed on this camera (admin switch)
         public string VideoCodec = "";              // live video codec override: "" (use the global choice), auto, av1, hevc, h264, original
         // runtime: the latest event an add-on reported, for the wall badge (kept 24 hours, in memory only)
@@ -743,6 +745,7 @@ namespace CamWall
                 c.DeviceUrl = Rehost(c.DeviceUrl, ip); c.MediaUrl = Rehost(c.MediaUrl, ip); c.PtzUrl = Rehost(c.PtzUrl, ip);
                 c.GridSnap = Rehost(c.GridSnap, ip); c.HiSnap = Rehost(c.HiSnap, ip);
                 c.GridMjpeg = Rehost(c.GridMjpeg, ip); c.HiMjpeg = Rehost(c.HiMjpeg, ip);
+                c.GridRtsp = Rehost(c.GridRtsp, ip); c.HiRtsp = Rehost(c.HiRtsp, ip);
                 foreach (var s in c.Streams) { s.Snapshot = Rehost(s.Snapshot, ip); s.Mjpeg = Rehost(s.Mjpeg, ip); s.Rtsp = Rehost(s.Rtsp, ip); }
             }
             c.Wake.Set();
@@ -782,13 +785,22 @@ namespace CamWall
                     RunMjpeg(c, liveUrl, liveHd, u, p);
                     continue;
                 }
+                string rtspLive; bool rtspHd; int rtspFps;
+                if (WantedRtspPictures(c, out rtspLive, out rtspHd, out rtspFps))
+                {
+                    string u, p;
+                    lock (c.Lock) { u = c.User; p = c.Pass; }
+                    RunRtspPictures(c, rtspLive, rtspHd, rtspFps, u, p);   // CamWall.Rtsp.cs
+                    continue;
+                }
                 bool focus = c.FocusUntil > start;
                 bool watched = focus || c.JpegViewers > 0;
-                bool hd = c.HdUntil > start && (c.HiSnap != null || c.HiMjpeg != null);
-                string url, mjpeg, user, pass;
-                lock (c.Lock) { url = hd ? c.HiSnap : c.GridSnap; mjpeg = hd ? c.HiMjpeg : c.GridMjpeg; user = c.User; pass = c.Pass; }
+                bool hd = c.HdUntil > start && (c.HiSnap != null || c.HiMjpeg != null || c.HiRtsp != null);
+                string url, mjpeg, rtsp, user, pass;
+                lock (c.Lock) { url = hd ? c.HiSnap : c.GridSnap; mjpeg = hd ? c.HiMjpeg : c.GridMjpeg; rtsp = hd ? c.HiRtsp : c.GridRtsp; user = c.User; pass = c.Pass; }
                 HttpResult r = url != null ? Http("GET", url, CredOf(user, pass), hd ? 60000 : 30000, null, null)
                              : mjpeg != null ? MjpegSnapshot(mjpeg, user, pass, 15000)
+                             : rtsp != null ? RtspSnapshot(c, rtsp, user, pass, 20000)
                              : new HttpResult { Error = "no picture address" };
                 if (c.Removed) break;
                 if (r.Status == 200 && IsJpeg(r.Body)) NewFrame(c, r.Body, hd);
@@ -803,6 +815,7 @@ namespace CamWall
                 if (!watched) wait = GridMs;
                 else if (c.Speed == "mesh") wait = focus ? FocusMs : GridMs;
                 else wait = focus ? 0 : 500;   // fast (or live without a stream): as fast as the camera answers
+                if (url == null && mjpeg == null && rtsp != null && (!watched || c.Speed == "mesh")) wait = Math.Max(wait, watched ? FocusMs : RtspIdleMs);   // each picture opens the stream
                 if (c.Failures > 0) wait = Math.Min(30000, Math.Max(wait, 2000 << Math.Min(c.Failures - 1, 4)));
                 int elapsed = (int)(DateTime.UtcNow - start).TotalMilliseconds;
                 int sleep = focus && c.Failures == 0 ? Math.Max(c.Speed == "mesh" ? 50 : 30, wait - elapsed) : wait;
@@ -849,10 +862,11 @@ namespace CamWall
                             {"id",c.Id},{"name",c.Name},{"ip",c.Ip},{"user",c.User},{"pass",Secrets.Protect(c.Pass)},{"source",c.Source},
                             {"origin",c.Origin},{"meshName",c.MeshName},{"speed",c.Speed},
                             {"deviceUrl",c.DeviceUrl},{"mediaUrl",c.MediaUrl},{"ptzUrl",c.PtzUrl},{"ptzToken",c.PtzToken},
-                            {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},
+                            {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},{"gridRtsp",c.GridRtsp},{"hiRtsp",c.HiRtsp},
                             {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},
                             {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup},
-                            {"record",c.Record},{"recordStream",c.RecordStream},{"recordMainWhen",c.RecordMainWhen},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays} });
+                            {"record",c.Record},{"recordStream",c.RecordStream},{"recordMainWhen",c.RecordMainWhen},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays},
+                            {"recordAudio",c.RecordAudio} });
                     }
             BumpCameras();   // the add-ons re-pull the list when this version changes
             lock (StateLock)
@@ -877,13 +891,14 @@ namespace CamWall
                         Source = S(d, "source", null), Origin = S(d, "origin", "mesh"),
                         DeviceUrl = S(d, "deviceUrl", null), MediaUrl = S(d, "mediaUrl", null), PtzUrl = S(d, "ptzUrl", null), PtzToken = S(d, "ptzToken", null),
                         GridSnap = S(d, "gridSnap", null), HiSnap = S(d, "hiSnap", null),
-                        GridMjpeg = S(d, "gridMjpeg", null), HiMjpeg = S(d, "hiMjpeg", null),
+                        GridMjpeg = S(d, "gridMjpeg", null), HiMjpeg = S(d, "hiMjpeg", null), GridRtsp = S(d, "gridRtsp", null), HiRtsp = S(d, "hiRtsp", null),
                         WallStream = S(d, "wallStream", null), FocusStream = S(d, "focusStream", null) };
                     c.MeshName = S(d, "meshName", c.Origin == "mesh" ? c.Name : null);
                     c.Speed = S(d, "speed", c.Origin == "mesh" ? "mesh" : "fast");
                     c.ClockSync = B(d, "clockSync", true); c.HideOsd = B(d, "hideOsd", false); c.OsdBackup = S(d, "osdBackup", null);
                     c.Record = B(d, "record", false); c.RecordStream = S(d, "recordStream", "Sub"); c.RecordMainWhen = MainWhen(S(d, "recordMainWhen", "always"));
                     c.LiveViaNvr = B(d, "liveViaNvr", false); c.VideoCodec = S(d, "videoCodec", ""); c.Overlays = B(d, "overlays", true);
+                    c.RecordAudio = B(d, "recordAudio", false);
                     foreach (var sd in Items(d, "streams")) c.Streams.Add(StreamInfo.FromDict(sd));
                     if (c.Streams.Count > 0) AssignRoles(c.Streams); else StreamsFromUrls(c);
                     string pw = S(d, "pass", null);
@@ -891,7 +906,7 @@ namespace CamWall
                     bool saved = B(d, "ptz", false);
                     // mesh cameras: re-apply the no-PTZ name rule in case it was changed
                     c.Ptz = saved && c.PtzAvailable && !(c.Origin == "mesh" && NoPtzPattern.Length > 0 && Regex.IsMatch(c.Name, NoPtzPattern));
-                    if (c.Id != null && (c.GridSnap != null || c.GridMjpeg != null)) AddCamera(c);
+                    if (c.Id != null && (c.GridSnap != null || c.GridMjpeg != null || c.GridRtsp != null)) AddCamera(c);
                 }
                 Log("restored " + list.Count + " camera(s) from " + f);
                 BumpCameras();   // an add-on that asked before the restore must see the list change
@@ -1074,8 +1089,8 @@ namespace CamWall
             foreach (var c in cams)
                 lock (c.Lock)
                     list.Add(new Dictionary<string, object> {
-                        {"id",c.Id},{"name",c.Name},{"ip",c.Ip},{"ptz",c.Ptz},{"hasHd",c.HiSnap != null || c.HiMjpeg != null},{"hd",c.LastWasHd},
-                        {"speed",c.Speed},{"live",c.LiveActive},{"canLive",c.GridMjpeg != null || c.HiMjpeg != null},{"fps",Fps(c)},
+                        {"id",c.Id},{"name",c.Name},{"ip",c.Ip},{"ptz",c.Ptz},{"hasHd",c.HiSnap != null || c.HiMjpeg != null || c.HiRtsp != null},{"hd",c.LastWasHd},
+                        {"speed",c.Speed},{"live",c.LiveActive},{"canLive",c.GridMjpeg != null || c.HiMjpeg != null || c.GridRtsp != null || c.HiRtsp != null},{"fps",Fps(c)},
                         {"status",CamStatus(c)},{"seq",c.Jpeg == null ? 0 : c.Seq},{"error",c.Error},
                         {"ageSec", c.LastOk == DateTime.MinValue ? -1 : (int)(now - c.LastOk).TotalSeconds},
                         {"newSec", c.FirstSeen == DateTime.MinValue ? -1 : (int)(now - c.FirstSeen).TotalSeconds},

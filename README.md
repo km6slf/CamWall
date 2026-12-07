@@ -9,7 +9,8 @@ ordinary LAN.
 
 - **Finds cameras for you**: on an AREDN mesh it watches the node's host list and adds every camera it can log
   into; on any network it can inspect an address or scan a range (like Blue Iris's "find/inspect").
-- **Any camera with a picture**: ONVIF cameras (most IP cameras), MJPEG streams, or any snapshot URL.
+- **Any camera with a picture**: ONVIF cameras (most IP cameras), RTSP-only cameras, MJPEG streams, or any snapshot URL,
+  with make and model templates for the common brands ([docs/cameras.md](docs/cameras.md)).
 - **Pan/tilt/zoom** with presets, for ONVIF PTZ cameras.
 - **Bandwidth-aware**: per-camera speed (gentle snapshots for radio links, fast snapshots, or live), each
   viewer's browser gets the most compact video its hardware can decode (**AV1**, then **H.265**, then **H.264**,

@@ -568,6 +568,7 @@ namespace CamWall
                             { "id", c.Id }, { "name", c.Name }, { "ip", c.Ip }, { "ptz", c.Ptz }, { "tz", c.ClockTz }, { "source", c.Source },
                             { "onvif", c.DeviceUrl }, { "deviceUrl", c.DeviceUrl }, { "media", c.MediaUrl }, { "clockApi", c.ClockApi }, { "clockSync", c.ClockSync }, { "hideOsd", c.HideOsd },
                             { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "speed", c.Speed },
+                            { "recordAudio", c.RecordAudio },
                             { "wallStream", c.WallStream }, { "focusStream", c.FocusStream }, { "streams", streams } };
                         // Camera logins only on a local LAN: across a routed link they would travel in clear.
                         if (logins) { d["user"] = c.User; d["pass"] = c.Pass; }
@@ -704,9 +705,10 @@ namespace CamWall
             if (b.ContainsKey("record")) c.Record = B(b, "record", c.Record);
             if (b.ContainsKey("recordStream")) { string rs = S(b, "recordStream", c.RecordStream); c.RecordStream = (rs == "Main" || rs == "Both" || rs == "SD") ? rs : "Sub"; }
             if (b.ContainsKey("recordMainWhen")) c.RecordMainWhen = MainWhen(S(b, "recordMainWhen", c.RecordMainWhen));
+            if (b.ContainsKey("recordAudio")) c.RecordAudio = B(b, "recordAudio", c.RecordAudio);
             SaveState(); BumpCameras();
-            Log("camera " + Clean(c.Name) + ": recording set from the NVR by '" + Clean(user) + "': " + (c.Record ? c.RecordStream + ", keep main " + c.RecordMainWhen : "off"));
-            SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen } });
+            Log("camera " + Clean(c.Name) + ": recording set from the NVR by '" + Clean(user) + "': " + (c.Record ? c.RecordStream + ", keep main " + c.RecordMainWhen + (c.RecordAudio ? ", with audio" : "") : "off"));
+            SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "recordAudio", c.RecordAudio } });
         }
 
         // The NVR, as clock keeper, reports its readings of the camera clocks.

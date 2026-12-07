@@ -84,7 +84,7 @@ use ports 1024 and above. With Docker, change the published port in the compose 
 
 | Data | When | Sent across a routed link (for example an AREDN RF hop)? |
 |---|---|---|
-| Camera list: names, addresses, streams, Record settings and time zone | `GET /api/svc/cameras?since=<version>`; the version changes on every camera change | yes, **without** camera logins (`loginsWithheld: true`) unless the admin allows it for that add-on |
+| Camera list: names, addresses, streams (`rtsp`, `role`, `encoding`, `width`, `height`), Record settings (`record`, `recordStream`, `recordMainWhen`, `recordAudio`) and time zone | `GET /api/svc/cameras?since=<version>`; the version changes on every camera change. The NVR changes Record settings, `recordAudio` included, with `POST /api/svc/camera-record` | yes, **without** camera logins (`loginsWithheld: true`) unless the admin allows it for that add-on |
 | Account copy: user names, roles, add-on permissions and salted PBKDF2 password hashes | `GET /api/svc/accounts` | **never**: only to add-ons on this computer or its LAN |
 | Camera clock offset log | `GET /api/svc/clock-offsets?since=` | yes |
 | The other add-ons (introductions) | `GET /api/svc/peers` | no, unless `introduceAcrossRoutedLinks` is set in config.json |

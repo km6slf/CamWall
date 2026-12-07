@@ -69,6 +69,8 @@ for any of AV1/H.265/H.264, gets JPEG pictures instead. Typical hardware decodin
 - **ONVIF** cameras (Profile S; most IP cameras made since about 2012): discovery, all streams, snapshots, PTZ.
 - **MJPEG** cameras or apps (e.g. Android "IP Webcam"): live pictures.
 - Anything with a **JPEG snapshot URL**.
+- **RTSP-only** cameras (no ONVIF, no snapshot): wall pictures are taken from the video with ffmpeg
+  ([docs/cameras.md](docs/cameras.md)).
 - For video, the camera's **RTSP H.264/H.265** stream is used when ONVIF reports one (most efficient), otherwise
   its MJPEG stream.
 

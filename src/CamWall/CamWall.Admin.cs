@@ -18,6 +18,7 @@ namespace CamWall
             if (sub == "time" && ctx.Request.HttpMethod == "GET") { SendJson(ctx, 200, AdminTime()); return; }
             if (sub == "addons" && ctx.Request.HttpMethod == "GET") { SendJson(ctx, 200, AdminAddons()); return; }
             if (sub == "video" && ctx.Request.HttpMethod == "GET") { var vi = VideoInfo(); vi["ok"] = true; SendJson(ctx, 200, vi); return; }
+            if (sub == "templates" && ctx.Request.HttpMethod == "GET") { SendJson(ctx, 200, AdminTemplates()); return; }   // CamWall.Rtsp.cs
             if (ctx.Request.HttpMethod != "POST") { SendJson(ctx, 405, Err("POST required")); return; }
             var b = ReadBody(ctx);
             if (b == null) { SendJson(ctx, 400, Err("expected a JSON body")); return; }
@@ -39,6 +40,8 @@ namespace CamWall
                     case "camera-update": error = UpdateCamera(b); break;
                     case "camera-remove": error = RemoveCamera(b); break;
                     case "camera-streams": error = UpdateStreamsFromInspect(b); break;
+                    case "camera-rtsp": error = AdminCameraRtsp(b, out data); break;
+                    case "url-test": error = AdminUrlTest(b, out data); break;
                     case "network": error = AdminNetwork(b, ctx.Request.RemoteAddress, out data); break;
                     case "network-apply": error = StartNetworkApply(b, out data); break;
                     case "restart": error = AdminRestart(); break;
@@ -94,6 +97,7 @@ namespace CamWall
                         { "source", c.Source }, { "user", c.User }, { "ptz", c.Ptz }, { "ptzAvailable", c.PtzAvailable },
                         { "speed", c.Speed }, { "streams", streams }, { "wallStream", c.WallStream }, { "focusStream", c.FocusStream },
                         { "gridSnap", c.GridSnap }, { "hiSnap", c.HiSnap }, { "gridMjpeg", c.GridMjpeg }, { "hiMjpeg", c.HiMjpeg },
+                        { "gridRtsp", c.GridRtsp }, { "hiRtsp", c.HiRtsp }, { "recordAudio", c.RecordAudio },
                         { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
                         { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
                         { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays },
@@ -298,7 +302,7 @@ namespace CamWall
             var c = new Camera {
                 Id = UniqueId(name), Name = name, Ip = s.Ip, User = s.User, Pass = s.Pass, Source = s.Source, Origin = "manual",
                 DeviceUrl = s.DeviceUrl, MediaUrl = s.MediaUrl, PtzUrl = s.PtzUrl, PtzToken = s.PtzToken,
-                GridSnap = s.GridSnap, HiSnap = s.HiSnap, GridMjpeg = s.GridMjpeg, HiMjpeg = s.HiMjpeg,
+                GridSnap = s.GridSnap, HiSnap = s.HiSnap, GridMjpeg = s.GridMjpeg, HiMjpeg = s.HiMjpeg, GridRtsp = s.GridRtsp, HiRtsp = s.HiRtsp,
                 WallStream = s.WallStream, FocusStream = s.FocusStream, Speed = speed, FirstSeen = DateTime.UtcNow };
             foreach (var x in s.Streams) c.Streams.Add(StreamInfo.FromDict(x.ToDict()));
             if (B(b, "autoStreams", false) || S(b, "wallStream", null) == null) { if (speed != s.Speed) ChooseDefaultStreams(c); }
@@ -307,7 +311,7 @@ namespace CamWall
             AddCamera(c);
             SaveState();
             Log("camera '" + c.Name + "' (" + c.Ip + ") added from Settings, " + speed + ", " + (c.Ptz ? "PTZ" : "fixed") +
-                ", wall=" + (c.GridMjpeg ?? c.GridSnap));
+                ", wall=" + (c.GridMjpeg ?? c.GridSnap ?? RedactUrl(c.GridRtsp)));
             return null;
         }
 
@@ -349,14 +353,41 @@ namespace CamWall
             return null;
         }
 
+        // Add by URL: any mix of snapshot, MJPEG and RTSP addresses. RTSP-only cameras get their wall pictures through ffmpeg.
         static string AddByUrl(Dictionary<string, object> b)
         {
             string name = S(b, "name", "").Trim(), url = S(b, "snapUrl", "").Trim(), hd = S(b, "hdUrl", "").Trim(), mj = S(b, "mjpegUrl", "").Trim();
             string user = S(b, "user", "").Trim(), pass = S(b, "password", "");
-            if (url.Length == 0 && mj.Length == 0) return "Enter a snapshot URL, a live MJPEG URL, or both.";
-            string bad = CheckName(name) ?? CheckUrl(url, false) ?? CheckUrl(hd, false) ?? CheckUrl(mj, false);
+            string ru, rp, su, sp;
+            string rt = SplitLogin(S(b, "rtspUrl", "").Trim(), out ru, out rp), rs = SplitLogin(S(b, "rtspSubUrl", "").Trim(), out su, out sp);
+            if (user.Length == 0 && (ru ?? su) != null) { user = ru ?? su; pass = ru != null ? rp : sp; }   // login written into the RTSP address
+            if (rt.Length == 0 && rs.Length > 0) { rt = rs; rs = ""; }   // only one RTSP address: it's the main one
+            if (url.Length == 0 && mj.Length == 0 && rt.Length == 0) return "Enter a snapshot URL, a live MJPEG URL, an RTSP URL, or a mix.";
+            string bad = CheckName(name) ?? CheckUrl(url, false) ?? CheckUrl(hd, false) ?? CheckUrl(mj, false) ?? CheckRtspUrl(rt) ?? CheckRtspUrl(rs);
             if (bad != null) return bad;
+            if (url.Length == 0 && mj.Length == 0 && FfmpegPath == null)
+                return "Pictures from an RTSP-only camera need ffmpeg, which CamWall can't find. Install ffmpeg (see the README), or add a snapshot URL too.";
+            lock (CamsLock)
+                foreach (var x in Cams.Values)
+                {
+                    if ((url.Length > 0 && x.GridSnap == url) || (mj.Length > 0 && x.GridMjpeg == mj)) return "That address is already on the wall as '" + x.Name + "'.";
+                    lock (x.Lock) foreach (var xs in x.Streams) if (rt.Length > 0 && xs.Rtsp == rt) return "That RTSP address is already on the wall as '" + x.Name + "'.";
+                }
             var c = new Camera { Id = UniqueId(name), Name = name, User = user, Pass = pass, Source = "url", Origin = "manual", FirstSeen = DateTime.UtcNow };
+            if (rt.Length > 0)
+            {
+                // RTSP first: with no login typed it finds which saved login the camera takes, and the snapshot then uses it too
+                var r = TestRtsp(rt, RtspCreds(user, pass));
+                if (!r.Ok) return "The RTSP URL didn't work: " + r.Error + ".";
+                if (user.Length == 0) { c.User = user = r.User ?? ""; c.Pass = pass = r.Pass ?? ""; }
+                c.Streams.Add(RtspStream("Main", rt, r));
+                if (rs.Length > 0)
+                {
+                    var r2 = TestRtsp(rs, new List<Cred> { new Cred(user, pass) });
+                    if (!r2.Ok) return "The RTSP sub-stream URL didn't work: " + r2.Error + ". Leave it empty to add the camera with its main stream only.";
+                    c.Streams.Add(RtspStream("Sub", rs, r2));
+                }
+            }
             if (url.Length > 0)
             {
                 var r = Http("GET", url, CredOf(user, pass), 20000, null, null);
@@ -382,17 +413,17 @@ namespace CamWall
                 JpegSize(f, out si.Width, out si.Height);
                 c.Streams.Add(si);
             }
-            lock (CamsLock)
-                foreach (var x in Cams.Values)
-                    if ((url.Length > 0 && x.GridSnap == url) || (mj.Length > 0 && x.GridMjpeg == mj)) return "That address is already on the wall as '" + x.Name + "'.";
-            c.Ip = new Uri(url.Length > 0 ? url : mj).Host;
-            c.Speed = S(b, "speed", mj.Length > 0 ? "live" : "fast");
+            c.Ip = new Uri(url.Length > 0 ? url : mj.Length > 0 ? mj : rt).Host;
+            if (url.Length == 0 && mj.Length == 0) c.Source = "rtsp";
+            c.Speed = S(b, "speed", mj.Length > 0 || rt.Length > 0 ? "live" : "fast");
             if (!IsSpeed(c.Speed)) c.Speed = "fast";
             AssignRoles(c.Streams);
             ChooseDefaultStreams(c);
             AddCamera(c);
             SaveState();
-            Log("camera '" + c.Name + "' added by URL " + (url.Length > 0 ? url : mj));
+            string tpl = S(b, "template", "");
+            Log("camera '" + c.Name + "' added by URL " + (url.Length > 0 ? url : mj.Length > 0 ? mj : RedactUrl(rt)) + (rt.Length > 0 && url.Length + mj.Length > 0 ? " + RTSP" : "") +
+                (tpl.Length > 0 ? " (template " + Clean(tpl) + ")" : ""));
             return null;
         }
 
@@ -403,10 +434,12 @@ namespace CamWall
             string name = S(b, "name", c.Name).Trim();
             string grid = S(b, "gridSnap", c.GridSnap ?? "").Trim(), hi = S(b, "hiSnap", c.HiSnap ?? "").Trim();
             string gmj = S(b, "gridMjpeg", c.GridMjpeg ?? "").Trim(), hmj = S(b, "hiMjpeg", c.HiMjpeg ?? "").Trim();
+            string dummyU, dummyP;
+            string grt = SplitLogin(S(b, "gridRtsp", c.GridRtsp ?? "").Trim(), out dummyU, out dummyP), hrt = SplitLogin(S(b, "hiRtsp", c.HiRtsp ?? "").Trim(), out dummyU, out dummyP);
             string speed = S(b, "speed", c.Speed);
             if (!IsSpeed(speed)) return "Unknown speed setting.";
-            if (grid.Length == 0 && gmj.Length == 0) return "The wall needs a snapshot URL or a live MJPEG URL.";
-            string bad = CheckName(name) ?? CheckUrl(grid, false) ?? CheckUrl(hi, false) ?? CheckUrl(gmj, false) ?? CheckUrl(hmj, false);
+            if (grid.Length == 0 && gmj.Length == 0 && grt.Length == 0) return "The wall needs a snapshot URL, a live MJPEG URL or an RTSP address.";
+            string bad = CheckName(name) ?? CheckUrl(grid, false) ?? CheckUrl(hi, false) ?? CheckUrl(gmj, false) ?? CheckUrl(hmj, false) ?? CheckRtspUrl(grt) ?? CheckRtspUrl(hrt);
             if (bad != null) return bad;
             object pv; bool newPass = b.TryGetValue("password", out pv) && pv != null && Convert.ToString(pv).Length > 0;
             lock (c.Lock)
@@ -422,6 +455,9 @@ namespace CamWall
                 c.HiSnap = hi.Length > 0 ? hi : null;
                 c.GridMjpeg = gmj.Length > 0 ? gmj : null;
                 c.HiMjpeg = hmj.Length > 0 ? hmj : null;
+                // RTSP gives pictures only where there's no snapshot or MJPEG address (CamWall.Rtsp.cs)
+                c.GridRtsp = grid.Length == 0 && gmj.Length == 0 && grt.Length > 0 ? grt : null;
+                c.HiRtsp = hi.Length == 0 && hmj.Length == 0 && hrt.Length > 0 ? hrt : null;
                 c.Ptz = c.PtzAvailable && B(b, "ptz", c.Ptz);
                 bool sync = B(b, "clockSync", c.ClockSync);
                 if (sync && !c.ClockSync) c.ClockDue = true;
@@ -431,6 +467,7 @@ namespace CamWall
                 c.RecordStream = (rs == "Main" || rs == "Both" || rs == "SD") ? rs : "Sub";
                 c.RecordMainWhen = MainWhen(S(b, "recordMainWhen", c.RecordMainWhen));
                 c.LiveViaNvr = B(b, "liveViaNvr", c.LiveViaNvr);
+                c.RecordAudio = B(b, "recordAudio", c.RecordAudio);
                 c.Overlays = B(b, "overlays", c.Overlays);
                 string vc = S(b, "videoCodec", c.VideoCodec ?? "");
                 c.VideoCodec = vc == "auto" || vc == "av1" || vc == "hevc" || vc == "h264" || vc == "original" ? vc : "";

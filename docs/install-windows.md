@@ -12,7 +12,8 @@ installer changes.
    - **Desktop shortcut**.
 3. When it finishes, the browser opens **http://localhost:8088/settings#users**. Create the **admin** account.
    Until you do, only this computer can open CamWall.
-4. Add cameras: **Settings > Find cameras** (inspect an address, scan your network, or add a snapshot/MJPEG URL).
+4. Add cameras: **Settings > Find cameras** (inspect an address, scan your network, or add an RTSP, snapshot or MJPEG URL, with make and model templates;
+   see [Adding cameras](cameras.md)).
    On an AREDN mesh, turn on **Settings > Network > AREDN mesh discovery** and see the
    [AREDN guide](aredn.md).
 
