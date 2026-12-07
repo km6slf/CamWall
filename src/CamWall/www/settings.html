@@ -95,6 +95,7 @@
   <a href="#users" data-tab="users">Users</a>
   <a href="#network" data-tab="network">Network</a>
   <a href="#time" data-tab="time">Time</a>
+  <a href="#addons" data-tab="addons">Add-ons</a>
 </nav>
 <main>
   <div id="timeWarn" class="warnbox" style="display:none"></div>
@@ -201,9 +202,10 @@
     <div class="card">
       <h2>Users</h2>
       <p class="muted"><b>Admins</b> can do everything, including this Settings page. <b>Viewers</b> can watch the wall; tick "PTZ" to also let them move cameras.
+        The add-on permissions apply in CamWall NVR and CamWall AI (admins have all of them).
         While there are no accounts, CamWall is open to anyone who can reach it.</p>
       <table>
-        <thead><tr><th>User name</th><th>Role</th><th>PTZ</th><th>New password</th><th></th></tr></thead>
+        <thead><tr><th>User name</th><th>Role</th><th>PTZ</th><th>Add-on permissions</th><th>New password</th><th></th></tr></thead>
         <tbody id="userRows"></tbody>
       </table>
       <div class="msg" id="userMsg"></div>
@@ -216,6 +218,7 @@
         <label>Repeat password <input id="nPass2" type="password" required autocomplete="new-password" minlength="6"></label>
         <label>Role <select id="nRole"><option value="viewer">Viewer</option><option value="admin">Admin</option></select></label>
         <label class="check"><input type="checkbox" id="nPtz"> Can control PTZ</label>
+        <div id="nPerms" style="display:flex;gap:10px;flex-wrap:wrap"></div>
         <button class="btn primary">Add user</button>
       </form>
       <div class="msg" id="nMsg"></div>
@@ -250,7 +253,17 @@
       <h2>Video encoding</h2>
       <p class="muted">For <b>Live</b> cameras, CamWall converts the camera's stream to the most compact format each viewer's device decodes in hardware
         (AV1, then H.265, then H.264), using this computer's graphics hardware. Viewers that can't decode video get pictures.</p>
+      <form class="form" id="codecForm" style="margin-bottom:10px">
+        <label>Live video codec <select id="vCodec">
+          <option value="auto">Auto (best available)</option><option value="av1">AV1</option><option value="hevc">H.265 (HEVC)</option>
+          <option value="h264">H.264</option><option value="original">Original (no re-encode)</option></select></label>
+        <button class="btn primary">Save</button>
+        <button class="btn" type="button" id="reprobe" title="Run the encoder speed and delay test again (takes up to a minute)">Test encoders again</button>
+      </form>
+      <div class="msg" id="codecMsg"></div>
       <dl class="kv" id="videoInfo"></dl>
+      <table style="margin-bottom:12px"><thead><tr><th>Encoder</th><th>Codec</th><th>Hardware</th><th>Speed at 1080p</th><th>Added delay</th><th>Used</th></tr></thead>
+        <tbody id="probeRows"></tbody></table>
       <table><thead><tr><th>Camera</th><th>Size</th><th>Format</th><th>Encoder</th><th>From camera</th><th>Viewers</th><th>Bitrate</th></tr></thead>
         <tbody id="videoRows"></tbody></table>
     </div>
@@ -326,6 +339,51 @@
       <table><thead><tr><th>When</th><th>Camera</th><th>What</th><th>Clock</th></tr></thead><tbody id="tEvents"></tbody></table>
     </div>
   </section>
+
+  <!-- ============================================================ Add-ons -->
+  <section class="tab" id="tab-addons">
+    <div class="card">
+      <h2>Paired add-ons</h2>
+      <p class="muted"><b>CamWall NVR</b> records and plays back; <b>CamWall AI</b> finds events and searches. They read the cameras and
+        accounts from this CamWall, and CamWall introduces them to each other. <b>Viewers open</b> is the address browsers use for
+        Recordings links (it can differ from the address CamWall uses, for an add-on on another computer).</p>
+      <table>
+        <thead><tr><th>Add-on</th><th>CamWall reaches it at</th><th>Viewers open</th><th>Last contact</th><th>Status</th><th></th></tr></thead>
+        <tbody id="addonRows"></tbody>
+      </table>
+      <div class="msg" id="addonMsg"></div>
+      <p class="muted" id="keeperNote" style="margin:8px 0"></p>
+      <button class="btn" type="button" id="reintroduce" title="Check every add-on now and tell each about the others">Check and re-introduce</button>
+    </div>
+    <div class="card">
+      <h2>Pair an add-on</h2>
+      <p class="muted">On the add-on's computer, open its page and click <b>Pair</b>: it shows an 8-character code for 5 minutes. Enter its address
+        and that code here. The code never crosses the network; the two installs agree on a secret from it.</p>
+      <p><button class="btn" type="button" id="discover">Find add-ons on this network</button> <span class="muted" id="discStatus"></span></p>
+      <table id="discTable" style="display:none;margin-bottom:12px"><thead><tr><th>Found</th><th>Kind</th><th>Address</th><th></th></tr></thead><tbody id="discRows"></tbody></table>
+      <form class="form" id="pairForm">
+        <label class="grow">Add-on address <input id="pUrl" class="mono" placeholder="http://192.168.1.20:8089" required></label>
+        <label>Pairing code <input id="pCode" class="mono" placeholder="XXXX-XXXX" size="11" required autocomplete="off"></label>
+        <button class="btn primary" id="pGo">Pair</button>
+      </form>
+      <div class="msg" id="pairMsg"></div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0">The account copy (user names, roles, permissions and salted password hashes), camera logins and
+        introductions go only to add-ons on this computer or its local network, never across a routed link such as an AREDN radio hop.</p>
+    </div>
+    <div class="card" id="fwCard" style="display:none">
+      <h2>Face watch (CamWall AI)</h2>
+      <p class="muted">Users with <b>face search</b> can <a href="/watch">watch for a person</a> (for example a missing child at an event). CamWall AI raises
+        possible matches only; an operator confirms each one. Mark the face watch cameras (entrances, choke points) on CamWall AI's own page.
+        See docs/face-watch.md for the limits and the legal notes.</p>
+      <form class="form" id="fwForm">
+        <label>Match threshold (cosine) <input id="fwThreshold" class="mono" size="6" inputmode="decimal"></label>
+        <label>Operating for a government agency <select id="fwGov"><option value="yes">Yes</option><option value="no">No</option></select></label>
+        <button class="btn primary">Save</button>
+      </form>
+      <p class="muted" id="fwNote" style="font-size:12px"></p>
+      <div class="msg" id="fwMsg"></div>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -366,7 +424,10 @@ window.addEventListener('hashchange', showTab);
 async function load() {
   S = await api('settings');
   $('openWarn').style.display = S.authRequired ? 'none' : '';
-  renderCameras(); renderLogins(); renderUsers(); renderNetwork(); renderSubnets();
+  renderCameras(); renderLogins(); renderUsers(); renderNetwork(); renderSubnets(); renderAddons();
+  const nvrKeeps = S.clockKeeper === 'nvr';
+  $('clockCheckAll').disabled = $('clockSyncAll').disabled = nvrKeeps;
+  $('clockCheckAll').title = nvrKeeps ? S.clockKeeperNote : 'Read every camera\'s clock now';
   setTime(S.time);
 }
 
@@ -392,7 +453,7 @@ function rateText(c) { return c.status !== 'live' ? '' : c.fps >= 1 ? Math.round
 let editing = null;
 function renderCameras() {
   const rows = S.cameras.map(c => {
-    let h = '<tr><td><b>' + esc(c.name) + '</b></td><td class="mono">' + esc(c.host) + '</td><td>' + esc(originLabel(c)) +
+    let h = '<tr><td><b>' + esc(c.name) + '</b>' + (S.nvrPaired && c.record ? ' <span class="tag" title="Recorded by the NVR (' + esc(c.recordStream) + ')">REC</span>' : '') + '</td><td class="mono">' + esc(c.host) + '</td><td>' + esc(originLabel(c)) +
       ' <span class="tag">' + esc(c.source || '') + '</span></td><td>' + esc(SPEEDS[c.speed] || c.speed) +
       (c.live ? ' <span class="tag cam">streaming</span>' : '') + ' <span class="muted">' + esc(rateText(c)) + '</span></td><td>' +
       (c.ptz ? 'yes' : c.ptzAvailable ? 'off' : '-') + '</td><td><span class="pill ' + c.status + '">' + c.status.toUpperCase() + '</span></td>' +
@@ -424,6 +485,19 @@ function renderCameras() {
           '> Hide the date and time the camera writes on its picture <span class="muted">(for a clock that can\'t be fixed' + (c.onvif ? '' : '; needs ONVIF') + ')</span></label>' +
         '<div class="form"><label>The camera\'s picture shows this time now <input type="datetime-local" step="1" name="camTime"></label>' +
           '<button class="btn" type="button" data-camtime="' + esc(c.id) + '" title="For cameras CamWall can\'t read: records how far off the camera is">Save reading</button></div>' +
+        '</div></details>' +
+      (S.nvrPaired ? '<details style="width:100%" open><summary class="muted" style="cursor:pointer">CamWall NVR</summary>' +
+        '<div class="form" style="margin-top:8px">' +
+        '<label class="check"><input type="checkbox" name="record"' + (c.record ? ' checked' : '') + '> Record with NVR</label>' +
+        '<label>Stream <select name="recordStream">' + [['Sub', 'Sub-stream (default; main stays on the SD card)'], ['Main', 'Main stream'], ['Both', 'Main and sub'], ['SD', 'SD card only']]
+          .map(o => '<option value="' + o[0] + '"' + (c.recordStream === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></label>' +
+        '<label class="check" title="Viewers get this camera from the NVR\'s relay, so the camera\'s stream crosses the radio link once"><input type="checkbox" name="liveViaNvr"' +
+          (c.liveViaNvr ? ' checked' : '') + '> Live video through the NVR' + (c.relays ? '' : ' <span class="muted">(no relay reported yet)</span>') + '</label>' +
+        '</div></details>' : '') +
+      '<details style="width:100%"><summary class="muted" style="cursor:pointer">Live video codec' + (c.videoCodec ? ': ' + esc(CODECS[c.videoCodec] || c.videoCodec) : '') + '</summary>' +
+        '<div class="form" style="margin-top:8px"><label>For this camera <select name="videoCodec"><option value="">Same as all cameras (' + esc(CODECS[S.videoCodec] || 'Auto') + ')</option>' +
+        Object.keys(CODECS).map(k => '<option value="' + k + '"' + (c.videoCodec === k ? ' selected' : '') + '>' + esc(CODECS[k]) + '</option>').join('') + '</select></label>' +
+        (S.aiPaired ? '<label class="check"><input type="checkbox" name="overlays"' + (c.overlays ? ' checked' : '') + '> Allow CamWall AI overlays on this camera</label>' : '') +
         '</div></details>' +
       '<button class="btn primary">Save</button> <button class="btn" type="button" data-cancel>Cancel</button> ' +
       '<button class="btn" type="button" data-recheck="' + esc(c.id) + '" title="Inspect the camera again to find its streams (main, sub, live...)">Re-check streams</button>' +
@@ -489,6 +563,9 @@ $('camRows').addEventListener('submit', async e => {
                  gridSnap: v('gridSnap'), gridMjpeg: v('gridMjpeg'), hiSnap: v('hiSnap'), hiMjpeg: v('hiMjpeg') };
   if (v('password')) body.password = v('password');
   body.clockSync = f.elements.clockSync.checked;
+  if (f.elements.record) { body.record = f.elements.record.checked; body.recordStream = v('recordStream'); body.liveViaNvr = f.elements.liveViaNvr.checked; }
+  body.videoCodec = v('videoCodec');
+  if (f.elements.overlays) body.overlays = f.elements.overlays.checked;
   const cam = S.cameras.find(x => x.id === f.dataset.save), hide = f.elements.hideOsd.checked;
   const ok = await act('camMsg', async () => {
     await api('camera-update', body);
@@ -665,19 +742,30 @@ $('loginForm').addEventListener('submit', async e => {
 });
 
 // ---------------------------------------------------------------- users
+const PERMS = { view_recordings: 'View recordings', export_clips: 'Export clips', face_search: 'Face search',
+                manage_deployments: 'Manage deployments', manage_analysis: 'Manage analysis' };
+function permBoxes(perms, admin) {
+  return (S.allPerms || Object.keys(PERMS)).map(p => '<label class="check" style="padding:0;font-size:12px"><input type="checkbox" name="perm" value="' + p + '"' +
+    (admin || (perms || []).includes(p) ? ' checked' : '') + (admin ? ' disabled' : '') + '> ' + esc(PERMS[p] || p) + '</label>').join(' ');
+}
 function renderUsers() {
+  $('nPerms').innerHTML = permBoxes([], $('nRole').value === 'admin');
   $('userRows').innerHTML = S.users.map(u => '<tr data-user="' + esc(u.name) + '"><td><b>' + esc(u.name) + '</b>' +
     (me && me.user && me.user.toLowerCase() === u.name.toLowerCase() ? ' <span class="muted">(you)</span>' : '') + '</td>' +
     '<td><select name="role"><option value="viewer"' + (u.role === 'viewer' ? ' selected' : '') + '>Viewer</option><option value="admin"' +
     (u.role === 'admin' ? ' selected' : '') + '>Admin</option></select></td>' +
     '<td><input type="checkbox" name="ptz"' + (u.ptz ? ' checked' : '') + (u.role === 'admin' ? ' disabled' : '') + '></td>' +
+    '<td style="display:flex;flex-wrap:wrap;gap:2px 10px;max-width:330px">' + permBoxes(u.perms, u.role === 'admin') + '</td>' +
     '<td><input type="password" name="password" placeholder="unchanged" size="12" autocomplete="new-password"></td>' +
     '<td class="actions"><button class="btn small primary" data-usave>Save</button> <button class="btn small danger" data-udel>Delete</button></td></tr>').join('') ||
-    '<tr><td colspan="5" class="empty">No accounts yet. The first account you add must be an admin.</td></tr>';
+    '<tr><td colspan="6" class="empty">No accounts yet. The first account you add must be an admin.</td></tr>';
   $('nRole').value = S.users.length ? $('nRole').value : 'admin';
 }
 $('userRows').addEventListener('change', e => {
-  if (e.target.name === 'role') { const tr = e.target.closest('tr'); const p = tr.querySelector('[name=ptz]'); p.disabled = e.target.value === 'admin'; if (p.disabled) p.checked = true; }
+  if (e.target.name === 'role') {
+    const tr = e.target.closest('tr'), adm = e.target.value === 'admin'; const p = tr.querySelector('[name=ptz]'); p.disabled = adm; if (adm) p.checked = true;
+    tr.querySelectorAll('[name=perm]').forEach(x => { x.disabled = adm; if (adm) x.checked = true; });
+  }
 });
 $('userRows').addEventListener('click', async e => {
   const tr = e.target.closest('tr'); if (!tr) return;
@@ -686,20 +774,23 @@ $('userRows').addEventListener('click', async e => {
     const pw = tr.querySelector('[name=password]').value;
     if (pw && pw.length < 6) return say('userMsg', 'Passwords need at least 6 characters.');
     await act('userMsg', () => api('users', { action: 'save', name, role: tr.querySelector('[name=role]').value,
-      ptz: tr.querySelector('[name=ptz]').checked, password: pw }), 'Saved ' + name + '.');
+      ptz: tr.querySelector('[name=ptz]').checked, password: pw,
+      perms: [...tr.querySelectorAll('[name=perm]:checked')].map(x => x.value) }), 'Saved ' + name + '.');
     loadMe();
   } else if (e.target.dataset.udel !== undefined && confirm('Delete user "' + name + '"?')) {
     await act('userMsg', () => api('users', { action: 'delete', name }), 'Deleted ' + name + '.');
     loadMe();
   }
 });
-$('nRole').addEventListener('change', () => { $('nPtz').disabled = $('nRole').value === 'admin'; if ($('nPtz').disabled) $('nPtz').checked = true; });
+$('nRole').addEventListener('change', () => { $('nPtz').disabled = $('nRole').value === 'admin'; if ($('nPtz').disabled) $('nPtz').checked = true;
+  $('nPerms').innerHTML = permBoxes([...$('nPerms').querySelectorAll(':checked')].map(x => x.value), $('nRole').value === 'admin'); });
 $('userForm').addEventListener('submit', async e => {
   e.preventDefault();
   if ($('nPass').value !== $('nPass2').value) return say('nMsg', "The passwords don't match.");
   const first = !S.users.length;
   const ok = await act('nMsg', () => api('users', { action: 'save', name: $('nName').value, password: $('nPass').value,
-                                                   role: $('nRole').value, ptz: $('nPtz').checked }),
+                                                   role: $('nRole').value, ptz: $('nPtz').checked,
+                                                   perms: [...$('nPerms').querySelectorAll('[name=perm]:checked')].map(x => x.value) }),
                        first ? 'Admin account created. Logins are now required, and this browser is logged in.' : 'User added.');
   if (ok) { $('userForm').reset(); $('nRole').value = 'viewer'; $('nPtz').disabled = false; loadMe(); }
 });
@@ -854,14 +945,22 @@ $('netActions').addEventListener('click', async e => {
     say('accessMsg', 'CamWall didn\'t come back at ' + target + '. If you chose "Only this computer", open it on the CamWall computer.');
   }
 });
+const CODECS = { auto: 'Auto (best available)', av1: 'AV1', hevc: 'H.265 (HEVC)', h264: 'H.264', original: 'Original (no re-encode)' };
 function renderVideo() {
   const v = S.video || {};
-  $('videoInfo').innerHTML = '<dt>Status</dt><dd>' + esc(v.status) + '</dd>' + (v.ffmpeg ? '<dt>ffmpeg</dt><dd class="mono">' + esc(v.ffmpeg) + '</dd>' : '') +
+  if (document.activeElement !== $('vCodec')) $('vCodec').value = v.liveCodec || S.videoCodec || 'auto';
+  $('probeRows').innerHTML = (v.probes || []).filter(p => p.works || !/not found|Unknown encoder|exit code/.test(p.error)).map(p => '<tr><td class="mono">' + esc(p.encoder) + '</td><td>' + esc(p.codecLabel) +
+    '</td><td>' + esc(p.family) + '</td><td>' + (p.fps1080 > 0 ? Math.round(p.fps1080) + ' fps' : '-') + '</td><td>' + (p.latencyMs >= 0 ? Math.round(p.latencyMs) + ' ms' : '-') +
+    '</td><td>' + (p.usable ? 'yes' + (p.simple ? ' <span class="muted">(without low-latency extras)</span>' : '') : '<span class="muted">' + esc(p.error || 'no') + '</span>') + '</td></tr>').join('') ||
+    '<tr><td colspan="6" class="empty">' + (v.probing ? 'Testing encoders...' : 'No encoder test results yet.') + '</td></tr>';
+  $('videoInfo').innerHTML = '<dt>Status</dt><dd>' + esc(v.status) + '</dd>' + (v.av1Note ? '<dt>AV1 delay</dt><dd>' + esc(v.av1Note) + '</dd>' : '') + (v.ffmpeg ? '<dt>ffmpeg</dt><dd class="mono">' + esc(v.ffmpeg) + '</dd>' : '') +
     Object.keys(v.encoders || {}).map(k => '<dt>' + esc(k) + '</dt><dd>' + (v.encoders[k].length ? esc(v.encoders[k].join(', ')) : '<span class="muted">none</span>') + '</dd>').join('');
   $('videoRows').innerHTML = (v.sessions || []).map(s => '<tr><td>' + esc(s.camera) + '</td><td>' + esc(s.quality) + '</td><td>' + esc(s.codec) + '</td><td>' +
     esc(s.encoder) + '</td><td>' + esc(s.source) + '</td><td>' + s.viewers + '</td><td>' + s.kbps + ' kbit/s</td></tr>').join('') ||
     '<tr><td colspan="7" class="empty">No video being encoded right now.</td></tr>';
 }
+$('codecForm').addEventListener('submit', e => { e.preventDefault(); act('codecMsg', () => api('video', { liveCodec: $('vCodec').value }), 'Saved. New video sessions use it.'); });
+$('reprobe').addEventListener('click', () => act('codecMsg', () => api('video', { reprobe: true }), 'Testing encoders; results appear here in about a minute.'));
 $('netForm').addEventListener('submit', e => {
   e.preventDefault();
   act('netMsg', () => api('general', { meshEnabled: $('gMesh').checked, nodeUrls: $('gNodes').value.split(/\s+/).filter(Boolean),
@@ -875,6 +974,12 @@ $('ignRows').addEventListener('click', e => {
 // ---------------------------------------------------------------- camera clocks
 function clockCell(c) {
   const k = c.clock;
+  if (k.keeper === 'nvr') {
+    if (!k.known) return '<span class="clock unk" title="' + esc(k.note || '') + '">' + (k.note && k.note !== 'no reading from the NVR yet' ? 'can\'t read' : '-') + '</span> <span class="tag">NVR</span>';
+    const ok2 = Math.abs(k.offsetMs) <= 2000;
+    return '<span class="clock ' + (ok2 ? 'ok' : 'off') + '" title="' + esc('Measured by the NVR ' + ago(k.checkedSec) + (k.method ? ' via ' + k.method : '') +
+      (k.syncedSec >= 0 ? '; set by the NVR ' + ago(k.syncedSec) : '')) + '">' + esc(ok2 ? 'on time' : k.text) + '</span> <span class="tag" title="The NVR keeps camera clocks">NVR</span>';
+  }
   if (k.busy) return '<span class="clock unk">checking...</span>';
   if (!k.known) return '<span class="clock unk" title="' + esc(k.note || 'not read yet') + '">' + (k.note ? 'can\'t read' : '-') + '</span>';
   const ok = Math.abs(k.offsetMs) <= 2000;
@@ -925,7 +1030,8 @@ function setTime(t) {
   $('tStatus').innerHTML = '<dt>Source</dt><dd>' + esc(SOURCE[t.source] || t.source) + (t.trusted ? '' : ' <span class="pill unstable">CHECK</span>') + '</dd>' +
     '<dt>Detail</dt><dd>' + esc(t.detail) + '</dd>' +
     (t.verifiedSec >= 0 ? '<dt>Last confirmed</dt><dd>' + esc(ago(t.verifiedSec)) + '</dd>' : '') +
-    '<dt>This device</dt><dd>' + (Math.abs(diff) < 3 ? 'agrees' : esc(fmtSpan(diff * 1000)) + (diff > 0 ? ' ahead of CamWall' : ' behind CamWall')) + '</dd>';
+    '<dt>This device</dt><dd>' + (Math.abs(diff) < 3 ? 'agrees' : esc(fmtSpan(diff * 1000)) + (diff > 0 ? ' ahead of CamWall' : ' behind CamWall')) + '</dd>' +
+    (S && S.clockKeeperNote ? '<dt>Camera clocks</dt><dd>' + esc(S.clockKeeperNote) + '</dd>' : '');
   $('tActions').innerHTML = '<button class="btn" data-timeyes>Confirm this time is correct</button> <button class="btn" data-timeset title="Use the clock of the phone or computer you are using now">Use this device\'s time</button>' +
     ' <span class="muted">Or plug a USB GPS receiver into this computer for time without internet (see the documentation).</span>';
   tickTime();
@@ -1003,6 +1109,94 @@ $('timeForm').addEventListener('submit', async e => {
   } catch (err) { say('timeMsg', err.message); }
 });
 
+// ---------------------------------------------------------------- face watch settings (kept by CamWall AI)
+async function fwCall(body) {
+  const r = await fetch('/api/watch/settings', body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || j.reason || 'Failed');
+  return j.settings;
+}
+function fwShow(st) {
+  $('fwThreshold').value = st.threshold;
+  $('fwGov').value = st.siteGovernment ? 'yes' : 'no';
+  $('fwNote').textContent = 'Default threshold ' + st.defaultThreshold + ' (OpenCV publishes 0.363 for SFace; higher means fewer, surer alerts). ' +
+    'Government or not, now: ' + (st.government ? 'yes' : 'no') + ', from the ' + st.governmentSource + '. With an NVR deployment running, its "government agency" flag decides. ' +
+    'Face watch cameras: ' + (st.faceCameras.length ? st.faceCameras.map(c => c.name).join(', ') : 'none yet') + '. ' + (st.modelsReady ? '' : 'Face models: ' + st.models);
+}
+async function loadFaceWatch() {
+  if (!S || !(S.addons || []).some(a => a.kind === 'ai')) return;
+  try { fwShow(await fwCall()); $('fwCard').style.display = ''; } catch (e) { }
+}
+$('fwForm').addEventListener('submit', async e => {
+  e.preventDefault(); say('fwMsg', '');
+  try { fwShow(await fwCall({ threshold: $('fwThreshold').value.trim(), government: $('fwGov').value })); say('fwMsg', 'Saved.', true); }
+  catch (err) { say('fwMsg', err.message); }
+});
+
+// ---------------------------------------------------------------- add-ons
+const KIND = { nvr: 'CamWall NVR', ai: 'CamWall AI' };
+let addonEdit = null;
+function renderAddons() {
+  const list = S.addons || [];
+  if ($('fwCard').style.display === 'none') loadFaceWatch();
+  $('keeperNote').textContent = S.clockKeeperNote || '';
+  $('addonRows').innerHTML = list.map(a => {
+    let h = '<tr><td><b>' + esc(a.name) + '</b><div class="muted" style="font-size:12px">' + esc(KIND[a.kind] || a.kind) + '</div></td>' +
+      '<td class="mono">' + esc(a.serviceUrl) + (a.localLan ? '' : ' <span class="tag" title="Across a routed link: no account copy, and camera logins only if allowed">routed</span>') + '</td>' +
+      '<td class="mono">' + esc(a.viewerUrl) + '</td><td>' + esc(ago(a.lastSeenSec)) + '</td><td>' +
+      '<span class="pill ' + (a.reachable ? 'live' : 'offline') + '">' + (a.reachable ? 'REACHABLE' : 'UNREACHABLE') + '</span>' +
+      (a.clockKeeper ? ' <span class="tag">clock keeper</span>' : '') + (a.kind === 'nvr' && a.relays ? ' <span class="tag">' + a.relays + ' relays</span>' : '') +
+      (a.error ? '<div class="muted" style="font-size:11px">' + esc(a.error) + '</div>' : '') + (a.introNote ? '<div class="muted" style="font-size:11px">' + esc(a.introNote) + '</div>' : '') +
+      (Math.abs(a.clockOffsetMs) > 1000 ? '<div class="muted" style="font-size:11px;color:var(--warn)">Its clock is ' + esc(fmtSpan(a.clockOffsetMs)) + (a.clockOffsetMs > 0 ? ' ahead of' : ' behind') + ' this computer\'s</div>' : '') +
+      '</td><td class="actions"><a class="btn small" href="' + esc(a.viewerUrl) + '" target="_blank" rel="noopener">Open</a> ' +
+      '<button class="btn small" data-aedit="' + esc(a.id) + '">Edit</button> <button class="btn small danger" data-unpair="' + esc(a.id) + '">Unpair</button></td></tr>';
+    if (addonEdit === a.id) h += '<tr class="edit"><td colspan="6"><form class="form" data-asave="' + esc(a.id) + '">' +
+      '<label class="grow">CamWall reaches it at <input name="serviceUrl" class="mono" value="' + esc(a.serviceUrl) + '"></label>' +
+      '<label class="grow">Viewers open <input name="viewerUrl" class="mono" value="' + esc(a.viewerUrl) + '"></label>' +
+      '<label class="check" title="Camera logins then travel in clear text across the radio link, as RTSP logins to cameras already do"><input type="checkbox" name="allowRoutedLogins"' +
+        (a.allowRoutedLogins ? ' checked' : '') + '> Send camera logins and relays to it across a routed (AREDN RF) link</label>' +
+      '<button class="btn primary">Save</button> <button class="btn" type="button" data-acancel>Cancel</button></form></td></tr>';
+    return h;
+  }).join('') || '<tr><td colspan="6" class="empty">No add-ons paired. Pair CamWall NVR or CamWall AI below.</td></tr>';
+}
+$('addonRows').addEventListener('click', async e => {
+  const t = e.target;
+  if (t.dataset.aedit) { addonEdit = addonEdit === t.dataset.aedit ? null : t.dataset.aedit; renderAddons(); }
+  else if (t.dataset.acancel !== undefined) { addonEdit = null; renderAddons(); }
+  else if (t.dataset.unpair) {
+    const a = S.addons.find(x => x.id === t.dataset.unpair);
+    if (!confirm('Unpair "' + a.name + '"?\n\nIt stops getting cameras and accounts from this CamWall, and Recordings links to it stop working. To use it again, pair it again with a new code.')) return;
+    await act('addonMsg', () => api('unpair', { id: a.id }), 'Unpaired ' + a.name + '.');
+  }
+});
+$('addonRows').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target;
+  if (await act('addonMsg', () => api('addon-update', { id: f.dataset.asave, serviceUrl: f.elements.serviceUrl.value, viewerUrl: f.elements.viewerUrl.value,
+                                                        allowRoutedLogins: f.elements.allowRoutedLogins.checked }), 'Saved.')) { addonEdit = null; renderAddons(); }
+});
+$('reintroduce').addEventListener('click', e => { e.target.disabled = true; act('addonMsg', () => api('addon-introduce', {}), 'Checked.').finally(() => e.target.disabled = false); });
+$('discover').addEventListener('click', async e => {
+  e.target.disabled = true; $('discStatus').textContent = 'Asking the local network (mDNS)...';
+  try {
+    const r = await api('addon-discover', {});
+    const l = r.data || [];
+    $('discStatus').textContent = l.length ? '' : 'None found. mDNS reaches only this network segment: enter the address by hand for an add-on elsewhere.';
+    $('discTable').style.display = l.length ? '' : 'none';
+    $('discRows').innerHTML = l.map(d => '<tr><td>' + esc(d.name) + '</td><td>' + esc(KIND[d.kind] || d.kind) + '</td><td class="mono">' + esc(d.url) + '</td><td class="actions">' +
+      (d.paired ? '<span class="muted">paired</span>' : '<button class="btn small" data-pick="' + esc(d.url) + '">Pair this one</button>') + '</td></tr>').join('');
+  } catch (err) { $('discStatus').textContent = err.message; }
+  e.target.disabled = false;
+});
+$('discRows').addEventListener('click', e => { if (e.target.dataset.pick) { $('pUrl').value = e.target.dataset.pick; $('pCode').focus(); } });
+$('pairForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('pGo').disabled = true; say('pairMsg', 'Pairing...', true);
+  const ok = await act('pairMsg', () => api('pair', { url: $('pUrl').value, code: $('pCode').value }), 'Paired. CamWall is introducing it to the other add-ons.');
+  if (ok) $('pairForm').reset();
+  $('pGo').disabled = false;
+});
+
 // ---------------------------------------------------------------- session
 async function loadMe() {
   me = await (await fetch('/api/me', { cache: 'no-store' })).json();
@@ -1023,7 +1217,7 @@ $('clockSyncAll').addEventListener('click', e => runClockJob('clock-sync', '', e
 setInterval(tickTime, 250);
 setInterval(() => fetch('/api/time', { cache: 'no-store' }).then(r => r.json()).then(setTime).catch(() => {}), 30000);
 loadMe().then(load).then(() => { showTab(); return loadNetStatus(); }).catch(e => { document.querySelector('main').insertAdjacentHTML('afterbegin', '<div class="warnbox">' + esc(e.message) + '</div>'); });
-setInterval(() => { if (!editing && !document.querySelector('#tab-users input[type=password]:focus')) api('settings').then(s => { S = s; renderCameras(); renderVideo(); }).catch(() => {}); }, 10000);
+setInterval(() => { if (!editing && !document.querySelector('#tab-users input[type=password]:focus')) api('settings').then(s => { S = s; renderCameras(); renderVideo(); if (!addonEdit) renderAddons(); }).catch(() => {}); }, 10000);
 </script>
 </body>
 </html>

@@ -1,0 +1,168 @@
+# Add-ons: CamWall NVR and CamWall AI
+
+CamWall 2.2 can pair with two optional add-ons, installed separately (on this computer or another one):
+
+- **CamWall NVR** records cameras and plays recordings back.
+- **CamWall AI** watches cameras, raises events (for example "Fallen person") and searches recordings.
+
+CamWall stays the hub. It owns the camera list and the user accounts. It pairs with each add-on and introduces
+the add-ons to each other. You keep managing cameras and users in CamWall.
+
+## Pairing
+
+1. On the add-on's computer, open the add-on's page and click **Pair**. It shows an 8-character code for 5 minutes.
+2. In CamWall, open **Settings > Add-ons**. Click **Find add-ons on this network**, which uses mDNS and works on
+   the local network segment only, or type the add-on's address. Enter the code and click **Pair**.
+
+The code never crosses the network. The two installs use it to agree on a shared secret (ECDH, confirmed with the
+code). Every later call between them is signed with that secret (HMAC-SHA256). Each call carries a timestamp, and
+CamWall refuses old or replayed calls. Secrets are stored encrypted with the same key as camera passwords
+(`data/secret.key`).
+
+The Add-ons tab lists each paired add-on with these details:
+
+- the address CamWall uses for it
+- **Viewers open**, the address browsers use for Recordings links (change it when browsers reach the add-on by
+  another address)
+- when CamWall last heard from it, and whether it is reachable
+- the relays it offers
+- how far its clock differs from this computer's
+
+**Unpair** removes the add-on. Pairing it again needs a new code. **Check and re-introduce** contacts every add-on
+now and introduces them to each other again.
+
+**Introductions.** When both add-ons are paired, CamWall sends each one the other's address and a secret for the
+pair. The secret is derived from a key that only CamWall holds, so both sides get the same one. The NVR and the AI
+can then call each other directly. When you unpair one, the other forgets it at the next check, which happens
+every 60 seconds.
+
+## What the add-ons get from CamWall
+
+| Data | When | Sent across a routed link (for example an AREDN RF hop)? |
+|---|---|---|
+| Camera list: names, addresses, streams, Record settings and time zone | `GET /api/svc/cameras?since=<version>`; the version changes on every camera change | yes, **without** camera logins (`loginsWithheld: true`) unless the admin allows it for that add-on |
+| Account copy: user names, roles, add-on permissions and salted PBKDF2 password hashes | `GET /api/svc/accounts` | **never**: only to add-ons on this computer or its LAN |
+| Camera clock offset log | `GET /api/svc/clock-offsets?since=` | yes |
+| The other add-ons (introductions) | `GET /api/svc/peers` | no, unless `introduceAcrossRoutedLinks` is set in config.json |
+| Sign-on tokens for a user (5 minutes) | `GET /api/svc/token?user=&for=` | yes (signed, short-lived, no password) |
+| Camera relays | `GET /api/svc/relays` (see below) | no, unless the admin allows it for that add-on |
+
+"LAN" means loopback, or an address on one of this computer's own networks with a prefix of /16 or longer (IPv6:
+/48 or longer). An AREDN mesh address reached through the node, such as 10.x across RF, does not count.
+
+FCC Part 97 forbids encryption on amateur radio links, so nothing that crosses RF can be hidden. CamWall keeps
+secrets off routed links instead. The add-on edit form has the option **Send camera logins and relays to it across
+a routed link**. Turn it on only when the add-on must reach the cameras itself across RF. The logins then travel
+in clear text, as RTSP logins already do.
+
+## What CamWall gets from the add-ons
+
+- **Events** (`POST /api/svc/events`). A tile shows a badge with the icon, label and age for 24 hours. **High**
+  events also show a banner to users with *view recordings*, with **Show**, **Recording** and **Dismiss** buttons.
+  CamWall keeps events in memory only.
+- **Camera clock readings** (`POST /api/svc/clock`, from the NVR only). See the clock keeper section below.
+
+## Permissions
+
+Settings > Users has five add-on permissions. Admins always have all five. CamWall copies them to the add-ons and
+puts them in sign-on tokens.
+
+| Permission | Allows |
+|---|---|
+| `view_recordings` | Recordings links on the wall, the High-event banner, and playback in the NVR |
+| `export_clips` | exporting clips from the NVR |
+| `face_search` | face search in CamWall AI, and the live [face watch](face-watch.md): starting watches, and seeing their alerts |
+| `manage_deployments` | changing what CamWall AI watches |
+| `manage_analysis` | changing CamWall AI's analysis settings |
+
+## Recordings links
+
+With an NVR paired, users with *view recordings* get **Recordings** in three places:
+
+- the tile's menu
+- the full-screen view
+- links of the form `/?cam=<id>`
+
+Each one opens `<viewer address>/open?t=<token>&cam=<id>&utc=<ms>` in a new tab. The token is good for 5 minutes
+and for one use. It signs the user in to the NVR and carries their permissions. The event badge and banner open
+the recording at the event's time.
+
+Users can also sign in on an add-on's own page with their CamWall name and password. The add-on checks them
+against its account copy, so this works only where the copy exists (an add-on on CamWall's computer or LAN). After
+5 wrong passwords, that name is locked for 2 minutes. A password change or role change in CamWall reaches the add-on
+within a minute, and ends sessions signed in with the old password.
+
+## Recording settings
+
+With an NVR paired, the camera editor in Settings > Cameras has these options:
+
+- **Record with NVR**
+- **Stream**:
+  - *Sub-stream* (the default; the camera's own SD card keeps the main stream)
+  - *Main stream*
+  - *Main and sub*
+  - *SD card only*, where the NVR only indexes the camera's card
+- **Live video through the NVR**: viewers watch this camera through the NVR's relay, so the camera's stream
+  crosses the radio link once (see below).
+
+## Clock keeper
+
+While the NVR is reachable, the NVR keeps camera clocks, because its clock stamps the recordings. CamWall then:
+
+- stops checking and setting camera clocks
+- shows the NVR's readings in its Clock column
+- disables **Check clocks** and **Sync clocks**
+
+If CamWall has not heard from the NVR for 15 minutes, CamWall takes the job back and logs the handoff.
+
+## Live video through relays
+
+A **relay** is a URL that streams one camera without the camera's login. Relay URLs carry a short-lived signed
+token.
+
+**From the NVR.** Every 60 seconds CamWall reads `GET <nvr>/api/svc/relays`:
+
+```
+{ ok, relays:[{ cameraId, stream ("Main"|"Sub"|"Third"), variant ("source"|"av1"|"hevc"|"h264"),
+                codec, url, width?, height?, kbps? }] }
+```
+
+For a camera set to **Live video through the NVR**, CamWall picks the source in this order:
+
+1. If the NVR already encodes a variant that this viewer's browser decodes, at the viewer's tier, CamWall passes it
+   through without encoding.
+2. Otherwise CamWall encodes from the NVR's `source` relay.
+3. If the NVR has no relay for the camera, CamWall reads the camera directly.
+
+**From CamWall.** Add-ons that want CamWall's camera connection instead of their own call
+`GET <camwall>/api/svc/relays`. The answer has the same shape, with variant `source` only:
+
+- The `source` variant is the camera's own stream with no re-encoding. It is fragmented MP4 for H.264/H.265
+  cameras and multipart JPEG for the others.
+- The URL is `/api/relay/<camera>/<stream>?t=<token>`. The token is signed with the add-on's pairing secret, names
+  the camera, the stream and the add-on, and is valid for 5 minutes. To renew, call the list again. A stream that
+  is already open keeps running.
+- While an add-on pulls a relay, CamWall keeps that camera connection open and shares it with CamWall's own
+  viewers.
+- CamWall answers only paired add-ons, and only on a LAN, unless the routed-link option above is on.
+- URLs never contain camera logins.
+
+## AI overlays
+
+With CamWall AI paired and reachable, viewers can turn on **AI overlays** in the wall header. The setting is off by
+default and saved per browser. Overlays draw CamWall AI's boxes, labels, zones and alerts over the live picture.
+
+- CamWall holds **one** subscription per camera that anyone is watching with overlays on:
+  `GET <ai>/api/svc/detections?cams=<id>`, signed, as server-sent events. Each message is:
+  ```
+  { cameraId, utcMs, w, h, tracks:[{ id, label, score, box:[x,y,w,h] (0-1), zone, speedBhs }],
+    alerts:[{ alert, severity, trackIds, zone }] }
+  ```
+  CamWall converts `utcMs` to its own clock and passes each message to every viewer over the live feed it already
+  uses for pictures and video. The subscription closes 10 seconds after the last viewer leaves.
+- Zones come from `GET <ai>/api/svc/zones?cam=<id>` (`{ zones:[{ name, kind ("zone"|"line"|"door"), points }] }`).
+  CamWall reads them again every 5 minutes.
+- The browser draws on a canvas over the picture. It delays the boxes by the picture's own measured delay so that
+  they line up.
+- Mesh viewers get at most 2 updates a second.
+- Admins can turn overlays off for one camera in its editor: **Allow CamWall AI overlays on this camera**.

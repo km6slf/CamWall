@@ -16,6 +16,8 @@ namespace CamWall
             if (sub == "network-status") { var st = NetworkStatus(); st["ok"] = true; SendJson(ctx, 200, st); return; }   // slow-ish (asks Windows): separate call
             if (sub == "job") { JobStatus(ctx, ctx.Request.QueryString["id"]); return; }
             if (sub == "time" && ctx.Request.HttpMethod == "GET") { SendJson(ctx, 200, AdminTime()); return; }
+            if (sub == "addons" && ctx.Request.HttpMethod == "GET") { SendJson(ctx, 200, AdminAddons()); return; }
+            if (sub == "video" && ctx.Request.HttpMethod == "GET") { var vi = VideoInfo(); vi["ok"] = true; SendJson(ctx, 200, vi); return; }
             if (ctx.Request.HttpMethod != "POST") { SendJson(ctx, 405, Err("POST required")); return; }
             var b = ReadBody(ctx);
             if (b == null) { SendJson(ctx, 400, Err("expected a JSON body")); return; }
@@ -46,6 +48,12 @@ namespace CamWall
                     case "clock-sync": error = StartClockJob(b, true, out data); break;
                     case "clock-manual": error = AdminClockManual(b); break;
                     case "camera-overlay": error = AdminOverlay(b); break;
+                    case "pair": error = AdminPair(b, out data); break;
+                    case "unpair": error = AdminUnpair(b); break;
+                    case "addon-update": error = AdminAddonUpdate(b); break;
+                    case "addon-introduce": error = AdminAddonIntroduce(out data); break;
+                    case "addon-discover": error = AdminAddonDiscover(out data); break;
+                    case "video": error = AdminVideoSettings(b, out data); break;
                     default: SendJson(ctx, 404, Err("unknown settings action")); return;
                 }
             }
@@ -62,7 +70,8 @@ namespace CamWall
             List<string> ignored;
             lock (SettingsLock)
             {
-                foreach (var u in Users) users.Add(new Dictionary<string, object> { { "name", u.Name }, { "role", u.Role }, { "ptz", u.Role == "admin" || u.Ptz } });
+                foreach (var u in Users) users.Add(new Dictionary<string, object> { { "name", u.Name }, { "role", u.Role }, { "ptz", u.Role == "admin" || u.Ptz },
+                                                                                   { "perms", new List<string>(PermsOf(u)) } });
                 for (int i = 0; i < Creds.Count; i++)
                     logins.Add(new Dictionary<string, object> { { "index", i }, { "user", Creds[i].User }, { "hasPassword", Creds[i].Pass.Length > 0 } });
                 ignored = new List<string>(Ignored);
@@ -85,7 +94,9 @@ namespace CamWall
                         { "speed", c.Speed }, { "streams", streams }, { "wallStream", c.WallStream }, { "focusStream", c.FocusStream },
                         { "gridSnap", c.GridSnap }, { "hiSnap", c.HiSnap }, { "gridMjpeg", c.GridMjpeg }, { "hiMjpeg", c.HiMjpeg },
                         { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
-                        { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null } });
+                        { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
+                        { "record", c.Record }, { "recordStream", c.RecordStream }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays },
+                        { "relays", RelaysFor(c.Id).Count } });
                 }
             }
             return new Dictionary<string, object> {
@@ -96,7 +107,15 @@ namespace CamWall
                 { "listenUrl", ListenUrl }, { "browserUrl", BrowserUrl }, { "scanPorts", ScanPorts }, { "video", VideoInfo() },
                 { "network", NetworkDict() }, { "networkSuggestions", NetworkSuggestions() },
                 { "mdns", new Dictionary<string, object> { { "status", MdnsStatus }, { "url", "http://" + MdnsFqdn + (NetPort == 80 ? "" : ":" + NetPort) + "/" } } },
-                { "version", Version }, { "platform", PlatformName }, { "time", TimeStatus() }, { "clockAutoSync", ClockAutoSync } };
+                { "version", Version }, { "platform", PlatformName }, { "time", TimeStatus() }, { "clockAutoSync", ClockAutoSync },
+                { "addons", PeerList() }, { "nvrPaired", NvrPaired }, { "aiPaired", AiPaired }, { "clockKeeper", NvrIsClockKeeper ? "nvr" : "camwall" },
+                { "clockKeeperNote", ClockKeeperNote() }, { "allPerms", new List<string>(AllPerms) }, { "videoCodec", LiveCodec } };
+        }
+
+        static Dictionary<string, object> AdminAddons()
+        {
+            return new Dictionary<string, object> { { "ok", true }, { "addons", PeerList() }, { "myId", MyPeerId }, { "name", InstanceName() },
+                                                    { "clockKeeperNote", ClockKeeperNote() } };
         }
 
         // ------------------------------------------------------------ users
@@ -109,6 +128,12 @@ namespace CamWall
                 string role = S(b, "role", "viewer");
                 if (role != "admin" && role != "viewer") return "Role must be admin or viewer.";
                 bool ptz = role == "admin" || B(b, "ptz", false);
+                List<string> perms = null;
+                if (b.ContainsKey("perms"))
+                {
+                    perms = new List<string>();
+                    foreach (var x in L(b, "perms", new string[0])) if (Array.IndexOf(AllPerms, x) >= 0 && !perms.Contains(x)) perms.Add(x);
+                }
                 string pw = S(b, "password", "");
                 if (pw.Length > 0 && pw.Length < 6) return "Passwords need at least 6 characters.";
                 bool cookie = false;
@@ -134,10 +159,12 @@ namespace CamWall
                     }
                     target.Role = role;
                     target.Ptz = ptz;
+                    if (perms != null) target.Perms = perms;
                 }
                 SaveSettings();
                 if (cookie) SetSessionCookie(ctx, target);
-                Log("user account '" + target.Name + "' saved (" + role + (ptz ? ", PTZ" : "") + (pw.Length > 0 ? ", password set" : "") + ")");
+                Log("user account '" + target.Name + "' saved (" + role + (ptz ? ", PTZ" : "") +
+                    (role != "admin" && target.Perms != null && target.Perms.Count > 0 ? ", " + string.Join(" ", target.Perms) : "") + (pw.Length > 0 ? ", password set" : "") + ")");
                 return null;
             }
             if (action == "delete")
@@ -398,6 +425,13 @@ namespace CamWall
                 bool sync = B(b, "clockSync", c.ClockSync);
                 if (sync && !c.ClockSync) c.ClockDue = true;
                 c.ClockSync = sync;
+                c.Record = B(b, "record", c.Record);
+                string rs = S(b, "recordStream", c.RecordStream);
+                c.RecordStream = (rs == "Main" || rs == "Both" || rs == "SD") ? rs : "Sub";
+                c.LiveViaNvr = B(b, "liveViaNvr", c.LiveViaNvr);
+                c.Overlays = B(b, "overlays", c.Overlays);
+                string vc = S(b, "videoCodec", c.VideoCodec ?? "");
+                c.VideoCodec = vc == "auto" || vc == "av1" || vc == "hevc" || vc == "h264" || vc == "original" ? vc : "";
                 c.Failures = Math.Min(c.Failures, 1);
             }
             c.Wake.Set();

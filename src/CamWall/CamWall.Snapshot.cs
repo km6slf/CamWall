@@ -75,7 +75,7 @@ namespace CamWall
                         (FontFile != null ? ":fontfile='" + FontFile.Replace("\\", "/").Replace(":", "\\:") + "'" : "");
             try
             {
-                var p = Process.Start(new ProcessStartInfo {
+                var p = ChildProcesses.Start(new ProcessStartInfo {
                     FileName = FfmpegPath, UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     Arguments = "-hide_banner -loglevel error -nostdin -f image2pipe -c:v mjpeg -i pipe:0 -vf \"" + vf.Replace("\"", "\\\"") +

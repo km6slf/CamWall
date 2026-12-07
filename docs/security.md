@@ -25,6 +25,13 @@ internet; use a VPN (e.g. Tailscale or WireGuard) for remote access.
   "not synchronized" while CamWall's time is unconfirmed, so cameras won't take a wrong time from it. On Windows
   the network helper can turn on Windows Time's server and its one firewall rule, and turns them off again.
   See [time](time.md).
+- **Add-ons** ([CamWall NVR and CamWall AI](addons.md)) pair with a one-time 8-character code that never
+  crosses the network. The two sides agree on a secret with ECDH and confirm it with the code. Every later call is
+  signed with HMAC-SHA256 and carries a timestamp, and CamWall refuses old or replayed calls. Pairing secrets are
+  encrypted like camera passwords. Sign-on tokens for the add-ons last 5 minutes and carry the user's add-on
+  permissions. The account copy (salted PBKDF2 hashes, not passwords) and introductions go only to add-ons on this
+  computer or its LAN. Camera logins and camera relays also stay on the LAN unless an admin allows them for one
+  add-on. Relay URLs carry a signed 5-minute token, never a camera login.
 - **Logs** record logins, failed logins, settings changes, snapshot downloads (who, which camera, from where) and
   refused connections. Camera passwords are masked in ffmpeg messages.
 
@@ -35,6 +42,9 @@ internet; use a VPN (e.g. Tailscale or WireGuard) for remote access.
   CamWall-only passwords. For encrypted remote access, use a VPN.
 - Cameras with self-signed HTTPS certificates are accepted without verification (there is usually no other way).
 - CamWall trusts the AREDN node and the cameras on the network it is given.
+- Add-on traffic is signed but not encrypted, for the same reason. Camera lists, events and clock readings
+  crossing RF can be read by anyone listening. Account hashes and camera logins are kept off routed links (see
+  above).
 - SNTP (the time server) has no authentication, like most camera time sources. Anyone on an allowed network
   could pretend to be the time server; limit allowed networks to your own.
 

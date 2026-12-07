@@ -13,6 +13,8 @@ namespace CamWall
     public class StreamInfo
     {
         public string Key, Name, Role, Encoding, Snapshot, Mjpeg, Rtsp;
+        public string HttpVideo;   // runtime only: an NVR relay served over HTTP (fMP4 / MPEG-TS), read by ffmpeg as is
+        public bool Relay;         // runtime only: an NVR relay, which needs no camera login
         public int Width, Height, SnapKB;
         public long Pixels { get { return (long)Width * Height; } }
 
@@ -445,22 +447,31 @@ namespace CamWall
             public long NextFrag;
             public int SentSeq = -1;
             public DateTime SentAt = DateTime.MinValue, VideoRetry = DateTime.MinValue;
+            public OverlaySub Ov;                     // CamWall AI detections for this camera (when the viewer wants them)
+            public long OvSeq, ZSeq;
+            public DateTime OvSentAt = DateTime.MinValue, OvRetry = DateTime.MinValue;
         }
 
         //   ?focus=<camera>&hd=1   only that camera (full screen), otherwise every camera (the wall)
         //   ?fps=N                 picture rate cap per camera     ?low=1  smaller video for slow links
         //   ?video=av1,hevc,h264   codecs this browser decodes in hardware, best first (omit for pictures only)
+        //   ?fq=1                  full quality even from a mesh address      ?ov=1  CamWall AI overlays
+        // Records: "O <camera> <length>\n" + detection JSON, "Z <camera> <length>\n" + zones JSON (CamWall.Overlay.cs)
         static void ServeFeed(WebContext ctx)
         {
             var q = ctx.Request.QueryString;
             Camera focus = Find(q["focus"]);
-            bool hd = q["hd"] == "1", low = q["low"] == "1";
+            bool hd = q["hd"] == "1";
+            // the small tier for "Save bandwidth" and for AREDN mesh viewers, unless they asked for full quality
+            bool low = q["low"] == "1" || (IsMeshViewer(ctx.Request.RemoteAddress) && q["fq"] != "1");
             double maxFps = D(q["fps"]);
             if (maxFps <= 0) maxFps = focus != null ? 30 : 5;
             int gapMs = (int)(1000 / Math.Min(30, Math.Max(0.2, maxFps)));
             var codecs = new List<string>();
             foreach (var v in (q["video"] ?? "").Split(',')) if (Array.IndexOf(CodecOrder, v.Trim()) >= 0) codecs.Add(v.Trim());
             string quality = (focus != null ? "full" : "wall") + (low ? "-low" : "");
+            bool overlays = q["ov"] == "1";
+            int ovGapMs = low ? 500 : 0;   // mesh viewers: at most 2 overlay updates a second
 
             var resp = ctx.Response;
             resp.StatusCode = 200;
@@ -489,6 +500,30 @@ namespace CamWall
                     {
                         FeedCam fc;
                         if (!state.TryGetValue(c.Id, out fc)) state[c.Id] = fc = new FeedCam { Cam = c };
+
+                        // --- CamWall AI overlays: one upstream subscription per camera, shared by every viewer
+                        if (overlays)
+                        {
+                            if (fc.Ov != null && (fc.Ov.Stop || !OverlayAvailable(c))) { ReleaseOverlay(fc.Ov); fc.Ov = null; fc.OvRetry = now.AddSeconds(10); }
+                            if (fc.Ov == null && now >= fc.OvRetry && OverlayAvailable(c)) { fc.Ov = AcquireOverlay(c); fc.OvSeq = 0; fc.ZSeq = 0; }
+                            if (fc.Ov != null)
+                            {
+                                byte[] zb = null, ob = null;
+                                bool pend = false;
+                                lock (OverlaySubs)
+                                {
+                                    if (fc.Ov.ZonesSeq != fc.ZSeq) { zb = fc.Ov.Zones; fc.ZSeq = fc.Ov.ZonesSeq; }
+                                    if (fc.Ov.Seq != fc.OvSeq)
+                                    {
+                                        if ((now - fc.OvSentAt).TotalMilliseconds >= ovGapMs) { ob = fc.Ov.Latest; fc.OvSeq = fc.Ov.Seq; }
+                                        else pend = true;
+                                    }
+                                }
+                                if (zb != null) Write(output, "Z " + c.Id + " " + zb.Length + "\n", zb);
+                                if (ob != null) { Write(output, "O " + c.Id + " " + ob.Length + "\n", ob); fc.OvSentAt = now; lastWrite = now; }
+                                if (pend) waiting = true;
+                            }
+                        }
 
                         // --- video, when the camera is Live and this browser and computer share a codec
                         if (fc.Video != null && (fc.Video.Dead || c.Speed != "live"))
@@ -557,6 +592,7 @@ namespace CamWall
         {
             if (fc.JpegCounted) { Interlocked.Decrement(ref fc.Cam.JpegViewers); fc.JpegCounted = false; }
             if (fc.Video != null) { ReleaseVideo(fc.Video); fc.Video = null; }
+            if (fc.Ov != null) { ReleaseOverlay(fc.Ov); fc.Ov = null; }
         }
 
         static void Write(Stream output, string head, byte[] body)

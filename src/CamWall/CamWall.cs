@@ -47,6 +47,17 @@ namespace CamWall
         public bool ClockSync = true;              // keep the camera's clock right (when automatic sync is on)
         public bool HideOsd;                        // the camera's date/time overlay was hidden from Settings
         public string OsdBackup;                    // the overlays CamWall removed, to put them back
+        public bool Record;                         // record with the NVR (shown only when an NVR is paired)
+        public string RecordStream = "Sub";         // which stream the NVR records: "Sub", "Main", "Both" or "SD" (SD card only)
+        public bool LiveViaNvr;                     // take live video from the NVR's relay instead of the camera
+        public bool Overlays = true;                // CamWall AI detection overlays allowed on this camera (admin switch)
+        public string VideoCodec = "";              // live video codec override: "" (use the global choice), auto, av1, hevc, h264, original
+        // runtime: the latest event an add-on reported, for the wall badge (kept 24 hours, in memory only)
+        public string EventLabel, EventIcon, EventSeverity, EventId, EventText, EventFrom, EventUrl;
+        public DateTime EventUtc = DateTime.MinValue;
+        // runtime: the NVR's latest clock reading while it is clock keeper (POST /api/svc/clock)
+        public Dictionary<string, object> NvrClock;
+        public DateTime NvrClockUtc = DateTime.MinValue, NvrClockSyncedUtc = DateTime.MinValue;
         // runtime: camera clock (CamWall.Time.cs)
         public bool ClockKnown, ClockWaitingForHost, NtpByUs, NtpFailed;
         public long ClockOffsetMs;                  // camera UTC minus CamWall UTC
@@ -127,9 +138,11 @@ namespace CamWall
 
             Log("CamWall " + Version + " starting on " + System.Runtime.InteropServices.RuntimeInformation.OSDescription + ", data in " + homeDir);
             Secrets.Init(DataDir);
+            ChildProcesses.Init(DataDir, Log);
             LoadKey();
             LoadSettings();
             LoadState();
+            LoadPeers();
             InitVideo();
             ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + NetPort + "/";
             BrowserUrl = "http://localhost:" + NetPort + "/";
@@ -282,26 +295,7 @@ namespace CamWall
 
         static ICredentials CredOf(string user, string pass) { return string.IsNullOrEmpty(user) ? null : new NetworkCredential(user, pass ?? ""); }
 
-        static string Wsse(string user, string pass, DateTime createdUtc)
-        {
-            var nonce = new byte[16];
-            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(nonce);
-            string created = createdUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
-            byte[] cb = Encoding.UTF8.GetBytes(created + pass);
-            var all = new byte[nonce.Length + cb.Length];
-            Buffer.BlockCopy(nonce, 0, all, 0, nonce.Length);
-            Buffer.BlockCopy(cb, 0, all, nonce.Length, cb.Length);
-            string digest;
-            using (var sha = SHA1.Create()) digest = Convert.ToBase64String(sha.ComputeHash(all));
-            return "<s:Header><Security s:mustUnderstand=\"1\" xmlns=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd\"><UsernameToken>" +
-                   "<Username>" + XmlEsc(user) + "</Username>" +
-                   "<Password Type=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest\">" + digest + "</Password>" +
-                   "<Nonce EncodingType=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary\">" + Convert.ToBase64String(nonce) + "</Nonce>" +
-                   "<Created xmlns=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd\">" + created + "</Created>" +
-                   "</UsernameToken></Security></s:Header>";
-        }
-
-        static string XmlEsc(string s) { return System.Security.SecurityElement.Escape(s ?? ""); }
+        static string XmlEsc(string s) { return Onvif.XmlEsc(s); }
 
         static HttpResult Soap(string url, string inner, string user, string pass, int timeoutMs)
         {
@@ -309,13 +303,12 @@ namespace CamWall
         }
 
         // createdUtc: the WS-Security timestamp, in the camera's time when its clock is known to be off (CamWall.Time.cs).
+        // The envelope and WS-Security header are CamWall.Core's (Onvif.Envelope); the transport is CamWall's Http().
         static HttpResult Soap(string url, string inner, string user, string pass, int timeoutMs, DateTime createdUtc)
         {
             bool auth = !string.IsNullOrEmpty(user);
-            string env = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\">" +
-                         (auth ? Wsse(user, pass ?? "", createdUtc) : "") + "<s:Body>" + inner + "</s:Body></s:Envelope>";
             return Http("POST", url, auth ? new NetworkCredential(user, pass ?? "") : null, timeoutMs,
-                        Encoding.UTF8.GetBytes(env), "application/soap+xml; charset=utf-8");
+                        Encoding.UTF8.GetBytes(Onvif.Envelope(inner, user, pass, createdUtc)), "application/soap+xml; charset=utf-8");
         }
 
         static string Rx(string text, string pattern)
@@ -847,8 +840,10 @@ namespace CamWall
                             {"deviceUrl",c.DeviceUrl},{"mediaUrl",c.MediaUrl},{"ptzUrl",c.PtzUrl},{"ptzToken",c.PtzToken},
                             {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},
                             {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},
-                            {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup} });
+                            {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup},
+                            {"record",c.Record},{"recordStream",c.RecordStream},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays} });
                     }
+            BumpCameras();   // the add-ons re-pull the list when this version changes
             lock (StateLock)
             {
                 try { WriteAtomic(Path.Combine(DataDir, "cameras.json"), Json.Serialize(list)); }
@@ -876,6 +871,8 @@ namespace CamWall
                     c.MeshName = S(d, "meshName", c.Origin == "mesh" ? c.Name : null);
                     c.Speed = S(d, "speed", c.Origin == "mesh" ? "mesh" : "fast");
                     c.ClockSync = B(d, "clockSync", true); c.HideOsd = B(d, "hideOsd", false); c.OsdBackup = S(d, "osdBackup", null);
+                    c.Record = B(d, "record", false); c.RecordStream = S(d, "recordStream", "Sub");
+                    c.LiveViaNvr = B(d, "liveViaNvr", false); c.VideoCodec = S(d, "videoCodec", ""); c.Overlays = B(d, "overlays", true);
                     foreach (var sd in Items(d, "streams")) c.Streams.Add(StreamInfo.FromDict(sd));
                     if (c.Streams.Count > 0) AssignRoles(c.Streams); else StreamsFromUrls(c);
                     string pw = S(d, "pass", null);
@@ -952,6 +949,9 @@ namespace CamWall
                 var q = ctx.Request.QueryString;
                 var remote = ctx.Request.RemoteAddress;
                 if (!ClientAllowed(remote)) { Denied(ctx, remote); return; }   // Settings > Network > allowed networks
+                // Service calls from paired add-ons authenticate by signature, not by a login session.
+                if (path.StartsWith("/api/svc/")) { if (HandleService(ctx, path.Substring(9))) return; }
+                if (path.StartsWith("/api/relay/")) { ServeRelay(ctx, path.Substring(11)); return; }   // token in the URL (CamWall.Relay.cs)
                 if (!AuthRequired() && !OpenWithoutAccounts(ctx) && path != "/favicon.ico")
                 {
                     Send(ctx, 403, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(
@@ -964,8 +964,9 @@ namespace CamWall
                 if (path == "/api/login") { ApiLogin(ctx); return; }
                 if (path == "/api/logout") { ApiLogout(ctx); return; }
                 var user = CurrentUser(ctx);
-                if (path == "/api/me") { SendJson(ctx, 200, Me(user)); return; }
+                if (path == "/api/me") { var m = Me(user); m["meshViewer"] = IsMeshViewer(remote); SendJson(ctx, 200, m); return; }
                 if (path == "/api/time" && user != null) { SendJson(ctx, 200, TimeStatus()); return; }
+                if (path.StartsWith("/api/open/") && user != null) { OpenAddon(ctx, path.Substring(10), user); return; }
                 if (user == null)
                 {
                     if (path.StartsWith("/api/") || path.StartsWith("/snap/")) SendJson(ctx, 401, Err("login required"));
@@ -979,6 +980,8 @@ namespace CamWall
                 {
                     if (IsAdmin(user)) SendPage(ctx, "settings.html"); else Redirect(ctx, "/");
                 }
+                else if (path == "/watch" || path == "/watch.html") WatchPage(ctx, user);
+                else if (path.StartsWith("/api/watch/")) HandleWatch(ctx, path.Substring(11), user);
                 else if (path.StartsWith("/api/admin/"))
                 {
                     if (!IsAdmin(user)) SendJson(ctx, 403, Err("Only admins can change settings."));
@@ -1050,6 +1053,7 @@ namespace CamWall
         static Dictionary<string, object> Status()
         {
             var now = DateTime.UtcNow;
+            bool aiUp = AiReachable;
             var cams = new List<Camera>();
             lock (CamsLock) cams.AddRange(Cams.Values);
             cams.Sort(delegate(Camera a, Camera b) { return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); });
@@ -1061,11 +1065,16 @@ namespace CamWall
                         {"speed",c.Speed},{"live",c.LiveActive},{"canLive",c.GridMjpeg != null || c.HiMjpeg != null},{"fps",Fps(c)},
                         {"status",CamStatus(c)},{"seq",c.Jpeg == null ? 0 : c.Seq},{"error",c.Error},
                         {"ageSec", c.LastOk == DateTime.MinValue ? -1 : (int)(now - c.LastOk).TotalSeconds},
-                        {"newSec", c.FirstSeen == DateTime.MinValue ? -1 : (int)(now - c.FirstSeen).TotalSeconds} });
+                        {"newSec", c.FirstSeen == DateTime.MinValue ? -1 : (int)(now - c.FirstSeen).TotalSeconds},
+                        {"record", c.Record}, {"viaNvr", c.LiveViaNvr}, {"overlay", c.Overlays && aiUp},
+                        {"event", c.EventUtc == DateTime.MinValue || (now - c.EventUtc).TotalHours >= 24 ? null : new Dictionary<string, object> {
+                            {"label", c.EventLabel}, {"icon", c.EventIcon}, {"severity", c.EventSeverity}, {"text", c.EventText},
+                            {"id", c.EventId}, {"from", c.EventFrom}, {"utc", (long)(c.EventUtc - DateTime.UnixEpoch).TotalMilliseconds},
+                            {"ageSec", (int)(now - c.EventUtc).TotalSeconds} }} });
             return new Dictionary<string, object> {
                 {"node", NodeStatus}, {"meshEnabled", MeshEnabled}, {"meshHosts", MeshHostCount},
                 {"discoveryAgeSec", LastDiscovery == DateTime.MinValue ? -1 : (int)(now - LastDiscovery).TotalSeconds},
-                {"gridIntervalMs", GridMs}, {"cameras", list} };
+                {"gridIntervalMs", GridMs}, {"nvrPaired", NvrPaired}, {"aiPaired", AiPaired}, {"aiReachable", aiUp}, {"nowMs", (long)(NowUtc - DateTime.UnixEpoch).TotalMilliseconds}, {"cameras", list} };
         }
 
         static string CamStatus(Camera c) { return c.Failures == 0 && c.LastOk != DateTime.MinValue ? "live" : (c.Failures < 3 ? "unstable" : "offline"); }

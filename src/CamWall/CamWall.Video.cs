@@ -1,11 +1,31 @@
 // CamWall - video for "Live" cameras: ffmpeg turns the camera's stream (RTSP or MJPEG) into AV1 / H.265 / H.264
-// fragmented MP4, shared by every viewer that wants the same camera, size and codec. Each browser says which codecs
-// its hardware decodes; the feed picks the most bandwidth-efficient one this computer can encode.
+// fragmented MP4. Each encode is shared by every viewer that wants the same camera, tier and codec: one encode per
+// (camera, codec, tier), never one per viewer. Each browser says which codecs its hardware decodes; the feed picks
+// the most compact one this computer encodes in hardware without too much delay.
+//
+//  * Encoder probe (2.2): at startup every candidate encoder is tried with a short test encode; its speed (frames
+//    per second at 1080p) and added latency (frame in -> fragment out) are measured and cached in
+//    data/video-probe.json, and shown in Settings > Network > Video encoding. Software AV1/H.265 are used only if
+//    they keep up with 1080p30; libx264 (ultrafast, zerolatency) is the last resort.
+//  * Latency guard: if the best AV1 encoder adds more than "av1ExtraLatencyLimitMs" (default 500) over the best
+//    H.264 encoder on this computer, Auto skips AV1 and uses the next codec.
+//  * Tiers: LAN viewers get the source resolution (AV1 about 1.8 Mbit/s at 1080p25); viewers on AREDN mesh
+//    addresses ("meshViewerRanges", default 10.0.0.0/8, unless they are on one of this computer's LANs) and
+//    viewers who ticked "Save bandwidth" get 640x360 at 300-600 kbit/s. "Full quality" in the full-screen view
+//    asks for the LAN tier anyway.
+//  * Low latency everywhere: no B-frames, a keyframe every second (= one fMP4 fragment per second), NVENC p4 + ll,
+//    QSV low_power + async_depth 1, SVT-AV1 preset 10 low-delay, x264 ultrafast + zerolatency.
+//  * NVR relays: for a camera the paired NVR records (or set to "Live video through the NVR"), CamWall takes the
+//    NVR's relay (GET <nvr>/api/svc/relays): an already-encoded variant the browser decodes is passed through
+//    untouched; otherwise the NVR's source relay is transcoded, so the camera's stream crosses the radio once.
+//  * Hardware sessions are spread over the encoder families present (NVIDIA, Intel, AMD...), each up to
+//    "maxHardwareEncodes" (default 8, the consumer NVIDIA limit).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Threading;
 
@@ -27,16 +47,49 @@ namespace CamWall
         public long NextSeq { get { return FragBase + Frags.Count; } }
     }
 
+    // What the startup probe found out about one encoder.
+    public class EncoderProbe
+    {
+        public string Encoder, Codec, Error = "";
+        public bool Works, Usable, Simple;     // Simple: works only without the low-latency extras
+        public double Fps1080 = -1, LatencyMs = -1;
+
+        public Dictionary<string, object> ToDict()
+        {
+            return new Dictionary<string, object> {
+                { "encoder", Encoder }, { "codec", Codec }, { "works", Works }, { "usable", Usable }, { "simple", Simple },
+                { "fps1080", Math.Round(Fps1080, 1) }, { "latencyMs", Math.Round(LatencyMs) }, { "error", Error } };
+        }
+
+        public static EncoderProbe FromDict(Dictionary<string, object> d)
+        {
+            Func<string, object> g = k => { object v; return d.TryGetValue(k, out v) ? v : null; };
+            Func<string, double> n = k => { try { return Convert.ToDouble(g(k) ?? -1, CultureInfo.InvariantCulture); } catch { return -1; } };
+            return new EncoderProbe { Encoder = Convert.ToString(g("encoder")), Codec = Convert.ToString(g("codec")), Error = Convert.ToString(g("error") ?? ""),
+                                      Works = g("works") is bool && (bool)g("works"), Usable = g("usable") is bool && (bool)g("usable"),
+                                      Simple = g("simple") is bool && (bool)g("simple"), Fps1080 = n("fps1080"), LatencyMs = n("latencyMs") };
+        }
+    }
+
     public static partial class Server
     {
         static string FfmpegPath;
         static string VideoStatus = "checking for ffmpeg...";
-        // codec -> working encoders, best first (hardware before software)
+        // codec -> usable encoders, best first (hardware before software)
         static readonly Dictionary<string, List<string>> Encoders = new Dictionary<string, List<string>>();
+        static readonly Dictionary<string, EncoderProbe> Probes = new Dictionary<string, EncoderProbe>();
         static readonly Dictionary<string, VideoSession> Sessions = new Dictionary<string, VideoSession>();
         static readonly Dictionary<string, DateTime> SessionRetry = new Dictionary<string, DateTime>();
         static readonly object VideoLock = new object();
         static readonly string[] CodecOrder = { "av1", "hevc", "h264" };
+        static string LiveCodec = "auto";            // settings: auto, av1, hevc, h264, original
+        static int Av1ExtraLatencyLimitMs = 500;
+        static bool Av1Allowed = true;
+        static string Av1Note = "";
+        static volatile bool VideoProbing;
+        static List<string> MeshViewerRanges = new List<string> { "10.0.0.0/8" };
+        const string ProbeVersion = "3";
+
         // Hardware encoders first, per operating system; software last (CPU-heavy, limited to MaxSwSessions).
         static Dictionary<string, string[]> EncoderCandidates
         {
@@ -44,14 +97,14 @@ namespace CamWall
             {
                 if (OperatingSystem.IsMacOS())
                     return new Dictionary<string, string[]> {
-                        { "av1",  new[] { "libsvtav1" } },                       // Apple hardware doesn't encode AV1 (yet)
+                        { "av1",  new[] { "libsvtav1" } },                       // Apple hardware decodes AV1 (M3 and later) but doesn't encode it
                         { "hevc", new[] { "hevc_videotoolbox", "libx265" } },
                         { "h264", new[] { "h264_videotoolbox", "libx264" } } };
                 if (OperatingSystem.IsLinux())
                     return new Dictionary<string, string[]> {
-                        { "av1",  new[] { "av1_nvenc", "av1_vaapi", "av1_qsv", "libsvtav1" } },
-                        { "hevc", new[] { "hevc_nvenc", "hevc_vaapi", "hevc_qsv", "libx265" } },
-                        { "h264", new[] { "h264_nvenc", "h264_vaapi", "h264_qsv", "libx264" } } };
+                        { "av1",  new[] { "av1_nvenc", "av1_qsv", "av1_vaapi", "libsvtav1" } },
+                        { "hevc", new[] { "hevc_nvenc", "hevc_qsv", "hevc_vaapi", "libx265" } },
+                        { "h264", new[] { "h264_nvenc", "h264_qsv", "h264_vaapi", "libx264" } } };
                 return new Dictionary<string, string[]> {
                     { "av1",  new[] { "av1_nvenc", "av1_qsv", "av1_amf", "libsvtav1" } },
                     { "hevc", new[] { "hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265" } },
@@ -61,6 +114,12 @@ namespace CamWall
         // Simultaneous encodes per encoder family (consumer NVIDIA cards allow 8; software encoders are CPU-heavy).
         static int MaxHwSessions = 8, MaxSwSessions = 2;
         static string VaapiDevice = "/dev/dri/renderD128";
+
+        static string NormLiveCodec(string s)
+        {
+            s = (s ?? "").Trim().ToLowerInvariant();
+            return s == "av1" || s == "hevc" || s == "h264" || s == "original" ? s : "auto";
+        }
 
         static string Family(string enc)
         {
@@ -92,19 +151,24 @@ namespace CamWall
         // Filter steps after scaling, and encoder options, for a bitrate target (kbit/s).
         static string EncoderFilterTail(string enc) { return Family(enc) == "vaapi" ? ",format=nv12,hwupload" : ""; }
 
-        static string EncoderArgs(string enc, int kbps)
+        static bool SimpleArgs(string enc) { lock (VideoLock) { EncoderProbe p; return Probes.TryGetValue(enc, out p) && p.Simple; } }
+
+        static string EncoderArgs(string enc, int kbps) { return EncoderArgs(enc, kbps, SimpleArgs(enc)); }
+
+        // Low-latency settings per encoder. "simple" leaves out the extras an older ffmpeg or driver may refuse.
+        static string EncoderArgs(string enc, int kbps, bool simple)
         {
             string br = kbps + "k", max = (int)(kbps * 1.5) + "k", buf = kbps * 2 + "k";
             switch (Family(enc))
             {
-                case "nvenc": return "-c:v " + enc + " -preset p4 -tune ll -rc vbr -b:v " + br + " -maxrate " + max + " -bufsize " + buf + " -pix_fmt yuv420p ";
-                case "qsv": return "-c:v " + enc + " -preset veryfast -b:v " + br + " -maxrate " + max + " -bufsize " + buf + " -pix_fmt nv12 ";
-                case "amf": return "-c:v " + enc + " -quality speed -rc vbr_peak -b:v " + br + " -maxrate " + max + " -pix_fmt nv12 ";
+                case "nvenc": return "-c:v " + enc + " -preset p4 -tune ll " + (simple ? "" : "-zerolatency 1 ") + "-rc vbr -b:v " + br + " -maxrate " + max + " -bufsize " + buf + " -pix_fmt yuv420p ";
+                case "qsv": return "-c:v " + enc + " -preset veryfast " + (simple ? "" : "-low_power 1 -async_depth 1 ") + "-b:v " + br + " -maxrate " + max + " -bufsize " + buf + " -pix_fmt nv12 ";
+                case "amf": return "-c:v " + enc + " -quality speed " + (simple ? "" : "-usage lowlatency ") + "-rc vbr_peak -b:v " + br + " -maxrate " + max + " -pix_fmt nv12 ";
                 case "vaapi": return "-c:v " + enc + " -rc_mode VBR -b:v " + br + " -maxrate " + max + " ";
-                case "videotoolbox": return "-c:v " + enc + " -realtime 1 -b:v " + br + " -maxrate " + max + " -pix_fmt nv12 ";
+                case "videotoolbox": return "-c:v " + enc + " -realtime 1 " + (simple ? "" : "-prio_speed 1 ") + "-b:v " + br + " -maxrate " + max + " -pix_fmt nv12 ";
                 default:
-                    if (enc == "libsvtav1") return "-c:v libsvtav1 -preset 10 -b:v " + br + " -pix_fmt yuv420p ";
-                    return "-c:v " + enc + " -preset veryfast -tune zerolatency -b:v " + br + " -maxrate " + max + " -bufsize " + buf + " -pix_fmt yuv420p ";
+                    if (enc == "libsvtav1") return "-c:v libsvtav1 -preset 10 " + (simple ? "" : "-svtav1-params pred-struct=1:rc=2 ") + "-b:v " + br + " -pix_fmt yuv420p ";
+                    return "-c:v " + enc + " -preset ultrafast -tune zerolatency -b:v " + br + " -maxrate " + max + " -bufsize " + buf + " -pix_fmt yuv420p ";
             }
         }
 
@@ -115,30 +179,23 @@ namespace CamWall
             foreach (var s in all) { s.Dead = true; try { if (!s.Proc.HasExited) s.Proc.Kill(); } catch { } }
         }
 
-        // ------------------------------------------------------------ startup: find ffmpeg and test the encoders
+        // ------------------------------------------------------------ startup: find ffmpeg and probe the encoders
         static void InitVideo()
         {
             if (!B(Cfg, "video", true)) { VideoStatus = "off (\"video\": false in config.json)"; return; }
             MaxHwSessions = Math.Max(1, I(Cfg, "maxHardwareEncodes", 8));
             MaxSwSessions = Math.Max(0, I(Cfg, "maxSoftwareEncodes", 2));
             VaapiDevice = S(Cfg, "vaapiDevice", VaapiDevice);
+            Av1ExtraLatencyLimitMs = Math.Max(0, I(Cfg, "av1ExtraLatencyLimitMs", 500));
+            MeshViewerRanges = L(Cfg, "meshViewerRanges", MeshViewerRanges.ToArray());
             StartThread(delegate
             {
                 try
                 {
                     FfmpegPath = FindFfmpeg();
                     if (FfmpegPath == null) { VideoStatus = "ffmpeg not found - live cameras use MJPEG/JPEG pictures. Install ffmpeg or set \"ffmpeg\" in config.json."; Log("video: " + VideoStatus); return; }
-                    var found = new List<string>();
-                    foreach (var codec in CodecOrder)
-                    {
-                        var ok = new List<string>();
-                        foreach (var enc in EncoderCandidates[codec])
-                            if (TestEncoder(enc)) ok.Add(enc);
-                        lock (VideoLock) Encoders[codec] = ok;
-                        if (ok.Count > 0) found.Add(CodecLabel(codec) + ": " + string.Join(", ", ok));
-                    }
-                    VideoStatus = found.Count == 0 ? "ffmpeg found, but no encoder worked" : "ready (" + string.Join("; ", found) + ")";
-                    Log("video: ffmpeg at " + FfmpegPath + " - " + VideoStatus);
+                    if (LoadProbeCache()) { ApplyProbes(); Log("video: ffmpeg at " + FfmpegPath + " - " + VideoStatus + " (encoder test results from data/video-probe.json)"); }
+                    else RunProbe();
                 }
                 catch (Exception e) { VideoStatus = "error: " + e.Message; Log("video setup failed: " + e.Message); }
             }, "video-init");
@@ -147,59 +204,224 @@ namespace CamWall
 
         static string CodecLabel(string codec) { return codec == "av1" ? "AV1" : codec == "hevc" ? "H.265" : codec == "h264" ? "H.264" : codec; }
 
-        // config "ffmpeg" > next to CamWall (installers may bundle it) > PATH > common install folders.
-        static string FindFfmpeg()
+        static string ProbeFile { get { return Path.Combine(DataDir, "video-probe.json"); } }
+
+        static string FfmpegSignature()
         {
-            bool win = OperatingSystem.IsWindows();
-            string exe = win ? "ffmpeg.exe" : "ffmpeg";
-            string cfg = S(Cfg, "ffmpeg", "");
-            if (cfg.Length > 0 && File.Exists(cfg)) return cfg;
-            foreach (var f in new[] { Path.Combine(AppDir, exe), Path.Combine(AppDir, "ffmpeg", exe), Path.Combine(AppDir, "ffmpeg", "bin", exe) })
-                if (File.Exists(f)) return f;
-            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-            {
-                try { string f = Path.Combine(dir.Trim().Trim('"'), exe); if (dir.Trim().Length > 0 && File.Exists(f)) return f; } catch { }
-            }
-            if (win)
-            {
-                // winget installs (a service doesn't see the user's PATH): user and machine-wide package folders
-                foreach (var pk in new[] {
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WinGet\Packages"),
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"WinGet\Packages") })
-                {
-                    try
-                    {
-                        if (Directory.Exists(pk))
-                            foreach (var d in Directory.GetDirectories(pk, "*FFmpeg*"))
-                                foreach (var f in Directory.GetFiles(d, "ffmpeg.exe", SearchOption.AllDirectories)) return f;
-                    }
-                    catch { }
-                }
-                foreach (var f in new[] { @"C:\ffmpeg\bin\ffmpeg.exe", @"C:\Program Files\ffmpeg\bin\ffmpeg.exe" }) if (File.Exists(f)) return f;
-            }
-            else
-                foreach (var f in new[] { "/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/opt/local/bin/ffmpeg", "/snap/bin/ffmpeg" })
-                    if (File.Exists(f)) return f;
-            return null;
+            try { var fi = new FileInfo(FfmpegPath); return FfmpegPath + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks + "|" + ProbeVersion; }
+            catch { return FfmpegPath; }
         }
 
-        static bool TestEncoder(string enc)
+        static bool LoadProbeCache()
         {
-            if (Family(enc) == "vaapi" && !File.Exists(VaapiDevice)) return false;
             try
             {
-                var p = Process.Start(new ProcessStartInfo {
-                    FileName = FfmpegPath, UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
-                    Arguments = "-hide_banner -loglevel error -nostdin " + EncoderInputArgs(enc) + "-f lavfi -i color=c=gray:s=640x360:r=15 -frames:v 5 " +
-                                (Family(enc) == "vaapi" ? "-vf format=nv12,hwupload " : "") + EncoderArgs(enc, 500) + "-f null -" });
-                p.StandardOutput.ReadToEndAsync(); var err = p.StandardError.ReadToEndAsync();
-                if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } return false; }
-                return p.ExitCode == 0;
+                if (!File.Exists(ProbeFile)) return false;
+                var d = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(ProbeFile));
+                if (S(d, "signature", "") != FfmpegSignature()) return false;
+                lock (VideoLock) { Probes.Clear(); foreach (var o in Items(d, "probes")) { var p = EncoderProbe.FromDict(o); Probes[p.Encoder] = p; } }
+                return Probes.Count > 0;
             }
             catch { return false; }
         }
 
-        static bool VideoReady() { lock (VideoLock) return FfmpegPath != null && Encoders.Count > 0; }
+        // Tries every candidate encoder; run at startup when ffmpeg is new or changed, and from Settings.
+        static void RunProbe()
+        {
+            if (VideoProbing) return;
+            VideoProbing = true;
+            try
+            {
+                VideoStatus = "testing encoders (speed and delay)...";
+                Log("video: ffmpeg at " + FfmpegPath + " - testing encoders");
+                var found = new Dictionary<string, EncoderProbe>();
+                foreach (var codec in CodecOrder)
+                    foreach (var enc in EncoderCandidates[codec])
+                    {
+                        var p = ProbeEncoder(enc, codec);
+                        found[enc] = p;
+                        if (p.Works) Log("video: " + enc + " (" + FamilyName(enc) + "): " + (p.Fps1080 > 0 ? Math.Round(p.Fps1080) + " fps at 1080p" : "speed unknown") +
+                                         ", adds " + (p.LatencyMs >= 0 ? Math.Round(p.LatencyMs) + " ms" : "? ms") + (p.Usable ? "" : " - not used: " + p.Error) +
+                                         (p.Simple ? " (without low-latency extras)" : ""));
+                    }
+                lock (VideoLock) { Probes.Clear(); foreach (var kv in found) Probes[kv.Key] = kv.Value; }
+                try
+                {
+                    var list = new List<object>();
+                    foreach (var p in found.Values) list.Add(p.ToDict());
+                    WriteAtomic(ProbeFile, Json.Serialize(new Dictionary<string, object> { { "signature", FfmpegSignature() }, { "probedUtc", DateTime.UtcNow.ToString("o") }, { "probes", list } }));
+                }
+                catch (Exception e) { Log("video: could not save the encoder test results: " + e.Message); }
+                ApplyProbes();
+                Log("video: " + VideoStatus + (Av1Note.Length > 0 ? "; " + Av1Note : ""));
+            }
+            finally { VideoProbing = false; }
+        }
+
+        static void ApplyProbes()
+        {
+            var found = new List<string>();
+            double bestAv1 = -1, bestH264 = -1;
+            lock (VideoLock)
+            {
+                foreach (var codec in CodecOrder)
+                {
+                    var ok = new List<string>();
+                    foreach (var enc in EncoderCandidates[codec])
+                    {
+                        EncoderProbe p;
+                        if (!Probes.TryGetValue(enc, out p) || !p.Usable) continue;
+                        ok.Add(enc);
+                        if (p.LatencyMs >= 0)
+                        {
+                            if (codec == "av1" && (bestAv1 < 0 || p.LatencyMs < bestAv1)) bestAv1 = p.LatencyMs;
+                            if (codec == "h264" && (bestH264 < 0 || p.LatencyMs < bestH264)) bestH264 = p.LatencyMs;
+                        }
+                    }
+                    Encoders[codec] = ok;
+                    if (ok.Count > 0) found.Add(CodecLabel(codec) + ": " + string.Join(", ", ok));
+                }
+            }
+            Av1Allowed = !(bestAv1 >= 0 && bestH264 >= 0 && bestAv1 - bestH264 > Av1ExtraLatencyLimitMs);
+            Av1Note = bestAv1 >= 0 && bestH264 >= 0 ? "AV1 adds " + Math.Round(bestAv1 - bestH264) + " ms over H.264 on this computer (limit " + Av1ExtraLatencyLimitMs + " ms)" +
+                      (Av1Allowed ? "" : ": Auto uses H.265 or H.264 instead") : "";
+            VideoStatus = found.Count == 0 ? "ffmpeg found, but no encoder worked" : "ready (" + string.Join("; ", found) + ")";
+        }
+
+        // config "ffmpeg" > next to CamWall (installers may bundle it) > PATH > common install folders.
+        // (CamWall.Core's FfmpegLocator, shared with the add-ons; winget folders included, since a service doesn't see
+        // the user's PATH.) Every ffmpeg goes through ChildProcesses, so none outlives CamWall.
+        static string FindFfmpeg() { return FfmpegLocator.Find(AppDir, S(Cfg, "ffmpeg", "")); }
+
+        static Process StartFfmpeg(string args, bool readStdout)
+        {
+            var p = ChildProcesses.Start(new ProcessStartInfo {
+                FileName = FfmpegPath, UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
+                Arguments = args });
+            if (!readStdout) p.StandardOutput.ReadToEndAsync();
+            return p;
+        }
+
+        static string ProbeVf(string enc) { return Family(enc) == "vaapi" ? "-vf format=nv12,hwupload " : ""; }
+
+        static bool TestEncoder(string enc, bool simple, out string error)
+        {
+            error = null;
+            if (Family(enc) == "vaapi" && !File.Exists(VaapiDevice)) { error = "no " + VaapiDevice; return false; }
+            try
+            {
+                var p = StartFfmpeg("-hide_banner -loglevel error -nostdin " + EncoderInputArgs(enc) + "-f lavfi -i color=c=gray:s=640x360:r=15 -frames:v 5 " +
+                                    ProbeVf(enc) + EncoderArgs(enc, 500, simple) + "-g 15 -bf 0 -f null -", false);
+                var err = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } error = "timed out"; return false; }
+                if (p.ExitCode == 0) return true;
+                string e = (err.Result ?? "").Trim();
+                int nl = e.LastIndexOf('\n');
+                error = nl >= 0 ? e.Substring(nl + 1) : e;
+                if (error.Length > 160) error = error.Substring(0, 160);
+                if (error.Length == 0) error = "exit code " + p.ExitCode;
+                return false;
+            }
+            catch (Exception e) { error = e.Message; return false; }
+        }
+
+        static EncoderProbe ProbeEncoder(string enc, string codec)
+        {
+            var r = new EncoderProbe { Encoder = enc, Codec = codec };
+            string err;
+            if (!TestEncoder(enc, false, out err))
+            {
+                string err2;
+                if (Family(enc) != "vaapi" && TestEncoder(enc, true, out err2)) r.Simple = true;
+                else { r.Error = err ?? "not available"; return r; }
+            }
+            r.Works = true;
+            r.Fps1080 = MeasureSpeed(enc, r.Simple);
+            r.LatencyMs = MeasureLatency(enc, r.Simple);
+            bool soft = Family(enc) == "software";
+            if (!soft || enc == "libx264") r.Usable = true;
+            else if (r.Fps1080 >= 30) r.Usable = true;
+            else r.Error = "too slow on this CPU (" + Math.Round(Math.Max(0, r.Fps1080)) + " fps at 1080p, needs 30)";
+            return r;
+        }
+
+        // Frames per second at 1080p, as fast as the encoder goes.
+        static double MeasureSpeed(string enc, bool simple)
+        {
+            try
+            {
+                const int frames = 150;
+                var sw = Stopwatch.StartNew();
+                var p = StartFfmpeg("-hide_banner -loglevel error -nostdin " + EncoderInputArgs(enc) + "-f lavfi -i testsrc2=s=1920x1080:r=30 -frames:v " + frames + " " +
+                                    ProbeVf(enc) + EncoderArgs(enc, 3000, simple) + "-g 30 -bf 0 -f null -", false);
+                p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(60000)) { try { p.Kill(); } catch { } return 0; }
+                if (p.ExitCode != 0) return -1;
+                return frames / Math.Max(0.05, sw.Elapsed.TotalSeconds);
+            }
+            catch { return -1; }
+        }
+
+        // Added delay: a real-time 720p25 source with a keyframe every second, written as fragmented MP4 like a live
+        // session. Fragment i can only close when frame 25*(i+1) has been encoded, i.e. (i+1) seconds after the
+        // start plus the encoder's delay; the smallest excess over fragments 1-3 is the delay (plus ffmpeg's own
+        // start-up, the same for every encoder, so encoders compare fairly).
+        static double MeasureLatency(string enc, bool simple)
+        {
+            // ffmpeg 7+ reads the first 0.5 s at once ("-re" initial burst), which would hide the delay: turn that off
+            double r = MeasureLatency(enc, simple, "-readrate_initial_burst 0 ");
+            return r >= 0 ? r : MeasureLatency(enc, simple, "");
+        }
+
+        static double MeasureLatency(string enc, bool simple, string extra)
+        {
+            Process p = null;
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                p = StartFfmpeg("-hide_banner -loglevel error -nostdin " + EncoderInputArgs(enc) + "-re " + extra + "-f lavfi -i testsrc2=s=1280x720:r=25 -t 5 " +
+                                ProbeVf(enc) + EncoderArgs(enc, 1500, simple) + "-g 25 -bf 0 -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof pipe:1", true);
+                p.StandardError.ReadToEndAsync();
+                var st = p.StandardOutput.BaseStream;
+                var hdr = new byte[8];
+                var skip = new byte[65536];
+                int frag = 0;
+                double best = double.MaxValue;
+                var until = DateTime.UtcNow.AddSeconds(25);
+                while (DateTime.UtcNow < until)
+                {
+                    if (!ReadExact(st, hdr, 0, 8)) break;
+                    long size = ((long)hdr[0] << 24) | ((long)hdr[1] << 16) | ((long)hdr[2] << 8) | hdr[3];
+                    string type = Encoding.ASCII.GetString(hdr, 4, 4);
+                    if (size < 8) break;
+                    if (type == "moof")
+                    {
+                        double t = sw.Elapsed.TotalMilliseconds;
+                        if (frag >= 1 && frag <= 3) best = Math.Min(best, t - (frag + 1) * 1000.0);
+                        frag++;
+                    }
+                    long left = size - 8;
+                    while (left > 0) { int n = st.Read(skip, 0, (int)Math.Min(skip.Length, left)); if (n <= 0) { left = -1; break; } left -= n; }
+                    if (left < 0) break;
+                }
+                p.WaitForExit(5000);
+                return best == double.MaxValue ? -1 : Math.Max(0, best);
+            }
+            catch { return -1; }
+            finally { if (p != null) try { if (!p.HasExited) p.Kill(); } catch { } }
+        }
+
+        static bool VideoReady() { lock (VideoLock) { if (FfmpegPath == null) return false; foreach (var l in Encoders.Values) if (l.Count > 0) return true; return false; } }
+
+        // Viewers on AREDN mesh addresses get the small tier, unless they are on one of this computer's own LANs.
+        static bool IsMeshViewer(IPAddress ip)
+        {
+            if (ip == null) return false;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip) || Net.OnLocalLan(ip)) return false;
+            foreach (var r in MeshViewerRanges) if (InCidr(ip, r)) return true;
+            return false;
+        }
 
         // ------------------------------------------------------------ sessions
         // Where a camera's video comes from: the chosen stream's RTSP (preferred: compact H.264/H.265) or MJPEG.
@@ -231,52 +453,129 @@ namespace CamWall
             catch { return url; }
         }
 
-        // quality: "wall" | "full" (+ "-low" for viewers saving bandwidth). codecs: what the browser decodes in hardware, best first.
+        static string NormCodec(string s)
+        {
+            s = (s ?? "").Trim().ToLowerInvariant().Replace(".", "");
+            if (s == "h264" || s == "avc" || s == "avc1") return "h264";
+            if (s == "h265" || s == "hevc" || s == "hvc1") return "hevc";
+            if (s == "av1" || s == "av01") return "av1";
+            return s;
+        }
+
+        // An NVR relay entry as a stream CamWall can read: { cameraId, stream, variant, codec, url, kind?, width?, height? }
+        static StreamInfo RelayStream(Dictionary<string, object> r)
+        {
+            string url = S(r, "url", null);
+            if (url == null) return null;
+            string codec = NormCodec(S(r, "codec", S(r, "encoding", null)));
+            if (codec.Length == 0 && S(r, "variant", "source") != "source") codec = NormCodec(S(r, "variant", ""));
+            var s = new StreamInfo { Key = "nvr-" + S(r, "stream", "") + "-" + S(r, "variant", "source"), Name = "NVR relay", Role = S(r, "stream", null),
+                                     Encoding = codec == "h264" ? "H.264" : codec == "hevc" ? "H.265" : codec == "av1" ? "AV1" : null, Relay = true,
+                                     Width = I(r, "width", 0), Height = I(r, "height", 0) };
+            if (url.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("rtsps://", StringComparison.OrdinalIgnoreCase)) s.Rtsp = url;
+            else if (S(r, "kind", "") == "mjpeg") s.Mjpeg = url;
+            else s.HttpVideo = url;
+            return s;
+        }
+
+        static bool SameRole(string a, string b) { return a != null && b != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+        // quality: "wall" | "full" (+ "-low" for the mesh tier). codecs: what the browser decodes in hardware, best first.
         static VideoSession AcquireVideo(Camera c, string quality, bool full, List<string> codecs)
         {
             if (!VideoReady() || codecs.Count == 0 || c.Speed != "live") return null;
-            var src = VideoSourceStream(c, full);
-            if (src == null) return null;
-            bool low = quality.EndsWith("-low");
-            foreach (var codec in codecs)
+            var cam = VideoSourceStream(c, full);
+            bool low = quality.EndsWith("-low"), wall = quality.StartsWith("wall");
+            string pref = !string.IsNullOrEmpty(c.VideoCodec) ? NormLiveCodec(c.VideoCodec) : LiveCodec;
+            string role = cam != null ? cam.Role : (wall ? "Sub" : "Main");
+
+            // The NVR's relays: the camera's stream already crossed the radio once, to the NVR.
+            var relays = c.LiveViaNvr || c.Record ? RelaysFor(c.Id) : new List<Dictionary<string, object>>();
+            StreamInfo relaySource = null;
+            foreach (var r in relays)
             {
-                if (Array.IndexOf(CodecOrder, codec) < 0) continue;
-                lock (VideoLock)
+                if (S(r, "variant", "source") != "source") continue;
+                var rs = RelayStream(r);
+                if (rs == null) continue;
+                if (relaySource == null || SameRole(rs.Role, role)) relaySource = rs;
+            }
+            var input = relaySource ?? LocalRelayInput(c, cam) ?? cam;   // an add-on already pulls this stream through CamWall: share it
+
+            // Codec order: the per-camera or global choice first, then what the browser decodes (AV1 only if fast enough here).
+            var plan = new List<string>();
+            if ((pref == "av1" || pref == "hevc" || pref == "h264") && codecs.Contains(pref)) plan.Add(pref);
+            foreach (var x in codecs) if (!plan.Contains(x) && Array.IndexOf(CodecOrder, x) >= 0 && (x != "av1" || Av1Allowed)) plan.Add(x);
+
+            foreach (var codec in plan)
+            {
+                // 1. The NVR already encodes this codec: pass its variant through (if it is small enough for the tier).
+                foreach (var r in relays)
                 {
-                    // camera already sends this codec over RTSP and we want full quality: pass it through untouched
-                    bool copy = src.Rtsp != null && !low && full && quality.StartsWith("full") &&
-                                ((codec == "h264" && src.Encoding == "H.264") || (codec == "hevc" && src.Encoding == "H.265")) &&
-                                !HasEncoder(codec);
-                    string key = c.Id + "|" + quality + "|" + codec + "|" + (src.Rtsp ?? src.Mjpeg);
-                    VideoSession s;
-                    if (Sessions.TryGetValue(key, out s) && !s.Dead) { s.Subscribers++; s.IdleSince = DateTime.MinValue; return s; }
-                    DateTime retry;
-                    if (SessionRetry.TryGetValue(key, out retry) && retry > DateTime.UtcNow) continue;
-                    string enc = copy ? "copy" : PickEncoder(codec);
-                    if (enc == null) continue;
-                    s = StartSession(c, src, key, quality, codec, enc);
-                    if (s == null) { SessionRetry[key] = DateTime.UtcNow.AddSeconds(30); continue; }
-                    s.Subscribers = 1;
-                    Sessions[key] = s;
-                    return s;
+                    var rs = RelayStream(r);
+                    if (rs == null || rs.Mjpeg != null || NormCodec(rs.Encoding) != codec) continue;
+                    bool fits = !low && !wall ? true : rs.Width > 0 ? rs.Width <= (low ? 640 : 960) : (wall && !low && SameRole(rs.Role, "Sub"));
+                    if (!fits) continue;
+                    var s = GetOrStartVideo(c, rs, quality, codec, "copy");
+                    if (s != null) return s;
                 }
+                if (input == null) continue;
+                // 2. "Original": pass the camera's own H.264/H.265 through untouched (not for the mesh tier).
+                bool srcMatches = (input.Rtsp != null || input.HttpVideo != null) &&
+                                  ((codec == "h264" && input.Encoding == "H.264") || (codec == "hevc" && input.Encoding == "H.265"));
+                bool copy = srcMatches && !low && (pref == "original" || (!wall && !HasEncoder(codec)));
+                var v = GetOrStartVideo(c, input, quality, codec, copy ? "copy" : null);
+                if (v != null) return v;
             }
             return null;
         }
 
+        static VideoSession GetOrStartVideo(Camera c, StreamInfo src, string quality, string codec, string enc)
+        {
+            string url = src.Rtsp ?? src.HttpVideo ?? src.Mjpeg;
+            url = System.Text.RegularExpressions.Regex.Replace(url, @"([?&])t=[^&]*", "$1t=");   // relay tokens rotate: share the session anyway
+            lock (VideoLock)
+            {
+                string key = c.Id + "|" + quality + "|" + codec + "|" + (enc == "copy" ? "copy|" : "") + url;
+                VideoSession s;
+                if (Sessions.TryGetValue(key, out s) && !s.Dead) { s.Subscribers++; s.IdleSince = DateTime.MinValue; return s; }
+                DateTime retry;
+                if (SessionRetry.TryGetValue(key, out retry) && retry > DateTime.UtcNow) return null;
+                string e = enc ?? PickEncoder(codec);
+                if (e == null) return null;
+                s = StartSession(c, src, key, quality, codec, e);
+                if (s == null) { SessionRetry[key] = DateTime.UtcNow.AddSeconds(30); return null; }
+                s.Subscribers = 1;
+                Sessions[key] = s;
+                return s;
+            }
+        }
+
         static bool HasEncoder(string codec) { List<string> l; return Encoders.TryGetValue(codec, out l) && l.Count > 0; }
 
-        // first working encoder for this codec whose family still has room (caller holds VideoLock)
+        // The hardware encoder for this codec whose family is least busy (spreads sessions over e.g. an NVIDIA card and
+        // an Intel iGPU), then software if it has room. Caller holds VideoLock.
         static string PickEncoder(string codec)
         {
             List<string> l;
             if (!Encoders.TryGetValue(codec, out l)) return null;
+            string best = null; double bestLoad = double.MaxValue;
             foreach (var enc in l)
             {
                 string fam = Family(enc);
+                if (fam == "software") continue;
                 int used = 0;
                 foreach (var s in Sessions.Values) if (!s.Dead && Family(s.Encoder) == fam) used++;
-                if (used < (fam == "software" ? MaxSwSessions : MaxHwSessions)) return enc;
+                if (used >= MaxHwSessions) continue;
+                double load = (double)used / MaxHwSessions;
+                if (load < bestLoad) { best = enc; bestLoad = load; }
+            }
+            if (best != null) return best;
+            foreach (var enc in l)
+            {
+                if (Family(enc) != "software") continue;
+                int used = 0;
+                foreach (var s in Sessions.Values) if (!s.Dead && Family(s.Encoder) == "software") used++;
+                if (used < MaxSwSessions) return enc;
             }
             return null;
         }
@@ -290,20 +589,26 @@ namespace CamWall
         static VideoSession StartSession(Camera c, StreamInfo src, string key, string quality, string codec, string enc)
         {
             bool low = quality.EndsWith("-low"), wall = quality.StartsWith("wall");
-            int maxW = wall ? (low ? 426 : 640) : (low ? 854 : 1920);
-            int fps = wall ? (low ? 4 : 10) : (low ? 8 : 25);
+            int srcW0 = src.Width > 0 ? src.Width : 1920;
+            // LAN tier: the source's own size full screen; mesh tier: 640x360.
+            int maxW = wall ? (low ? 426 : 640) : (low ? 640 : Math.Min(3840, srcW0));
+            int fps = wall ? (low ? 5 : 10) : (low ? 15 : 25);
             int srcW = src.Width > 0 ? src.Width : maxW, srcH = src.Height > 0 ? src.Height : srcW * 9 / 16;
             int outW = Math.Min(maxW, srcW), outH = Math.Max(2, outW * srcH / Math.Max(1, srcW));
-            // bitrate cap scaled from 1080p@25 by area and frame rate
-            double baseK = codec == "av1" ? 1500 : codec == "hevc" ? 1800 : 3000;
-            int kbps = (int)Math.Max(low ? 35 : 60, baseK * outW * outH / (1920.0 * 1080) * Math.Pow(fps / 25.0, 0.7));
+            // bitrate scaled from 1080p@25 by area and frame rate (AV1 about 1.8 Mbit/s at 1080p25)
+            double baseK = codec == "av1" ? 1800 : codec == "hevc" ? 2200 : 3500;
+            int kbps = (int)(baseK * outW * outH / (1920.0 * 1080) * Math.Pow(fps / 25.0, 0.7));
+            if (low && !wall) kbps = codec == "av1" ? 350 : codec == "hevc" ? 450 : 600;   // mesh tier: 300-600 kbit/s
+            else kbps = Math.Max(low ? 40 : 60, kbps);
             string user, pass;
             lock (c.Lock) { user = c.User; pass = c.Pass; }
+            if (src.Relay) { user = null; pass = null; }   // relays carry their own access in the URL
             var a = new StringBuilder("-hide_banner -loglevel error -nostdin -fflags nobuffer -flags low_delay ");
             if (enc != "copy") a.Append(EncoderInputArgs(enc));
             string input;
             // Short stream analysis = video starts sooner. Give up on a silent camera after 15 s (RTSP and HTTP name it differently).
             if (src.Rtsp != null) { a.Append("-probesize 500000 -analyzeduration 500000 -timeout 15000000 -rtsp_transport tcp "); input = WithLogin(src.Rtsp, user, pass); }
+            else if (src.HttpVideo != null) { a.Append("-probesize 500000 -analyzeduration 500000 -rw_timeout 15000000 "); input = src.HttpVideo; }
             else { a.Append("-use_wallclock_as_timestamps 1 -probesize 65536 -analyzeduration 0 -rw_timeout 15000000 -f mjpeg "); input = WithLogin(src.Mjpeg, user, pass); }   // MJPEG has no timestamps: use arrival time
             a.Append("-i \"").Append(input.Replace("\"", "%22")).Append("\" -an -sn -dn ");
             if (enc == "copy") a.Append("-c:v copy ");
@@ -311,15 +616,16 @@ namespace CamWall
             {
                 a.Append("-vf \"scale='min(" + maxW + ",iw)':-2,fps=" + fps + EncoderFilterTail(enc) + "\" ");
                 a.Append(EncoderArgs(enc, kbps));
-                a.Append("-g " + fps + " -bf 0 ");   // a keyframe every second: viewers can join within a second
+                a.Append("-g " + fps + " -bf 0 ");   // a keyframe (and fragment) every second: viewers join within a second
             }
             if (codec == "hevc") a.Append("-tag:v hvc1 ");   // Safari needs hvc1
             a.Append("-f mp4 -movflags frag_keyframe+empty_moov+default_base_moof pipe:1");
 
-            var s = new VideoSession { Key = key, CamId = c.Id, Codec = codec, Encoder = enc, Quality = quality, Source = src.Rtsp != null ? "RTSP " + (src.Encoding ?? "") : "MJPEG" };
+            string from = src.Relay ? "NVR relay " + (src.Encoding ?? "") : src.Rtsp != null ? "RTSP " + (src.Encoding ?? "") : "MJPEG";
+            var s = new VideoSession { Key = key, CamId = c.Id, Codec = codec, Encoder = enc, Quality = quality, Source = from.Trim() };
             try
             {
-                s.Proc = Process.Start(new ProcessStartInfo {
+                s.Proc = ChildProcesses.Start(new ProcessStartInfo {
                     FileName = FfmpegPath, Arguments = a.ToString(), UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = false });
             }
@@ -327,8 +633,9 @@ namespace CamWall
             s.Proc.ErrorDataReceived += delegate(object o, DataReceivedEventArgs ev)
             {
                 if (string.IsNullOrEmpty(ev.Data)) return;
-                // ffmpeg repeats the input URL, login included: never let a camera password reach the log
+                // ffmpeg repeats the input URL, login included: never let a camera password or relay token reach the log
                 string line = System.Text.RegularExpressions.Regex.Replace(ev.Data, @"(\w+://)[^/@\s]+@", "$1***@");
+                line = System.Text.RegularExpressions.Regex.Replace(line, @"([?&]t=)[^&\s""]+", "$1***");
                 if (line.Contains("Input buffer exhausted before END element")) return;   // harmless audio decoder chatter
                 lock (s.ErrLines) { s.ErrLines.Enqueue(line); while (s.ErrLines.Count > 10) s.ErrLines.Dequeue(); }
             };
@@ -500,8 +807,41 @@ namespace CamWall
                         { "kbps", (int)(s.Bytes * 8 / 1000 / secs) } });
                 }
             var enc = new Dictionary<string, object>();
-            lock (VideoLock) foreach (var kv in Encoders) enc[CodecLabel(kv.Key)] = kv.Value;
-            return new Dictionary<string, object> { { "status", VideoStatus }, { "ffmpeg", FfmpegPath }, { "encoders", enc }, { "sessions", list } };
+            var probes = new List<object>();
+            lock (VideoLock)
+            {
+                foreach (var kv in Encoders) enc[CodecLabel(kv.Key)] = kv.Value;
+                foreach (var codec in CodecOrder)
+                    foreach (var e in EncoderCandidates[codec])
+                    {
+                        EncoderProbe p;
+                        if (!Probes.TryGetValue(e, out p)) continue;
+                        var d = p.ToDict(); d["family"] = FamilyName(e); d["codecLabel"] = CodecLabel(codec);
+                        probes.Add(d);
+                    }
+            }
+            return new Dictionary<string, object> {
+                { "status", VideoStatus }, { "ffmpeg", FfmpegPath }, { "encoders", enc }, { "sessions", list }, { "probes", probes },
+                { "probing", VideoProbing }, { "liveCodec", LiveCodec }, { "av1Allowed", Av1Allowed }, { "av1Note", Av1Note },
+                { "av1ExtraLatencyLimitMs", Av1ExtraLatencyLimitMs }, { "maxHardwareEncodes", MaxHwSessions }, { "maxSoftwareEncodes", MaxSwSessions },
+                { "meshViewerRanges", MeshViewerRanges } };
+        }
+
+        // Settings > Network > Video encoding: the live codec choice, and "Test encoders again".
+        static string AdminVideoSettings(Dictionary<string, object> b, out object data)
+        {
+            data = null;
+            string was = LiveCodec;
+            LiveCodec = NormLiveCodec(S(b, "liveCodec", LiveCodec));
+            if (LiveCodec != was) { SaveSettings(); Log("live video codec: " + LiveCodec + " (new video sessions use it)"); }
+            if (B(b, "reprobe", false))
+            {
+                if (FfmpegPath == null) return "ffmpeg wasn't found, so there is nothing to test.";
+                if (VideoProbing) return "The encoders are being tested already.";
+                StartThread(RunProbe, "video-probe");
+            }
+            data = VideoInfo();
+            return null;
         }
     }
 }

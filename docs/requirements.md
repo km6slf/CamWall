@@ -34,9 +34,23 @@ encoder** makes this cheap; without one, software encoders work for a few camera
 | Raspberry Pi 5 | no | no | no | no hardware encoder: software only (fine for MJPEG/snapshots, a few video streams) |
 | none | software | software | software | SVT-AV1 / x265 / x264, about 1 core per 720p stream; limited to 2 at once by default |
 
-CamWall tests the encoders at startup and shows what it found in Settings > Network > Video encoding. Consumer
-NVIDIA cards allow about 8 simultaneous encodes; CamWall shares one encode between all viewers of the same
-camera, size and codec, and falls back to the next encoder or codec when a GPU is full.
+CamWall tests each encoder when it starts. The test measures speed (frames per second at 1080p) and how much delay
+the encoder adds. The results are cached in `data/video-probe.json` until ffmpeg changes and are shown in Settings >
+Network > Video encoding, which also has a **Test encoders again** button. CamWall encodes once per camera, codec
+and tier, and every viewer of that camera shares the encode. It spreads encodes over the GPUs (for example NVENC
+and Quick Sync) and falls back to the next encoder or codec when one is full. Consumer NVIDIA cards allow 8
+simultaneous encodes (`maxHardwareEncodes`).
+
+**AV1** gives the best picture for the bandwidth, which matters most on the mesh. To encode AV1 in hardware you need
+an NVIDIA RTX 40 series or newer, an Intel Arc or Core Ultra, or an AMD RX 7000 / Ryzen 7040 or newer. Apple M3 and
+later Macs decode AV1 but cannot encode it. With **Auto**, CamWall uses AV1 when this computer encodes it and the
+viewer's browser decodes it in hardware. If AV1 adds more than 500 ms of delay over H.264 on this computer, CamWall
+uses H.265 or H.264 instead (`av1ExtraLatencyLimitMs`). All encoders use low-latency settings.
+
+**Tiers.** Viewers on the LAN get the camera's full size. Viewers on mesh addresses (`meshViewerRanges`, default
+`10.0.0.0/8`, except addresses on this computer's own networks) get 640x360 at 15 fps. The bitrate depends on the
+codec: about 350 kbit/s for AV1, 450 for H.265 and 600 for H.264. A mesh viewer can press **Full quality** in the
+full-screen view to get the full size for that camera.
 
 ## Viewers (browsers)
 
@@ -128,6 +142,9 @@ are made from inside the container: open the port on the host.
 | Outbound | UDP 3702 multicast | ONVIF camera discovery during a network scan |
 | Outbound | the AREDN node's web port (80/8080) | mesh host list, AREDN setup assistant |
 | Inbound | UDP 123, only when **Time server** is on | cameras set their clocks from CamWall ([time](time.md)) |
+| Outbound | the add-ons' web ports | signed calls to paired [CamWall NVR / CamWall AI](addons.md) (health every 60 s, relays, detections) |
+| Inbound | TCP 8088 (same port) | signed calls from paired add-ons (`/api/svc/...`) and camera relays (`/api/relay/...`) |
+| Inbound/outbound | UDP 5353 multicast | finding add-ons (**Find add-ons on this network**, only when clicked) |
 | Outbound | UDP 123 to `pool.ntp.org` / `time.cloudflare.com`, every 30 minutes, only when **Check this computer's clock against internet time** is on (off by default) | internet time check |
 
 CamWall never contacts the internet: no telemetry, no update checks, no cloud services. The one exception is

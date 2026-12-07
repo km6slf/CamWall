@@ -68,6 +68,28 @@
   select { flex:1; background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
   #ptzmsg { color:var(--warn); font-size:12px; min-height:16px; }
   .hint { color:var(--muted); font-size:12px; }
+  /* 2.2: event badges, tile menu, High-event banner, CamWall AI overlays */
+  canvas.ov { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; }
+  .badge { position:absolute; top:6px; left:6px; display:none; gap:5px; align-items:center; max-width:75%; z-index:2;
+           background:rgba(0,0,0,.7); border:1px solid var(--line); border-radius:4px; padding:1px 6px; font-size:12px; cursor:pointer; }
+  .badge.sev-High { border-color:var(--bad); color:#ffb4ae; }
+  .badge.sev-Medium { border-color:var(--warn); color:#f2cc60; }
+  .badge span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .badge .bage { color:var(--muted); flex:none; }
+  .more { position:absolute; top:4px; right:4px; z-index:3; background:rgba(0,0,0,.6); color:#fff; border:1px solid var(--line);
+          border-radius:4px; width:26px; height:24px; cursor:pointer; font-size:15px; line-height:1; display:none; }
+  .tile:hover .more, .more.show { display:block; }
+  #menu { position:fixed; z-index:20; display:none; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:4px; min-width:170px; }
+  #menu button { display:block; width:100%; text-align:left; background:none; border:none; color:var(--text); padding:6px 10px; font:inherit; cursor:pointer; border-radius:4px; }
+  #menu button:hover { background:#21262d; }
+  #alert { display:none; background:#5a1d1d; border-bottom:2px solid var(--bad); padding:6px 14px; gap:10px; align-items:center; flex-wrap:wrap; }
+  #alert b { color:#fff; }
+  #alert .btn { padding:2px 8px; font-size:12px; }
+  /* face watch: possible matches, for users with face search only */
+  #fwalert { display:none; background:#3d1a4a; border-bottom:2px solid #d2a8ff; padding:8px 14px; gap:14px; align-items:center; flex-wrap:wrap; }
+  #fwalert .fw { display:flex; gap:8px; align-items:center; }
+  #fwalert img { width:72px; height:72px; border:1px solid var(--line); border-radius:4px; background:#000; }
+  #fwalert .btn { padding:2px 8px; font-size:12px; }
   @media (max-width:800px) { #focus { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) auto; }
                              #fimg { max-height:60vh; } #side { border-left:none; border-top:1px solid var(--line); } }
 </style>
@@ -84,20 +106,28 @@
     <select id="vchoice"><option value="auto">Auto</option><option value="av1">AV1</option><option value="hevc">H.265</option>
       <option value="h264">H.264</option><option value="off">Pictures only</option></select></label>
   <span class="stat" id="sCodec"></span>
+  <label id="ovlabel" style="display:none" title="Draw what CamWall AI detects (boxes, zones, alerts) over the live pictures">
+    <input type="checkbox" id="ovchk"> AI overlays</label>
   <label>Tile size <input type="range" id="size" min="220" max="720" step="20"></label>
   <span class="stat" id="sClock"></span>
   <span class="stat" id="sUser"></span>
+  <a class="btn" id="watchLink" href="/watch" style="display:none" title="Watch for a person (face watch with CamWall AI)">Watch for a person</a>
   <a class="btn" id="settingsLink" href="/settings" style="display:none">&#9881; Settings</a>
   <button class="btn" id="logout" style="display:none">Log out</button>
 </header>
 <div id="banner"></div>
+<div id="alert"></div>
+<div id="fwalert"></div>
+<div id="menu"></div>
 <div id="timeNote"><b>CamWall's time isn't confirmed</b>, so it isn't setting camera clocks. <a href="/settings#time">Check it in Settings &gt; Time</a></div>
 <main id="grid"><div class="empty">Connecting to camera server...</div></main>
 
 <div id="focus">
   <div id="fwrap">
     <img id="fimg" alt="">
-    <div id="fstatus"><span class="pill" id="fpill"></span><span id="fage"></span></div>
+    <canvas class="ov" id="fov"></canvas>
+    <div class="badge" id="fbadge"></div>
+    <div id="fstatus" style="z-index:2"><span class="pill" id="fpill"></span><span id="fage"></span></div>
   </div>
   <aside id="side">
     <div>
@@ -111,6 +141,10 @@
     <div class="row">
       <button class="btn" id="snapbtn" title="Download a fresh full-resolution picture (S)">&#128247; Save snapshot</button>
       <button class="btn" id="linkbtn" title="Copy a link that opens this camera directly">&#128279; Copy link</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="recbtn" style="display:none" title="Open this camera's recordings on the NVR, at the current time (new tab)">&#9654; Recordings</button>
+      <button class="btn" id="fqbtn" style="display:none" title="You are on a mesh address, so video is sent small. Full quality uses much more radio bandwidth.">Full quality</button>
     </div>
     <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="stampchk"> Stamp camera name and time on snapshots</label>
     <div id="snapmsg" class="hint" style="min-height:16px"></div>
@@ -196,6 +230,8 @@ function feedParams() {
   if (focusId) { p.set('focus', focusId); if (hdOn) p.set('hd', '1'); p.set('fps', lowBw() ? 2 : 30); }
   else p.set('fps', lowBw() ? 1 : 5);
   if (lowBw()) p.set('low', '1');
+  if (focusId && fullQ) p.set('fq', '1');
+  if (overlaysOn()) p.set('ov', '1');
   if (typeof videoCodecs === 'function') { const v = videoCodecs(); if (v) p.set('video', v); }
   return p;
 }
@@ -221,6 +257,7 @@ async function runFeed(url, ctl) {
     if (ctl.signal.aborted) return;
     if (parts[0] === 'F') showFrame(parts[1], data);
     else if ((parts[0] === 'I' || parts[0] === 'V') && typeof videoData === 'function') videoData(parts[0], parts[1], parts[0] === 'I' ? parts[2] : null, data);
+    else if (parts[0] === 'O' || parts[0] === 'Z') overlayData(parts[0], parts[1], data);
   }
 }
 
@@ -349,9 +386,14 @@ function showFrame(id, data) {
 function makeTile(cam) {
   const el = document.createElement('div');
   el.className = 'tile';
-  el.innerHTML = '<img alt=""><div class="msg"></div><div class="bar"><span class="pill"></span>' +
-                 '<span class="name"></span><span class="tag ptz">PTZ</span><span class="age"></span></div>';
-  el.addEventListener('click', () => openFocus(cam.id));
+  el.innerHTML = '<img alt=""><canvas class="ov"></canvas><div class="badge"></div><button class="more" title="More">&#8942;</button>' +
+                 '<div class="msg"></div><div class="bar"><span class="pill"></span>' +
+                 '<span class="name"></span><span class="tag ptz">PTZ</span><span class="tag rec" title="Recorded by the NVR">REC</span><span class="age"></span></div>';
+  el.addEventListener('click', e => {
+    if (e.target.closest('.more')) { e.stopPropagation(); return showMenu(cam.id, e.target.closest('.more')); }
+    if (e.target.closest('.badge')) { e.stopPropagation(); const c = window.cam(cam.id); if (c && c.event && me && me.recordings) return openRecordings(cam.id, c.event.utc, c.event.id); }
+    openFocus(cam.id);
+  });
   const t = { el, img: el.querySelector('img'), seq: -1, busy: false, url: null };
   tiles.set(cam.id, t);
   return t;
@@ -389,12 +431,20 @@ function render(d) {
     pill.textContent = c.status.toUpperCase();
     el.querySelector('.name').textContent = c.name;
     el.querySelector('.ptz').style.display = c.ptz ? '' : 'none';
+    el.querySelector('.rec').style.display = c.record && d.nvrPaired ? '' : 'none';
+    el.querySelector('.more').style.display = me && me.recordings ? '' : 'none';
+    setBadge(el.querySelector('.badge'), c);
     el.querySelector('.age').textContent = c.status === 'live' ? fpsText(c) : fmtAge(c.ageSec);
     el.querySelector('.msg').textContent = c.seq === 0 ? 'Waiting for first image...'
       : 'OFFLINE · last image ' + fmtAge(c.ageSec) + (c.error ? ' (' + c.error + ')' : '');
     el.title = c.name + ' — ' + c.ip + (c.error ? '\n' + c.error : '');
   }
   if (focusId) renderFocus();
+  renderAlert();
+  clockSkew = d.nowMs ? d.nowMs - Date.now() : 0;
+  $('ovlabel').style.display = d.aiReachable ? '' : 'none';
+  const ovNow = overlaysOn();
+  if (ovNow !== lastOv) { lastOv = ovNow; if (feedCtl) restartFeed(); }
 }
 
 function fpsText(c) {
@@ -498,6 +548,10 @@ function renderFocus() {
   $('fage').textContent = c.status === 'live' ? [c.hd ? 'HD' : '', fpsText(c)].filter(Boolean).join(' · ') : 'last image ' + fmtAge(c.ageSec);
   $('hdbtn').style.display = c.hasHd ? '' : 'none';
   $('hdbtn').classList.toggle('on', hdOn);
+  $('recbtn').style.display = me && me.recordings ? '' : 'none';
+  $('fqbtn').style.display = me && me.meshViewer ? '' : 'none';
+  $('fqbtn').classList.toggle('on', fullQ);
+  setBadge($('fbadge'), c);
   const canPtz = c.ptz && me && me.ptz;
   $('ptzbox').style.display = canPtz ? '' : 'none';
   $('noptz').style.display = canPtz ? 'none' : '';
@@ -565,6 +619,8 @@ async function loadPresets(id) {
 }
 $('goto').addEventListener('click', () => { const v = $('presets').value; if (v) ptz({ action: 'preset', token: v }); });
 $('close').addEventListener('click', closeFocus);
+$('recbtn').addEventListener('click', () => { if (focusId) openRecordings(focusId); });
+$('fqbtn').addEventListener('click', () => { fullQ = !fullQ; renderFocus(); restartFeed(); });
 $('hdbtn').addEventListener('click', () => { hdOn = !hdOn; renderFocus(); restartFeed(); });
 $('lowbw').checked = lowBw();
 $('lowbw').addEventListener('change', e => { localStorage.setItem('camwall.lowbw', e.target.checked ? '1' : '0'); restartFeed(); });
@@ -586,6 +642,8 @@ async function loadMe() {
     me = await (await fetch('/api/me', { cache: 'no-store' })).json();
     if (me.authRequired && !me.loggedIn) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); return; }
     $('settingsLink').style.display = me.admin ? '' : 'none';
+    $('watchLink').style.display = me.faceWatch ? '' : 'none';
+    if (me.faceWatch && !fwTimer) { fwTimer = true; pollWatch(); }
     $('logout').style.display = me.authRequired ? '' : 'none';
     $('sUser').textContent = me.authRequired ? me.user + ' (' + me.role + ')' : '';
     if (me.admin) checkTime();
@@ -606,6 +664,192 @@ function showCodecs() {
   $('sCodec').textContent = detectedCodecs.length ? 'decodes: ' + detectedCodecs.map(c => ({ av1: 'AV1', hevc: 'H.265', h264: 'H.264' })[c]).join(', ') : 'no video decoding';
   $('sCodec').title = 'Hardware video decoding this device offers (most compact first)';
 }
+// ---------------------------------------------------------------- 2.2: recordings links, events, AI overlays
+let fullQ = false, clockSkew = 0, lastOv = false;
+// Opens the NVR at this camera and time in a new tab, signed in with a 5-minute token from CamWall.
+async function openRecordings(id, utc, eventId) {
+  const w = window.open('', '_blank');   // open now, inside the click, so popup blockers allow it
+  try {
+    const q = new URLSearchParams({ kind: 'nvr' });
+    if (utc) q.set('utc', utc);
+    if (eventId) q.set('event', eventId);
+    const r = await fetch('/api/open/' + encodeURIComponent(id) + '?' + q, { cache: 'no-store' });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'failed');
+    if (w) { w.opener = null; w.location.href = j.url; } else location.href = j.url;
+  } catch (e) {
+    if (w) w.close();
+    $('banner').textContent = 'Recordings: ' + e.message; $('banner').style.display = 'block';
+    setTimeout(() => $('banner').style.display = 'none', 6000);
+  }
+}
+function showMenu(id, btn) {
+  const m = $('menu'), r = btn.getBoundingClientRect();
+  const items = [['Full screen', () => openFocus(id)]];
+  if (me && me.recordings) items.push(['Recordings', () => openRecordings(id)]);
+  const c = cam(id);
+  if (me && me.recordings && c && c.event) items.push(['Recordings at the event', () => openRecordings(id, c.event.utc, c.event.id)]);
+  items.push(['Copy link', async () => { const l = cameraLink(id); $('banner').textContent = (await copyText(l)) ? 'Link copied: ' + l : 'Copy this link: ' + l; $('banner').style.display = 'block'; setTimeout(() => $('banner').style.display = 'none', 4000); }]);
+  m.innerHTML = '';
+  for (const [label, fn] of items) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { hideMenu(); fn(); }; m.appendChild(b); }
+  m.style.display = 'block';
+  m.style.left = Math.min(r.left, window.innerWidth - m.offsetWidth - 8) + 'px';
+  m.style.top = (r.bottom + 4) + 'px';
+}
+function hideMenu() { $('menu').style.display = 'none'; }
+document.addEventListener('click', e => { if (!e.target.closest('#menu') && !e.target.closest('.more')) hideMenu(); });
+
+const SEV_ICON = { High: '\u26a0', Medium: '\u25b2', Low: '\u25cf' };
+function setBadge(b, c) {
+  const ev = c.event;
+  if (!ev) { b.style.display = 'none'; return; }
+  b.style.display = 'flex';
+  b.className = 'badge sev-' + ev.severity;
+  b.title = (ev.text || ev.label) + ' (' + ev.severity + ', from ' + (ev.from === 'ai' ? 'CamWall AI' : 'the NVR') + ')' + (me && me.recordings ? '\nClick to open the recording' : '');
+  b.innerHTML = '<span>' + esc(ev.icon || SEV_ICON[ev.severity] || '\u25cf') + '</span><span>' + esc(ev.label) + '</span><span class="bage">' + esc(fmtAge(ev.ageSec)) + '</span>';
+}
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// High-severity events: a banner for people who can open recordings (others see the tile badge).
+const dismissed = new Set();
+function renderAlert() {
+  const a = $('alert');
+  if (!state || !me || !me.recordings) { a.style.display = 'none'; return; }
+  const hi = state.cameras.filter(c => c.event && c.event.severity === 'High' && c.event.ageSec < 600 && !dismissed.has(c.id + '@' + c.event.utc));
+  if (!hi.length) { a.style.display = 'none'; return; }
+  a.style.display = 'flex';
+  a.innerHTML = hi.slice(0, 3).map(c => '<span><b>' + esc(c.event.label) + '</b> on <b>' + esc(c.name) + '</b> · ' + esc(fmtAge(c.event.ageSec)) + '</span>' +
+    '<button class="btn" data-ashow="' + esc(c.id) + '">Show</button><button class="btn" data-arec="' + esc(c.id) + '">Recording</button>' +
+    '<button class="btn" data-adis="' + esc(c.id + '@' + c.event.utc) + '">Dismiss</button>').join('<span style="width:16px"></span>') +
+    (hi.length > 3 ? '<span>and ' + (hi.length - 3) + ' more</span>' : '');
+}
+$('alert').addEventListener('click', e => {
+  const t = e.target, d = t.dataset;
+  if (d.ashow) openFocus(d.ashow);
+  else if (d.arec) { const c = cam(d.arec); openRecordings(d.arec, c && c.event ? c.event.utc : null, c && c.event ? c.event.id : null); }
+  else if (d.adis) { dismissed.add(d.adis); renderAlert(); }
+});
+
+// CamWall AI overlays: detections arrive over the live feed ("O" records; "Z" = zones), and are drawn on a
+// canvas over the picture, delayed by the video's own delay so the boxes line up with what is shown.
+const overlaysOn = () => localStorage.getItem('camwall.overlays') === '1' && !!(state ? state.aiReachable : (me && me.aiReachable));
+const ovData = new Map();   // camera id -> { msgs: [...], zones }
+function overlayData(type, id, data) {
+  let j; try { j = JSON.parse(new TextDecoder().decode(data)); } catch (e) { return; }
+  const o = ovData.get(id) || { msgs: [], zones: null };
+  ovData.set(id, o);
+  if (type === 'Z') { o.zones = j.zones || []; return; }
+  o.msgs.push(j);
+  const cut = Date.now() + clockSkew - 15000;
+  while (o.msgs.length > 2 && o.msgs[0].utcMs < cut) o.msgs.shift();
+  if (o.msgs.length > 200) o.msgs.splice(0, o.msgs.length - 200);
+}
+// How far behind real time the picture on screen is.
+function shownDelayMs(id) {
+  const v = vids.get(id);
+  if (v && v.video.buffered.length) return (v.video.buffered.end(v.video.buffered.length - 1) - v.video.currentTime) * 1000 + 1000 + 250;   // + one 1-s fragment + encode
+  const c = cam(id);
+  return 300 + (c && c.ageSec > 0 ? Math.min(c.ageSec, 10) * 1000 : 0);
+}
+const SEV_COL = { High: '#f85149', Medium: '#d29922', Low: '#e3b341' };
+function drawOverlay(canvas, id, media) {
+  const o = ovData.get(id), c = cam(id);
+  const ctx = canvas.getContext('2d');
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  ctx.clearRect(0, 0, W, H);
+  if (!o || !overlaysOn() || !c || !c.overlay) return;
+  const iw = media && (media.videoWidth || media.naturalWidth) || 16, ih = media && (media.videoHeight || media.naturalHeight) || 9;
+  const sc = Math.min(W / iw, H / ih), dw = iw * sc, dh = ih * sc, ox = (W - dw) / 2, oy = (H - dh) / 2;   // object-fit: contain
+  const X = x => ox + x * dw, Y = y => oy + y * dh;
+  ctx.lineWidth = 1.5; ctx.font = '12px system-ui,sans-serif';
+  for (const z of o.zones || []) {
+    const pts = z.points || z.polygon || [];
+    if (pts.length < 2) continue;
+    ctx.strokeStyle = z.kind === 'door' ? 'rgba(255,166,87,.8)' : z.kind === 'line' ? 'rgba(210,168,255,.9)' : 'rgba(88,166,255,.55)';
+    ctx.setLineDash(z.kind === 'zone' ? [6, 4] : []);
+    ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+    if (z.kind !== 'line') ctx.closePath();
+    ctx.stroke(); ctx.setLineDash([]);
+    if (z.name) { ctx.fillStyle = ctx.strokeStyle; ctx.fillText(z.name, X(pts[0][0]) + 3, Y(pts[0][1]) + 13); }
+  }
+  // the newest detection not newer than what the picture shows (none if it is more than 2 s older)
+  const target = Date.now() + clockSkew - shownDelayMs(id);
+  let m = null;
+  for (const x of o.msgs) if (x.utcMs <= target) m = x;
+  if (!m || target - m.utcMs > 2000) return;
+  const alertOf = {};
+  for (const a of m.alerts || []) for (const t of a.trackIds || []) if (!alertOf[t] || a.severity === 'High') alertOf[t] = a;
+  for (const t of m.tracks || []) {
+    const b = t.box || [0, 0, 0, 0], a = alertOf[t.id];
+    const col = a ? SEV_COL[a.severity] || SEV_COL.Low : '#58a6ff';
+    ctx.strokeStyle = col; ctx.lineWidth = a ? 3 : 1.5;
+    ctx.strokeRect(X(b[0]), Y(b[1]), b[2] * dw, b[3] * dh);
+    const label = (t.label || '') + ' #' + t.id + (t.score ? ' ' + Math.round(t.score * 100) + '%' : '') + (a ? ' · ' + a.alert : '');
+    const tw = ctx.measureText(label).width + 6;
+    ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect(X(b[0]), Math.max(0, Y(b[1]) - 16), tw, 16);
+    ctx.fillStyle = col; ctx.fillText(label, X(b[0]) + 3, Math.max(12, Y(b[1]) - 4));
+  }
+}
+let ovLast = 0;
+function overlayLoop(ts) {
+  requestAnimationFrame(overlayLoop);
+  if (ts - ovLast < 66) return;   // about 15 redraws a second
+  ovLast = ts;
+  if (!overlaysOn() && !ovData.size) return;
+  if (focusId) { const v = vids.get(focusId); drawOverlay($('fov'), focusId, v ? v.video : $('fimg')); }
+  else for (const [id, t] of tiles) { const v = vids.get(id); drawOverlay(t.el.querySelector('canvas.ov'), id, v ? v.video : t.img); }
+}
+requestAnimationFrame(overlayLoop);
+$('ovchk').checked = localStorage.getItem('camwall.overlays') === '1';
+$('ovchk').addEventListener('change', e => { localStorage.setItem('camwall.overlays', e.target.checked ? '1' : '0'); if (!e.target.checked) ovData.clear(); restartFeed(); });
+
+// ---------------------------------------------------------------- face watch alerts (users with face search only)
+// The server answers /api/watch/alerts only to them; the alerts never appear as tile badges.
+let fwTimer = false, fwSince = 0, fwShown = [];
+const fwDismissed = new Set();
+function fwBeep() {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.35, 0.7].forEach(t => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g); g.connect(ac.destination); o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.2); });
+    setTimeout(() => ac.close(), 1500);
+  } catch (e) { }
+}
+function renderWatchAlerts() {
+  const a = $('fwalert');
+  const list = fwShown.filter(x => !fwDismissed.has(x.id)).slice(-3).reverse();
+  if (!list.length) { a.style.display = 'none'; return; }
+  a.style.display = 'flex';
+  a.innerHTML = list.map(x => '<div class="fw"><img alt="Enrolled" title="Enrolled photo" src="/api/watch/' + encodeURIComponent(x.watchId) + '/thumb">' +
+    '<img alt="Live" title="Live camera" src="/api/watch/alert/' + encodeURIComponent(x.id) + '/crop"><div><b>Possible match: ' + esc(x.label) + '</b><br>' +
+    'score ' + Number(x.score).toFixed(3) + ' on <b>' + esc(x.cameraName) + '</b> · ' + esc(new Date(x.utc - clockSkew).toLocaleTimeString()) + '<br>' +
+    '<button class="btn" data-fwshow="' + esc(x.camera) + '">Live tile</button> <a class="btn" href="/watch">Confirm or dismiss</a> ' +
+    '<button class="btn" data-fwdis="' + esc(x.id) + '">Hide</button></div></div>').join('');
+}
+$('fwalert').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.fwshow) openFocus(d.fwshow);
+  else if (d.fwdis) { fwDismissed.add(d.fwdis); renderWatchAlerts(); }
+});
+async function pollWatch() {
+  try {
+    const j = await (await fetch('/api/watch/alerts?since=' + fwSince, { cache: 'no-store' })).json();
+    if (j.ok) {
+      const first = fwSince === 0;
+      let fresh = false;
+      for (const x of j.alerts) {
+        fwSince = Math.max(fwSince, x.utc);
+        if (first && j.nowMs - x.utc > 5 * 60000) continue;   // on opening the wall: the last 5 minutes only
+        fwShown.push(x); fresh = true;
+      }
+      if (first && !fwSince) fwSince = j.nowMs - 60000;
+      if (fresh) { fwBeep(); renderWatchAlerts(); }
+    }
+  } catch (e) { }
+  setTimeout(pollWatch, 3000);
+}
+
 Promise.all([loadMe(), detectCodecs().then(c => { detectedCodecs = c; showCodecs(); })]).then(() => { refresh(); restartFeed(); });
 </script>
 </body>
