@@ -51,6 +51,47 @@ checked on the cameras an admin marks as face watch cameras, with possible match
 the legal notes and the setup are in [Face watch](face-watch.md). It needs the face models (YuNet and SFace,
 `tools/get-models`) and decodes those cameras' main streams while a watch is active.
 
+## Body pose
+
+The AI estimates body pose (17 keypoints: nose, eyes, ears, shoulders, elbows, wrists, hips, knees, ankles) for
+tracked people with **RTMPose-S** (OpenMMLab MMPose, Apache-2.0; `models/rtmpose_s.onnx`, fetched by
+`tools/get-models`). It is top-down: each person's box is cropped and estimated on its own. Three rules read poses:
+
+- **Aggressive pose** (High): two people close enough to touch, and at least 3 fast arm movements (a wrist moving
+  3 body heights a second or more relative to the person's shoulders, pointing at the other person) spread over 2 s
+  or more within 4 s. Only keypoints seen with good confidence count, and only between poses at most 0.6 s apart.
+- **Ring forming** (High): at least 5 people who each came half a body height or more closer to one point in the
+  last 10 s now stand around it at a similar distance (0.6 to 4 body heights), have nearly stopped, and at least 70%
+  of those whose facing the pose shows face the point, for 3 s.
+- **Fallen person** (High): uses the torso angle from the pose when shoulders and hips are clearly seen (torso closer
+  to horizontal than vertical, whole body in frame, nearly still for 30 s); otherwise the box-shape fallback.
+
+These are written to avoid false alarms: on the test crowd and face clips (about 11 minutes) none of them fired.
+They have not been tested on real fights or falls; start with the default sensitivity and review what they raise.
+
+**Where it runs** (`"pose"` in `config.json`, or `CAMWALL_AI_POSE`): `auto` (default), `memryx`, `onnx`,
+`onnx-cpu` or `off`.
+
+- **MemryX MX3**: when `models/memryx/yolox_s_rtmpose_s.dfp` (YOLOX and RTMPose compiled into one DFP, so both share
+  the module; see `src/CamWall.Ai/models/README.md`) and `memryx/rtmpose_s_post.onnx` are present. The DFP costs
+  the detector about 14% of its capacity (219 to 188 frames a second with 8 streams). `auto` uses it when the detector
+  is on the MX3. If the MX3 pose path keeps failing, the AI switches pose to ONNX Runtime and says so.
+- **ONNX Runtime**: with the same execution provider as the detector (CUDA, DirectML, OpenVINO, CoreML), else the CPU.
+
+Measured per person (crop included): MX3 about 8 ms when a frame's people go together (17 ms for one alone),
+DirectML on a laptop RTX 5070 3.7 ms, CPU 11 ms.
+
+To keep the detector fast, poses run on their own thread, never on the detector's, and only where needed:
+cameras whose profile has one of the three rules on; at most 6 people a frame, none under 40 pixels tall in the
+analysed picture; every analysed frame while *Aggressive pose* is on, else once a second. When more people are in
+view, people close to someone else come first, then those whose pose is oldest. When the detector is overloaded
+(scheduler level 2) poses pause. Without a pose model the pose rules stay off and the Hardware page says why.
+
+The Hardware page's *Pose* card and `GET /api/svc/health` (`pose`) show the backend, device, milliseconds a person,
+people a second and how busy the pose worker is. CamWall's wall overlay draws each person's skeleton (thin lines in
+the box's colour) from the `keypoints` in the live detections feed. The [language model](#language-model-event-descriptions-and-summaries)
+gets posture counts (lying, crouching or kneeling, arms raised): counts only, no keypoints.
+
 ## Where the AI gets its video
 
 For each camera, the AI uses the first source that works:
@@ -62,6 +103,15 @@ For each camera, the AI uses the first source that works:
 If a source stops delivering for 10 seconds, the AI moves to the next one. When a better source comes back, it
 switches back at a quiet moment, with no event open, or after 10 minutes at the latest. The AI's Status page shows
 each camera's source.
+
+**Which stream it detects on.** Each camera's profile has a **Detect on** choice:
+- **Sub-stream** (the default): cheaper to decode, and enough for people at normal distances.
+- **Main stream**: full resolution, so small or distant people are found more reliably, at the cost of more decoding.
+  The same three sources are tried, using their main-stream relays. If none of them has the main stream, the
+  sub-stream is used.
+
+Face watch always uses the main stream. What the NVR records is set separately: in CamWall's camera editor, or on
+the NVR's Status tab.
 
 ## Box history
 
@@ -80,6 +130,79 @@ outlast the boxes, and then plays without them.
 Paired peers read it with the signed `GET /api/svc/boxes?camera=&from=&to=` (UTC ms on the AI's clock, at most
 2 minutes): `{ok, intervalMs, frames:[{utc, boxes:[[x1, y1, x2, y2, label, track, score(, severity, alert)]]}]}`.
 
+## Language model: event descriptions and summaries
+
+CamWall AI can use a language model server on this computer or on the mesh to write a short description of each
+Medium and High event, and a situational summary every few minutes. It is optional: without one, events carry the
+rule's own sentence, as before. Admins set it up on the AI's **Language model** page.
+
+### Supported servers
+
+| Server | Default port | How CamWall AI lists models and what they can do |
+|---|---|---|
+| Strata | 8080 | `GET /v1/models` (identified by `owned_by: "strata"` or `/health`): loaded state, context length, image input |
+| LM Studio | 1234 | `GET /api/v0/models`: `type` (`vlm` = vision; embedding models are left out), `state` (loaded or not), context length |
+| Ollama | 11434 | `GET /api/tags`, `/api/ps` (loaded) and `POST /api/show` per model: `capabilities` (vision), context length, `remote_host` (cloud) |
+| OpenAI-compatible (llama.cpp, vLLM...) | any | `GET /v1/models`; llama.cpp's `GET /props` for vision and context length |
+
+All of them are called the same way, `POST /v1/chat/completions` (Ollama and LM Studio serve it too), with an
+optional API key (stored encrypted, never shown again). Thinking models are asked not to think, so answers come
+quickly. Requests never go through a system proxy. Listing models never loads or downloads one. What was found is
+kept in `ai.db` (`ai_models`).
+
+**Find** (also run when the page is first opened) looks for Strata, LM Studio and Ollama on their default ports on
+this computer and on any other computers you list (names, addresses or `host:port`, e.g. a laptop on the mesh).
+Something else answering on 8080 (llama.cpp's own server, say) shows as an OpenAI-compatible server. Each result
+lists its models with their tags (vision, loaded, context, **CLOUD**) and a **Use this** button. You can also pick
+the kind, type the address and press **List models**.
+
+### Privacy guard
+
+Event text, and pictures if you turn them on, stay on your network by default. A model is **CLOUD** when:
+
+- its server's address is not on this network. Local means loopback, `10.0.0.0/8` (AREDN), `172.16.0.0/12`,
+  `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7` or link-local IPv6, `localhost`, or a `*.local.mesh` name. A
+  name is checked by what it resolves to; a name that doesn't resolve counts as off-network.
+- Ollama reports a `remote_host` for it, or its name ends in `:cloud` (Ollama's cloud models run on ollama.com,
+  even though Ollama itself is on this computer).
+
+CamWall AI refuses to send anything to a CLOUD model. The refusal shows as the page's last error, and the event
+keeps its rule text. An admin can tick **Allow models that send data off this network**. Do this only if the
+deployment allows it. Every call to such a model is then written to `ai.log`.
+
+### Event descriptions
+
+With **Describe Medium and High events** on (the default once a model is chosen), each new Medium or High event is
+queued with its facts: the alert and its rule, the camera, zone and profile, the scene text, the time, how long it
+has lasted, how many tracks it involves, the people and vehicles in view and the fastest speeds. With **Send a
+picture of the moment** on, and only for a model with vision, the analysed frame goes too, shrunk to at most 640 px.
+
+The model is told to write one or two plain sentences, to treat the event as a behaviour alert for a person to
+review, and never to guess anyone's identity, ethnicity, age, gender, health or intentions. The description is kept
+with the event (`ai_json`), replaces the event's text on CamWall's wall and Alerts list (marked "AI description;
+behaviour alert for a person to review"), and goes to the NVR's event list.
+
+Detection never waits for the model. Requests are made one at a time, at most one every 2 seconds, with a 60-second
+timeout. At most 20 wait; older ones, and any waiting more than 5 minutes, are skipped. If the model is slow,
+unreachable or refused, the event simply keeps the rule's text.
+
+### Summaries
+
+Every 5, 10, 15 (default), 30 or 60 minutes on the clock, the AI summarises the period's events across all cameras:
+counts by alert and camera, the High events (with their descriptions), review states, and the change from the
+previous period. Periods without events are skipped. If the model can't be used, a facts-only summary is stored
+instead. Summaries are kept 7 days, shown on the AI's Status page, and sent to the NVR, which shows them on the
+running deployment's page. **Summarise now** writes one for the last period at once.
+
+Optionally, each summary is also listed in CamWall's Alerts sidebar as a Low, logged-only event. CamWall files
+every alert under a camera, so it appears under the period's busiest camera.
+
+### Status
+
+The page shows the server and model, whether it was reachable at the last check (every minute, `GET /v1/models`),
+the last call's time, latency and tokens per second (from the server, or estimated), the queue length, how many
+descriptions were written, kept the rule text or were refused, and the last error.
+
 ## Network and ports
 
 | Direction | Port | What for |
@@ -88,6 +211,7 @@ Paired peers read it with the signed `GET /api/svc/boxes?camera=&from=&to=` (UTC
 | Inbound/outbound | UDP 5353 multicast (this network segment only) | mDNS: announces `_camwall-ai._tcp` so CamWall's **Find add-ons on this network** sees it. `"mdns": false` turns it off |
 | Outbound | CamWall (8088) and the NVR (8089) | relays, events, signed service calls |
 | Outbound | the cameras' RTSP (usually TCP 554) | only when no relay is available |
+| Outbound | the language model server (Strata 8080, LM Studio 1234, Ollama 11434, or as set) | event descriptions and summaries, if set up |
 
 The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from private address ranges, and UDP
 5353 from the local subnet. Both apply on private and domain networks only. Uninstalling removes them.
@@ -122,6 +246,7 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 | `port` | 8090 | web port (`--port` wins) |
 | `viewerUrl` | none | the address browsers use for the AI, if it differs from what CamWall uses |
 | `backend` | `auto` | `auto`, `memryx`, `onnx` or `onnx-cpu` (`--backend` wins) |
+| `pose` | `auto` | [body pose](#body-pose): `auto`, `memryx`, `onnx`, `onnx-cpu` or `off` (`CAMWALL_AI_POSE` wins) |
 | `ffmpeg` | found on the PATH | path to ffmpeg |
 | `defaultProfile` | `event_space` | profile for new cameras (`event_space` or `restroom_area`) |
 | `analyseNewCameras` | true | analyse cameras as CamWall adds them |

@@ -15,6 +15,7 @@
     <button data-tab="profiles">Profiles and zones</button>
     <button data-tab="events">Events</button>
     <button data-tab="facewatch" id="fwTab" hidden>Face watch</button>
+    <button data-tab="llm" id="llmTab" hidden>Language model</button>
   </nav>
   <span id="who"></span>
 </header>
@@ -38,6 +39,7 @@
     </tr></thead><tbody></tbody></table>
     <h2>Recent events</h2>
     <ul id="recentEvents" class="events"></ul>
+    <div id="aiSummaries" hidden><h2>AI summaries</h2><ul id="aiSummaryList" class="events"></ul></div>
     <div id="pairBox">
       <h2>Pairing</h2>
       <p>To pair, add this computer in CamWall under Settings &gt; Add-ons and enter the code shown here.</p>
@@ -60,6 +62,7 @@
       <label>Camera <select id="pCam"></select></label>
       <label>Profile <select id="pProfile"></select></label>
       <label>Frames per second <input id="pFps" type="number" min="0.2" max="15" step="0.5"></label>
+      <label title="The sub-stream is cheaper to decode and enough for people at normal distances. The main stream sees small or distant people better but costs more decoding. If the main stream isn't available, the sub-stream is used.">Detect on <select id="pStream"><option value="sub">Sub-stream</option><option value="main">Main stream</option></select></label>
       <label><input id="pEnabled" type="checkbox"> Analyse this camera</label>
       <label title="Admins: an entrance or choke point where the live face watch checks faces in the main stream while a watch is active"><input id="pFace" type="checkbox"> Face watch camera</label>
     </div>
@@ -108,6 +111,8 @@
     </tr></thead><tbody></tbody></table>
   </section>
 
+  <section id="tab-llm" hidden></section>
+
   <section id="tab-events" hidden>
     <div class="row">
       <label>Camera <select id="eCam"><option value="">All</option></select></label>
@@ -120,5 +125,6 @@
   </section>
 </main>
 <script src="/app.js"></script>
+<script src="/llm.js"></script>
 </body>
 </html>

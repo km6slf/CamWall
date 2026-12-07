@@ -41,7 +41,8 @@ namespace CamWall.Ai
                 so.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
                 workers = 1;
             }
-            else workers = 2;
+            // DirectML sessions must not run concurrently (two workers crashed with an access violation in Run)
+            else workers = provider == "DirectML" ? 1 : 2;
             session = new InferenceSession(modelPath, so);
             var inMeta = session.InputMetadata.First();
             inputName = inMeta.Key;
@@ -56,7 +57,7 @@ namespace CamWall.Ai
         }
 
         // Ask for the best execution provider the native library has. Returns its name, or null for CPU.
-        static string TryGpu(SessionOptions so, List<string> available, Action<string> log)
+        internal static string TryGpu(SessionOptions so, List<string> available, Action<string> log)
         {
             try
             {

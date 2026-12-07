@@ -4,6 +4,9 @@
 //   yolox_s.dfp              compiled by the MemryX Neural Compiler (mx_nc)
 //   yolox_s_pre.onnx         optional: host-side pre-processing the compiler cut off (e.g. YOLOX's Focus slicing)
 //   yolox_s_post.onnx        optional: host-side post-processing the compiler cut off (head reshapes/concats)
+//   yolox_s_rtmpose_s.dfp    YOLOX-S (model 0) and the RTMPose-S body (model 1) compiled together, used instead of
+//                            yolox_s.dfp when pose estimation may run on the module (Pose.cs; needs memx_shim 2)
+//   rtmpose_s_post.onnx      RTMPose-S's SimCC head, run on the host after the module's part
 // The pre and post parts run in ONNX Runtime on the CPU. The runtime is opened with use_model_shape, so the
 // accelerator's buffers have the cropped model's own layout (NCHW) and pass between the parts without transposing.
 //
@@ -37,6 +40,12 @@ namespace CamWall.Ai
         [DllImport(Lib)] public static extern int mxs_read(IntPtr m, int stream, IntPtr[] outputs, int nOut, int timeoutMs);
         [DllImport(Lib)] public static extern float mxs_temperature(IntPtr m);
         [DllImport(Lib)] public static extern void mxs_close(IntPtr m);
+        // shim version 2: several models in one DFP (the detector is model 0, the pose model 1; see Pose.cs)
+        [DllImport(Lib)] public static extern int mxs_num_models(IntPtr m);
+        [DllImport(Lib)] public static extern int mxs_model_info(IntPtr m, int model, out int nIn, out int nOut);
+        [DllImport(Lib)] public static extern int mxs_model_shape(IntPtr m, int model, int isOutput, int index, long[] hwzc4, out long elements, byte[] name, int nameLen);
+        [DllImport(Lib)] public static extern int mxs_model_submit(IntPtr m, int model, int stream, IntPtr[] inputs, int nIn, int timeoutMs);
+        [DllImport(Lib)] public static extern int mxs_model_read(IntPtr m, int model, int stream, IntPtr[] outputs, int nOut, int timeoutMs);
 
         public static string LastError() { var p = mxs_last_error(); return p == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(p); }
 
@@ -101,6 +110,8 @@ namespace CamWall.Ai
             public IntPtr[] InP, OutP;
         }
 
+        public static int ShimVersion;   // 1: one model per DFP; 2: also several (detector + pose)
+
         public static bool ShimAvailable(out string why)
         {
             why = null;
@@ -108,7 +119,8 @@ namespace CamWall.Ai
             {
                 MemxNative.SetupResolver();
                 int v = MemxNative.mxs_shim_version();
-                if (v != 1) { why = "memx_shim version " + v + " is not supported"; return false; }
+                if (v != 1 && v != 2) { why = "memx_shim version " + v + " is not supported"; return false; }
+                ShimVersion = v;
                 return true;
             }
             catch (DllNotFoundException) { why = "memx_shim or the MemryX runtime is not installed (build native/memx-shim)"; }
@@ -121,7 +133,9 @@ namespace CamWall.Ai
         // CAMWALL_AI_MX_MODE: shared (default: through mxa_manager, so other programs can use the module too; when the
         // manager cannot be reached, direct is tried), shared-only (no fallback), or direct (exclusive, no manager).
         // CAMWALL_AI_MX_STREAMS: streams = workers (default 8 direct, 1 shared).
-        public MemryXBackend(string dfpPath, Action<string> log)
+        // A DFP may hold more models than the detector (yolox_s_rtmpose_s.dfp: model 1 is RTMPose, see Pose.cs); then
+        // preF/postF name the detector's host parts, which otherwise sit next to the DFP as <stem>_pre/_post.onnx.
+        public MemryXBackend(string dfpPath, Action<string> log, string preF = null, string postF = null)
         {
             Model = Path.GetFileName(dfpPath);
             string addr = null; int port = 0;
@@ -150,8 +164,11 @@ namespace CamWall.Ai
             if (nIn > 0) MemxNative.mxs_shape(model, 0, 0, in0, out _, nb, nb.Length);
             for (int i = 0; i < nOut; i++) { MemxNative.mxs_shape(model, 1, i, hwzc, out outSize[i], nb, nb.Length); outNames[i] = Str(nb); }
 
+            ModelCount = 1;
+            if (ShimVersion >= 2) { int nm = MemxNative.mxs_num_models(model); if (nm > 1) ModelCount = nm; }
             string dir = Path.GetDirectoryName(dfpPath), stem = Path.GetFileNameWithoutExtension(dfpPath);
-            string preF = Path.Combine(dir, stem + "_pre.onnx"), postF = Path.Combine(dir, stem + "_post.onnx");
+            if (preF == null) preF = Path.Combine(dir, stem + "_pre.onnx");
+            if (postF == null) postF = Path.Combine(dir, stem + "_post.onnx");
             var so = new SessionOptions { IntraOpNumThreads = 1, GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
             try
             {
@@ -203,10 +220,16 @@ namespace CamWall.Ai
             }
             Device = "MX3, " + chips + " chip(s), " + (Mode == "shared" ? "shared via mxa_manager" : "direct (exclusive, no mxa_manager)");
             log("backend: MemryX " + Model + " " + Mode + " mode, input " + InputWidth + "x" + InputHeight + ", " + nIn + " input(s), " + nOut +
-                " output(s), " + workers + " streams" + (pre != null ? ", host pre-processing" : "") + (post != null ? ", host post-processing" : ""));
+                " output(s), " + workers + " streams" + (ModelCount > 1 ? ", " + ModelCount + " models in the DFP" : "") + (pre != null ? ", host pre-processing" : "") + (post != null ? ", host post-processing" : ""));
         }
 
-        static string Str(byte[] nb) { int z = Array.IndexOf(nb, (byte)0); return Encoding.ASCII.GetString(nb, 0, z < 0 ? nb.Length : z); }
+        internal static string Str(byte[] nb) { int z = Array.IndexOf(nb, (byte)0); return Encoding.ASCII.GetString(nb, 0, z < 0 ? nb.Length : z); }
+
+        // For the pose model in the same DFP (MemryXPoseModel in Pose.cs): models in the DFP, the open handle, and the
+        // lock held while it is in use (Dispose closes it under this lock).
+        public int ModelCount { get; private set; }
+        internal IntPtr Handle { get { return model; } }
+        internal object HandleLock { get { return closeLock; } }
 
         public float Temperature { get { lock (closeLock) return model == IntPtr.Zero ? -1 : MemxNative.mxs_temperature(model); } }
 

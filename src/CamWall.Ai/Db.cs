@@ -6,7 +6,8 @@
 //   zones       per profile: zone / line / door / outofsight, polygon in normalised 0..1 picture coordinates
 //   tracks      finished tracks (one row per tracked person or object)
 //   events      alerts; kept 24 hours here (the NVR is their long-term home when paired)
-//   ai_models   placeholder for the AI-endpoint capability cache (later milestone)
+//   ai_models   what the language model probe found per endpoint and model (Llm.cs): vision, context length, loaded, cloud
+//   ai_summaries the periodic situational summaries (Narrator.cs), kept 7 days; nvr_sent once the NVR has them
 //   settings    small key/value store (after-hours window, backend choice, face watch threshold and cameras)
 //   watches     live face watch (FaceWatch.cs): one enrolled face per watch. The SFace embedding and the thumbnail are
 //               encrypted (Secrets) and set to NULL when the watch ends; the rest stays as the record of the watch.
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS box_history (camera_id TEXT NOT NULL, start_utc INTEG
     data BLOB NOT NULL, PRIMARY KEY (camera_id, start_utc));
 CREATE INDEX IF NOT EXISTS box_history_end ON box_history(end_utc);
 ");
+            MigrateLlm();
         }
 
         public void Dispose() { lock (gate) conn.Dispose(); }
@@ -358,7 +360,63 @@ CREATE INDEX IF NOT EXISTS box_history_end ON box_history(end_utc);
             if (nvrPaired) Exec("DELETE FROM events WHERE (start_utc < $d AND nvr_sent=1) OR start_utc < $w", "$d", day, "$w", week);
             else Exec("DELETE FROM events WHERE start_utc < $d", "$d", day);
             Exec("DELETE FROM tracks WHERE end_utc < $d", "$d", day);
+            Exec("DELETE FROM ai_summaries WHERE end_utc < $w", "$w", week);
         }
+
+        // ---- language model (Llm.cs, Narrator.cs): probed models, AI descriptions on events, periodic summaries
+        void MigrateLlm()
+        {
+            foreach (var col in new[] { "kind TEXT", "vision INTEGER", "vision_known INTEGER", "loaded TEXT", "cloud INTEGER", "cloud_reason TEXT" })
+                try { Exec("ALTER TABLE ai_models ADD COLUMN " + col); } catch (SqliteException) { }   // already there
+            Exec(@"CREATE TABLE IF NOT EXISTS ai_summaries (id TEXT PRIMARY KEY, start_utc INTEGER, end_utc INTEGER, minutes INTEGER, text TEXT,
+    event_ids TEXT, counts_json TEXT, model TEXT, latency_ms INTEGER, error TEXT, nvr_sent INTEGER DEFAULT 0, created_utc INTEGER);
+CREATE INDEX IF NOT EXISTS ai_summaries_end ON ai_summaries(end_utc);");
+        }
+
+        public void SaveAiModels(string endpoint, string kind, List<LlmModel> models)
+        {
+            long now = Crypto.NowMs();
+            lock (gate)
+                using (var tx = conn.BeginTransaction())
+                {
+                    using (var c = Cmd("DELETE FROM ai_models WHERE endpoint=$e", new object[] { "$e", endpoint })) { c.Transaction = tx; c.ExecuteNonQuery(); }
+                    foreach (var m in models)
+                        using (var c = Cmd(@"INSERT OR REPLACE INTO ai_models(endpoint,model,accepts_video,max_images,context_len,probed_utc,kind,vision,vision_known,loaded,cloud,cloud_reason)
+                                             VALUES($e,$m,0,$mi,$cl,$u,$k,$v,$vk,$l,$c,$cr)",
+                            new object[] { "$e", endpoint, "$m", m.Id, "$mi", m.Vision ? 1 : 0, "$cl", m.ContextLen, "$u", now, "$k", kind, "$v", m.Vision ? 1 : 0,
+                                           "$vk", m.VisionKnown ? 1 : 0, "$l", m.Loaded, "$c", m.Cloud ? 1 : 0, "$cr", m.CloudReason }))
+                        { c.Transaction = tx; c.ExecuteNonQuery(); }
+                    tx.Commit();
+                }
+        }
+
+        public List<Dictionary<string, object>> AiModels(string endpoint) { return Query("SELECT * FROM ai_models WHERE endpoint=$e ORDER BY model", "$e", endpoint ?? ""); }
+
+        public Dictionary<string, object> AiModel(string endpoint, string model)
+        {
+            var r = Query("SELECT * FROM ai_models WHERE endpoint=$e AND model=$m", "$e", endpoint ?? "", "$m", model ?? "");
+            return r.Count > 0 ? r[0] : null;
+        }
+
+        // An AI description for an event: stored with it and re-sent to the NVR.
+        public void SetEventAi(string id, string aiJson) { Exec("UPDATE events SET ai_json=$a, nvr_sent=0, updated_utc=$u WHERE id=$i", "$a", aiJson, "$u", Crypto.NowMs(), "$i", id); }
+
+        public List<Dictionary<string, object>> EventsBetween(long from, long to)
+        {
+            return Query("SELECT id,camera_id,start_utc,end_utc,alert,label,severity,zone,score,track_ids,review_state,ai_json FROM events WHERE start_utc >= $f AND start_utc < $t ORDER BY start_utc", "$f", from, "$t", to);
+        }
+
+        public void SaveSummary(Dictionary<string, object> s)
+        {
+            Exec(@"INSERT OR REPLACE INTO ai_summaries(id,start_utc,end_utc,minutes,text,event_ids,counts_json,model,latency_ms,error,nvr_sent,created_utc)
+                   VALUES($i,$s,$e,$m,$t,$ev,$c,$mo,$l,$er,0,$u)",
+                "$i", s["id"], "$s", s["startUtc"], "$e", s["endUtc"], "$m", s["minutes"], "$t", s["text"], "$ev", s["eventIds"], "$c", s["counts"],
+                "$mo", s["model"], "$l", s["latencyMs"], "$er", s["error"], "$u", Crypto.NowMs());
+        }
+
+        public List<Dictionary<string, object>> Summaries(int limit) { return Query("SELECT * FROM ai_summaries ORDER BY end_utc DESC LIMIT $n", "$n", limit); }
+        public List<Dictionary<string, object>> UnsentSummaries(int limit) { return Query("SELECT * FROM ai_summaries WHERE nvr_sent=0 ORDER BY end_utc LIMIT $n", "$n", limit); }
+        public void MarkSummariesSent(IEnumerable<string> ids) { foreach (var id in ids) Exec("UPDATE ai_summaries SET nvr_sent=1 WHERE id=$i", "$i", id); }
     }
 
     public class ProfileRow

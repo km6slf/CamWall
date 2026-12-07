@@ -14,6 +14,9 @@
 //            event (an event is re-sent when it grows or closes; the NVR upserts by id). Events wait in ai.db while
 //            the NVR is unreachable and are delivered when it returns (kept up to 24 hours without an NVR, 7 days
 //            while one is paired but away).
+// AI descriptions (Narrator.cs): OnPublished hands each event to the describer; when a description arrives it is stored
+// in the event's ai_json, CamWall gets the event again with the same id and the description as its text (CamWall
+// replaces an event it already has by id), and the NVR gets it again with {ai:{description, model, ...}}.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -27,6 +30,7 @@ namespace CamWall.Ai
         public long StartUtc, EndUtc, LastHitUtc, LastSavedUtc;
         public double Score;
         public bool LogOnly, Closed;
+        public string AiText;   // the language model's description, once there is one (Narrator.cs)
         public HashSet<string> TrackIds = new HashSet<string>();
     }
 
@@ -94,6 +98,7 @@ namespace CamWall.Ai
         public string NvrError = "", CamWallError = "";
         public Func<bool> NvrReachable = () => false;
         public Action<string> Log = delegate { };
+        public Action<AiEvent, bool> OnPublished = delegate { };   // the AI describer (Narrator.cs); must not block
 
         public EventHub(AiDb db, AddonServer s)
         {
@@ -113,6 +118,17 @@ namespace CamWall.Ai
                 Log("event " + e.Severity + " " + e.Label + (string.IsNullOrEmpty(e.Zone) ? "" : " [" + e.Zone + "]") + " on " + e.CameraId + " (source " + e.Source + ")");
                 lock (toCamWall) toCamWall.Enqueue((e, Crypto.NowMs()));   // log-only ones too: CamWall lists them in Alerts, without a badge
             }
+            try { OnPublished(e, isNew); } catch (Exception x) { Log("describer: " + x.Message); }
+        }
+
+        // Send an event to CamWall again (same id: CamWall replaces its copy), e.g. with an AI description as its text.
+        public void Resend(AiEvent e) { lock (toCamWall) toCamWall.Enqueue((e, Crypto.NowMs())); }
+
+        // The text CamWall and the NVR show: the AI description when there is one, else the rule's sentence.
+        public static string TextOf(string aiText, string alert, string label, string zone, string source)
+        {
+            if (string.IsNullOrEmpty(aiText)) return Describe(alert, label, zone, source);
+            return aiText + " (AI description; behaviour alert for a person to review.)";
         }
 
         public static string SeverityName(string s) { return s == "high" ? "High" : s == "medium" ? "Medium" : "Low"; }
@@ -131,7 +147,7 @@ namespace CamWall.Ai
         {
             return new Dictionary<string, object> {
                 { "camera", e.CameraId }, { "label", e.Label }, { "severity", SeverityName(e.Severity) }, { "utc", e.StartUtc }, { "id", e.Id },
-                { "icon", e.Icon }, { "text", Describe(e.Alert, e.Label, e.Zone, e.Source) }, { "logOnly", e.LogOnly } };
+                { "icon", e.Icon }, { "text", TextOf(e.AiText, e.Alert, e.Label, e.Zone, e.Source) }, { "logOnly", e.LogOnly } };
         }
 
         // NVR: the same shape, plus the spec's event fields (optional keys for the NVR).
@@ -141,12 +157,16 @@ namespace CamWall.Ai
             var tl = new List<object>(); var ts = g("track_ids") as string;
             if (!string.IsNullOrEmpty(ts)) foreach (var t in ts.Split(',')) tl.Add(t);
             string alert = g("alert") as string, label = g("label") as string, zone = g("zone") as string, source = g("source") as string;
-            return new Dictionary<string, object> {
+            Dictionary<string, object> ai = null;
+            try { if (g("ai_json") is string aj && aj.Length > 0) ai = new JsonCompat().Deserialize<Dictionary<string, object>>(aj); } catch { }
+            var d = new Dictionary<string, object> {
                 { "camera", g("camera_id") }, { "label", label }, { "severity", SeverityName(g("severity") as string) }, { "utc", g("start_utc") },
-                { "id", g("id") }, { "icon", g("icon") }, { "text", Describe(alert, label, zone, source) },
+                { "id", g("id") }, { "icon", g("icon") }, { "text", TextOf(AddonServer.Str(ai, "description"), alert, label, zone, source) },
                 { "alert", alert }, { "score", g("score") }, { "trackIds", tl }, { "eventId", g("id") }, { "endUtc", g("end_utc") },
                 { "zone", zone }, { "profile", g("profile") }, { "source", source }, { "deploymentId", g("deployment_id") }, { "reviewState", g("review_state") },
                 { "origin", "ai" } };
+            if (ai != null) d["ai"] = ai;   // the NVR keeps it in its events.ai_json
+            return d;
         }
 
         void CamWallLoop()

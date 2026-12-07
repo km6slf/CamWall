@@ -6,7 +6,7 @@
 // starts on it. When it grows past 500 ms (or more than a fifth of the frames are replaced while waiting, the same
 // overload seen with only a few cameras):
 //   level 1: quiet cameras (no motion and no tracks for 10 s) drop to 1 fps
-//   level 2: per-person extras pause (none yet in this milestone) and detection drops to 2 fps on every camera
+//   level 2: per-person extras pause (body poses, Pose.cs) and detection drops to 2 fps on every camera
 // Cameras with an open High event keep their full rate. Levels step back down once latency stays under 200 ms.
 using System;
 using System.Collections.Generic;
@@ -97,7 +97,7 @@ namespace CamWall.Ai
                     if (el >= 5) { Fps = windowDone / el; windowDone = 0; windowStart = Stopwatch.GetTimestamp(); }
                 }
                 j.Cam.DetectMs = j.Cam.DetectMs * 0.8 + ms * 0.2;
-                try { j.Cam.OnDetections(dets, j.CaptureUtc, j.W, j.H); }
+                try { j.Cam.OnDetections(dets, j.CaptureUtc, j.W, j.H, j.Frame); }
                 catch (Exception e) { Log("pipeline " + j.Cam.Id + ": " + e); }
             }
         }

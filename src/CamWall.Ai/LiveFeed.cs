@@ -1,8 +1,10 @@
 // CamWall AI - live detections for CamWall's tile overlays.
 //
 //   GET /api/svc/detections?cams=<id,id>   (signed; paired peers only)   text/event-stream
-//     data: {cameraId, utcMs, w, h, tracks:[{id, label, score, box:[x,y,w,h], zone, speedBhs}],
+//     data: {cameraId, utcMs, w, h, tracks:[{id, label, score, box:[x,y,w,h], zone, speedBhs, keypoints?}],
 //            alerts:[{alert, severity, trackIds, zone}]}
+//   keypoints (people with a recent pose only, see Pose.cs): 51 numbers, x, y, score for each COCO-17 keypoint (nose,
+//   eyes, ears, shoulders, elbows, wrists, hips, knees, ankles), x and y normalised like the box.
 //   One message per analysed frame per camera. utcMs is the frame's capture time (stream PTS mapped to this host's
 //   UTC clock), so the browser can line boxes up with the video. Boxes are normalised 0..1. A comment line
 //   (": hb <utc>") is sent every 5 s. A slow subscriber gets only the newest frame per camera: nothing is buffered.

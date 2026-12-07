@@ -23,6 +23,8 @@
 //   /api/svc/watch...                      live face watch, from CamWall for users with face_search (FaceWatch.cs)
 // Face watch on the AI's own page (admins): GET /api/facewatch (settings, face watch cameras, decoders);
 //   POST /api/facewatch {camera, on} marks a face watch camera, {threshold, government} changes the site settings.
+// Language model (Narrator.cs, Llm.cs): /api/llm... - AI descriptions of Medium/High events and periodic summaries from
+//   a Strata, LM Studio, Ollama or OpenAI-compatible server (admin settings; GET /api/llm/summaries for everyone).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -46,8 +48,10 @@ namespace CamWall.Ai
         public EventHub Events;
         public WatchService Watch;
         public BoxHistory Boxes;
+        public Narrator Llm;
         public readonly DetectionBus Bus = new DetectionBus();
         public IPoseSource Pose = new NoPose();
+        public PoseService Poses;   // body pose (Pose.cs); config "pose": auto | memryx | onnx | onnx-cpu | off
         readonly List<string> backendNotes = new List<string>();
         Dictionary<string, object> config = new Dictionary<string, object>();
         static readonly JsonCompat Json = new JsonCompat();
@@ -91,10 +95,17 @@ namespace CamWall.Ai
             a.Boxes.Start();
             Models.Init(home, appDir);
             Ffmpeg.Init(Cfg(a.config, "ffmpeg"), appDir, a.S.DataDir, a.Log);
-            a.Backend = Backends.Create(backendChoice ?? Cfg(a.config, "backend"), a.Log, a.backendNotes);
+            string poseChoice = Environment.GetEnvironmentVariable("CAMWALL_AI_POSE") ?? Cfg(a.config, "pose") ?? "auto";
+            a.Backend = Backends.Create(backendChoice ?? Cfg(a.config, "backend"), a.Log, a.backendNotes, poseChoice);
             if (a.Backend == null) a.Log("no detector is available: " + string.Join("; ", a.backendNotes) + ". The service runs, but analyses nothing.");
             else { a.Queue = new InferenceQueue(a.Backend) { Log = a.Log }; a.Scheduler = new Scheduler(a.Queue); }
+            a.Poses = PoseService.Create(poseChoice, a.Backend, a.Log);
+            a.Poses.SchedulerLevel = () => a.Scheduler == null ? 0 : a.Scheduler.Level;
+            a.Pose = a.Poses;
             a.Events = new EventHub(a.Db, a.S) { Log = a.Log };
+            a.Llm = new Narrator(a);
+            a.Events.OnPublished = a.Llm.OnEvent;
+            a.Llm.Start();
             a.Watch = new WatchService(a);
             a.Watch.Start();
             foreach (var c in a.Db.LoadCameras()) { string id = AddonServer.Str(c, "id"); if (id != null) a.cams[id] = c; }
@@ -199,8 +210,24 @@ namespace CamWall.Ai
         }
 
         // ---- sources
+        // The stream a camera's detection reads: the profile's "detectStream" setting, "sub" (default: cheaper to decode,
+        // enough for people at normal distances) or "main" (full resolution, for small or distant people; more decoding).
+        public string DetectStream(string camId)
+        {
+            ProfileRow p = ProfileOf(camId);
+            object v = null; if (p != null && p.Settings != null) p.Settings.TryGetValue("detectStream", out v);
+            return (v as string) == "main" ? "main" : "sub";
+        }
+
         public List<SourceCandidate> Candidates(string camId)
         {
+            if (DetectStream(camId) == "main")
+            {
+                // the main stream's candidates under their own tier names, so changing the setting switches the source
+                var m = MainCandidates(camId);
+                foreach (var c in m) c.Tier = "main-" + c.Tier;
+                if (m.Count > 0) return m;
+            }
             var l = new List<SourceCandidate>();
             Dictionary<string, object> dev, cam;
             lock (camsLock) { devCams.TryGetValue(camId, out dev); cams.TryGetValue(camId, out cam); }
@@ -420,17 +447,19 @@ namespace CamWall.Ai
             if (path == "/" || path == "/index.html") { SendFile(ctx, "index.html", "text/html; charset=utf-8"); return true; }
             if (path == "/app.js") { SendFile(ctx, "app.js", "text/javascript; charset=utf-8"); return true; }
             if (path == "/style.css") { SendFile(ctx, "style.css", "text/css; charset=utf-8"); return true; }
+            if (path == "/llm.js") { SendFile(ctx, "llm.js", "text/javascript; charset=utf-8"); return true; }
             if (path == "/api/status") { S.Json200(ctx, PublicStatus()); return true; }
             if (!path.StartsWith("/api/")) return false;
             var s = Who(ctx);
             if (s == null) { S.WriteJson(ctx, 401, AddonServer.Err("Sign in, or open CamWall AI from CamWall.")); return true; }
             string cam = ctx.Request.QueryString["cam"];
             bool post = ctx.Request.HttpMethod == "POST";
+            if (path == "/api/llm" || path.StartsWith("/api/llm/")) return Llm.Route(ctx, s, path, post);
             switch (path)
             {
                 case "/api/whoami": S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "user", s.User }, { "role", s.Role }, { "canEdit", s.Can("manage_analysis") }, { "admin", s.Admin } }); return true;
                 case "/api/overview": S.Json200(ctx, Overview()); return true;
-                case "/api/catalog": S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "profiles", ProfileCatalog.Describe() } }); return true;
+                case "/api/catalog": S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "profiles", ProfileCatalog.Describe(Pose.Available) }, { "pose", Poses == null ? null : Poses.Health() } }); return true;
                 case "/api/profile":
                     if (!post) { S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "profile", ProfileOf(cam ?? "").ToDict() } }); return true; }
                     if (!s.Can("manage_analysis")) { S.WriteJson(ctx, 403, AddonServer.Err("You need the manage analysis permission.")); return true; }
@@ -559,6 +588,7 @@ namespace CamWall.Ai
             d["analysing"] = analysing;
             d["queueLatencyMs"] = Queue == null ? 0 : Math.Round(Queue.LatencyMs);
             d["schedulerLevel"] = Scheduler == null ? 0 : Scheduler.Level;
+            if (Poses != null) d["pose"] = Poses.Health();
             return d;
         }
 
@@ -592,6 +622,7 @@ namespace CamWall.Ai
                 { "nvrReachable", NvrReachable }, { "nvrRelays", nvrRelays.Map.Count }, { "camwallRelays", cwRelays.Map.Count },
                 { "nvrRelayError", nvrRelays.Error }, { "camwallRelayError", cwRelays.Error }, { "liveSubscribers", Bus.Count } };
             hw["faceModels"] = Watch.ModelNote;
+            if (Poses != null) hw["pose"] = Poses.Status();
             delivery["boxHistory"] = Boxes.Status();
             var faceCams = new List<string>(Watch.FaceCameras());
             return new Dictionary<string, object> {
@@ -616,8 +647,10 @@ namespace CamWall.Ai
             lock (pipes) foreach (var p in pipes.Values) p.Stop();
             if (Queue != null) Queue.Stop();
             Events.Stop();
+            Llm.Stop();
             Watch.Stop();
             Boxes.Stop();
+            if (Poses != null) Poses.Dispose();   // before the detector: it may share the MemryX module
             if (Backend != null) try { Backend.Dispose(); } catch { }
         }
     }

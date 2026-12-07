@@ -20,6 +20,7 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
   - The match threshold (default 0.45) is an admin setting.
 - **CamWall AI**: YuNet and SFace face models (OpenCV Zoo; MIT and Apache-2.0) are fetched by `tools/get-models`
   with SHA-256 checks. They run on ONNX Runtime (CPU).
+- **CamWall AI: language model** ([docs/ai.md](docs/ai.md#language-model-event-descriptions-and-summaries)): short descriptions of Medium and High events and a summary every 5-60 minutes (default 15) from Strata, LM Studio, Ollama or any OpenAI-compatible server. **Find** detects servers on their default ports here and on listed computers. Cloud models (off-network servers, Ollama `:cloud` models) are refused unless an admin allows them. The NVR gets `POST /api/svc/summaries` and shows the summaries on the deployment page, and AI descriptions in its event list.
 - **CamWall NVR**: `POST /api/svc/audit` (CamWall AI's audit rows) and `GET /api/svc/deployment` (the running
   deployment and its government agency flag).
 

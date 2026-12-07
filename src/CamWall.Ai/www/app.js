@@ -79,7 +79,10 @@ async function refresh() {
     card("Capacity", "about " + (hw.camerasAt5fps || 0) + " cameras at 5 fps", (hw.capacityFps || 0) + " frames/s measured"),
     card("Queue", (hw.queueLatencyMs || 0) + " ms", "scheduler level " + (hw.schedulerLevel || 0) + (hw.schedulerLevel ? (hw.schedulerLevel === 1 ? ": quiet cameras at 1 fps" : ": detection at 2 fps") : ": full rate")),
     card("Decoding", hw.hwDecode, hw.ffmpeg),
-    ...(hw.temperatureC !== undefined ? [card("MX3 temperature", hw.temperatureC + " °C", "")] : []));
+    ...(hw.temperatureC !== undefined ? [card("MX3 temperature", hw.temperatureC + " °C", "")] : []),
+    ...(hw.pose ? [hw.pose.available
+      ? card("Pose", hw.pose.backend, hw.pose.device + " - " + hw.pose.msPerPerson + " ms a person, " + hw.pose.peoplePerSec + " people/s, " + hw.pose.load + "% busy" + (hw.pose.note ? " (" + hw.pose.note + ")" : ""))
+      : card("Pose", "off", hw.pose.note || "")] : []));
   $("#loadTable tbody").replaceChildren(...o.cameras.map(c => el("tr", {},
     el("td", {}, c.name), el("td", { title: c.sourceNote }, SOURCE[c.source] || c.source || "-"), el("td", {}, c.size),
     el("td", {}, c.decodeFps), el("td", {}, c.targetFps + (c.quiet ? " (quiet)" : "")), el("td", {}, c.analysedFps),
@@ -104,7 +107,9 @@ async function refresh() {
 const profileName = k => (catalog.find(p => p.key === k) || {}).name || k || "-";
 const camName = id => ((overview && overview.cameras.find(c => c.id === id)) || {}).name || id;
 const sev = s => el("span", { class: "sev " + s }, s);
-const eventLine = e => el("li", {}, sev(e.severity), " ", time(e.start_utc), " ", el("strong", {}, e.label), " on ", camName(e.camera_id), e.zone ? " [" + e.zone + "]" : "");
+const aiText = e => { try { return e.ai_json ? JSON.parse(e.ai_json).description || "" : ""; } catch (x) { return ""; } };   // the language model's description (llm.js)
+const eventLine = e => el("li", {}, sev(e.severity), " ", time(e.start_utc), " ", el("strong", {}, e.label), " on ", camName(e.camera_id), e.zone ? " [" + e.zone + "]" : "",
+  aiText(e) ? el("div", { class: "hint" }, "AI: " + aiText(e)) : "");
 
 // ---------------------------------------------------------------- events
 async function loadEvents() {
@@ -114,7 +119,7 @@ async function loadEvents() {
     const s = el("select", { onchange: async ev => { await api("/api/events/review", { id: e.id, state: ev.target.value }); } },
       ...["new", "reviewed", "escalated", "dismissed"].map(v => el("option", v === e.review_state ? { value: v, selected: "" } : { value: v }, v)));
     return el("tr", {}, el("td", {}, time(e.start_utc) + (e.end_utc > e.start_utc + 1000 ? " - " + time(e.end_utc) : "")), el("td", {}, camName(e.camera_id)),
-      el("td", {}, e.label), el("td", {}, sev(e.severity)), el("td", {}, e.zone || ""), el("td", {}, e.score), el("td", {}, SOURCE[e.source] || e.source || ""), el("td", {}, s));
+      el("td", {}, e.label, aiText(e) ? el("div", { class: "hint" }, "AI: " + aiText(e)) : ""), el("td", {}, sev(e.severity)), el("td", {}, e.zone || ""), el("td", {}, e.score), el("td", {}, SOURCE[e.source] || e.source || ""), el("td", {}, s));
   }));
 }
 $("#eCam").onchange = loadEvents;
@@ -129,7 +134,8 @@ async function loadProfile() {
   const r = await api("/api/profile?cam=" + encodeURIComponent(cam));
   prof = r.profile; drawing = null;
   $("#pProfile").value = prof.profile; $("#pFps").value = prof.fps; $("#pEnabled").checked = prof.enabled;
-  for (const i of ["#pProfile", "#pFps", "#pEnabled", "#pSave", "#zDraw"]) $(i).disabled = !me.canEdit;
+  $("#pStream").value = (prof.settings && prof.settings.detectStream) === "main" ? "main" : "sub";
+  for (const i of ["#pProfile", "#pFps", "#pStream", "#pEnabled", "#pSave", "#zDraw"]) $(i).disabled = !me.canEdit;
   $("#pFace").disabled = !me.admin;
   $("#pFace").checked = !!(overview && (overview.faceWatchCameras || []).includes(cam));
   renderProfile();
@@ -150,8 +156,9 @@ function renderProfile() {
     const cur = (prof.sensitivity || {})[a.key] || "normal";
     const sel = el("select", { onchange: ev => { prof.sensitivity = prof.sensitivity || {}; prof.sensitivity[a.key] = ev.target.value; } },
       ...["off", "low", "normal", "high"].map(v => el("option", v === cur ? { value: v, selected: "" } : { value: v }, v)));
-    sel.disabled = !me.canEdit || a.needsPose || a.notBuilt;
-    const why = a.needsPose ? "needs a pose model" : a.notBuilt ? "not available yet" : a.logOnly ? "logged only" : "";
+    const unavailable = a.available !== undefined ? !a.available : (a.needsPose || a.notBuilt);
+    sel.disabled = !me.canEdit || unavailable;
+    const why = unavailable ? (a.notBuilt ? "not available yet" : "needs a pose model") : a.logOnly ? "logged only" : "";
     return el("tr", { title: a.description }, el("td", {}, a.label), el("td", {}, sev(a.severity)), el("td", {}, why ? el("span", { class: "muted" }, why) : sel));
   }));
   const s = prof.settings || (prof.settings = {});
@@ -229,6 +236,7 @@ setInterval(async () => {
 
 $("#pSave").onclick = async () => {
   prof.profile = $("#pProfile").value; prof.fps = Number($("#pFps").value) || 5; prof.enabled = $("#pEnabled").checked;
+  prof.settings = Object.assign({}, prof.settings || {}, { detectStream: $("#pStream").value });
   const r = await api("/api/profile?cam=" + encodeURIComponent($("#pCam").value), {
     profile: prof.profile, fps: prof.fps, enabled: prof.enabled, sensitivity: prof.sensitivity, settings: prof.settings,
     zones: prof.zones.map(z => ({ name: z.name, kind: z.kind, points: z.points })) });

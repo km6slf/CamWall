@@ -56,14 +56,17 @@ namespace CamWall.Ai
             rules = new RuleEngine(id, profile) { Pose = host.Pose };
             builder = new EventBuilder(id);
             tracker.OnRemoved = TrackDone;
+            RuleEngine.PoseNeeds(profile, out poseAny, out poseEveryFrame);
         }
+
+        bool poseAny, poseEveryFrame;   // the profile has a rule reading poses; aggression (needs every analysed frame)
 
         public bool HighOpen { get { lock (stateLock) return builder.HighOpen; } }
         public bool Quiet(long now) { return now - gate.LastMotionUtc > 10000 && lastTracks.Count == 0; }
 
         public void SetProfile(ProfileRow p)
         {
-            lock (stateLock) { Profile = p; rules.SetProfile(p); }
+            lock (stateLock) { Profile = p; rules.SetProfile(p); RuleEngine.PoseNeeds(p, out poseAny, out poseEveryFrame); }
             if (src != null && Math.Abs(src.Fps - ProfileFps) > 0.01) Restart("frame rate changed");
         }
 
@@ -152,6 +155,7 @@ namespace CamWall.Ai
             if (src != null) src.Stop();
             src = null;
             lock (stateLock) tracker.Flush();
+            if (host.Poses != null) host.Poses.CameraGone(Id);
         }
 
         // ---- frames (decoder thread)
@@ -166,7 +170,8 @@ namespace CamWall.Ai
         }
 
         // ---- detections (detector thread)
-        public void OnDetections(List<Detection> dets, long utc, int w, int h)
+        // frame: the analysed picture (BGR24), for the pose model (Pose.cs), which runs on its own thread
+        public void OnDetections(List<Detection> dets, long utc, int w, int h, byte[] frame = null)
         {
             List<(AiEvent, bool)> evs;
             Dictionary<string, object> live = null;
@@ -177,6 +182,7 @@ namespace CamWall.Ai
                 tracker.Aspect = rules.Aspect = (double)w / Math.Max(1, h);
                 var tracks = tracker.Update(dets, utc);
                 foreach (var t in tracks) if (!trackStart.ContainsKey(t.Id)) trackStart[t.Id] = t.StartUtc;
+                if (poseAny && host.Poses != null && host.Poses.Available) host.Poses.Offer(Id, frame, w, h, utc, tracks, poseEveryFrame, rules.Aspect);
                 var hits = rules.Evaluate(tracks, utc, builder.HighOpen);
                 evs = builder.Process(hits, utc, Profile.Profile, Tier, TrackKey);
                 lastDets = dets; lastTracks = tracks;
@@ -198,15 +204,62 @@ namespace CamWall.Ai
             {
                 string zone = null;
                 if (Profile != null) foreach (var z in Profile.Zones) if (t.ZoneSince.ContainsKey(z.Id)) { zone = z.Name; break; }
-                tl.Add(new Dictionary<string, object> {
+                var td = new Dictionary<string, object> {
                     { "id", t.Id }, { "label", t.Label }, { "score", Math.Round(t.Score, 2) },
                     { "box", new List<object> { Math.Round(t.Box.X1, 4), Math.Round(t.Box.Y1, 4), Math.Round(t.Box.W, 4), Math.Round(t.Box.H, 4) } },
-                    { "zone", zone }, { "speedBhs", Math.Round(t.SpeedBh, 2) } });
+                    { "zone", zone }, { "speedBhs", Math.Round(t.SpeedBh, 2) } };
+                var kp = t.Label == "person" ? Keypoints(t, utc) : null;
+                if (kp != null) td["keypoints"] = kp;
+                tl.Add(td);
             }
             var al = new List<object>();
             foreach (var a in hits)
                 al.Add(new Dictionary<string, object> { { "alert", a.Alert }, { "severity", a.Severity }, { "trackIds", a.TrackIds }, { "zone", a.Zone } });
             return new Dictionary<string, object> { { "cameraId", Id }, { "utcMs", utc }, { "w", w }, { "h", h }, { "tracks", tl }, { "alerts", al } };
+        }
+
+        // The track's latest pose (at most 1.5 s old) as a flat list x, y, score for the 17 COCO keypoints, normalised to
+        // the picture. Poses are measured a frame or so behind the boxes, so the keypoints are moved and scaled from the
+        // box they were measured in to the track's box now.
+        List<object> Keypoints(Track t, long utc)
+        {
+            if (host.Poses == null || !host.Poses.Available) return null;
+            long pu; Box pb;
+            var p = host.Poses.Get(Id, t.Id, out pu, out pb);
+            if (p == null || utc - pu > 1500 || pb.W <= 0 || pb.H <= 0) return null;
+            double sx = t.Box.W / pb.W, sy = t.Box.H / pb.H;
+            var l = new List<object>(3 * RtmPose.K);
+            for (int k = 0; k < RtmPose.K; k++)
+            {
+                l.Add(Math.Round(t.Box.X1 + (p.X[k] - pb.X1) * sx, 4));
+                l.Add(Math.Round(t.Box.Y1 + (p.Y[k] - pb.Y1) * sy, 4));
+                l.Add(Math.Round(p.C[k], 2));
+            }
+            return l;
+        }
+
+        // Postures of the people in view now, for the narrator (Narrator.cs): counts only. null when this camera gets no
+        // poses (no pose rule on, or no pose model).
+        public Dictionary<string, object> Postures()
+        {
+            if (!poseAny || host.Poses == null || !host.Poses.Available) return null;
+            int posed = 0, lying = 0, low = 0, up = 0;
+            lock (stateLock)
+            {
+                foreach (var t in lastTracks)
+                {
+                    if (t.Label != "person") continue;
+                    long pu; Box pb;
+                    var p = host.Poses.Get(Id, t.Id, out pu, out pb);
+                    if (p == null || lastDetUtc - pu > 2000) continue;
+                    posed++;
+                    int f = Posture.Of(p, pb, rules.Aspect);
+                    if ((f & Posture.Lying) != 0) lying++;
+                    if ((f & Posture.Low) != 0) low++;
+                    if ((f & Posture.ArmsUp) != 0) up++;
+                }
+            }
+            return Posture.Counts(posed, lying, low, up);
         }
 
         string TrackKey(int id) { long s; trackStart.TryGetValue(id, out s); return Id + ":" + s + ":" + id; }
@@ -245,8 +298,13 @@ namespace CamWall.Ai
             {
                 foreach (var d in lastDets) dl.Add(new Dictionary<string, object> { { "label", d.Label }, { "score", Math.Round(d.Score, 2) }, { "box", BoxList(d.Box) } });
                 foreach (var t in lastTracks)
-                    tl.Add(new Dictionary<string, object> { { "id", t.Id }, { "label", t.Label }, { "box", BoxList(t.Box) }, { "speed", Math.Round(t.SpeedBh, 2) },
-                        { "ageSec", Math.Round(t.AgeSec(lastDetUtc), 1) }, { "zones", new List<string>(t.ZonesVisited) } });
+                {
+                    var td = new Dictionary<string, object> { { "id", t.Id }, { "label", t.Label }, { "box", BoxList(t.Box) }, { "speed", Math.Round(t.SpeedBh, 2) },
+                        { "ageSec", Math.Round(t.AgeSec(lastDetUtc), 1) }, { "zones", new List<string>(t.ZonesVisited) } };
+                    var kp = t.Label == "person" ? Keypoints(t, lastDetUtc) : null;
+                    if (kp != null) td["keypoints"] = kp;
+                    tl.Add(td);
+                }
             }
             return new Dictionary<string, object> { { "ok", true }, { "utc", lastDetUtc }, { "detections", dl }, { "tracks", tl } };
         }

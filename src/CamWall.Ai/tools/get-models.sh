@@ -3,7 +3,9 @@
 #   tools/get-models.sh [--memryx] [dest]
 # YOLOX-S: Apache-2.0, Megvii (https://github.com/Megvii-BaseDetection/YOLOX). See models/README.md.
 # Face watch: YuNet (MIT) and SFace (Apache-2.0) from the OpenCV Zoo (https://github.com/opencv/opencv_zoo).
-# --memryx also fetches the prebuilt MemryX MX3 DFP (yolox_s.dfp + _pre/_post.onnx) into models/memryx/, from a CamWall
+# Body pose: RTMPose-S (Apache-2.0, OpenMMLab MMPose, https://github.com/open-mmlab/mmpose), from OpenMMLab's ONNX zip.
+# --memryx also fetches the prebuilt MemryX MX3 DFPs (yolox_s.dfp + _pre/_post.onnx, and yolox_s_rtmpose_s.dfp +
+# rtmpose_s_post.onnx for pose on the module) into models/memryx/, from a CamWall
 # GitHub release asset. That release is TO BE PUBLISHED: until then the default URL is a placeholder and --memryx only
 # says so; compile the DFP yourself as models/README.md describes, or set CAMWALL_MX_MODELS_URL to the release base URL.
 set -eu
@@ -31,16 +33,32 @@ get() { # name url sha256-or-empty
 get yolox_s.onnx https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx \
     c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063
 get LICENSE-YOLOX.txt https://raw.githubusercontent.com/Megvii-BaseDetection/YOLOX/main/LICENSE ""
-get face_detection_yunet_2023mar.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx \n    8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
-get face_recognition_sface_2021dec.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx \n    0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
+get face_detection_yunet_2023mar.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx \
+    8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+get face_recognition_sface_2021dec.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx \
+    0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
 get LICENSE-YuNet.txt https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_detection_yunet/LICENSE ""
 get LICENSE-SFace.txt https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_recognition_sface/LICENSE ""
+get LICENSE-RTMPose.txt https://raw.githubusercontent.com/open-mmlab/mmpose/main/LICENSE ""
+# RTMPose-S comes inside OpenMMLab's ONNX SDK zip: fetch it, check it, keep only the model (as rtmpose_s.onnx).
+if [ -f "$DEST/rtmpose_s.onnx" ] && [ "$(sha "$DEST/rtmpose_s.onnx")" = 9aeb635b83f86aea45cf45d85798f7eba1a162de8e0d721c44e54fe5eebaf47d ]; then echo "rtmpose_s.onnx: already here"
+else
+  echo "rtmpose_s.onnx: downloading https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504.zip"
+  curl -fsSL -o "$DEST/rtmpose_s.zip.part" "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504.zip"
+  if [ "$(sha "$DEST/rtmpose_s.zip.part")" != 7673922e531014906ca4f0f239b7e233b740146a10b632deaa2a28d45470d802 ]; then rm -f "$DEST/rtmpose_s.zip.part"; echo "rtmpose_s zip: checksum mismatch" >&2; exit 1; fi
+  unzip -p "$DEST/rtmpose_s.zip.part" "20230831/rtmpose_onnx/rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504/end2end.onnx" > "$DEST/rtmpose_s.onnx.part"
+  rm -f "$DEST/rtmpose_s.zip.part"
+  if [ "$(sha "$DEST/rtmpose_s.onnx.part")" != 9aeb635b83f86aea45cf45d85798f7eba1a162de8e0d721c44e54fe5eebaf47d ]; then rm -f "$DEST/rtmpose_s.onnx.part"; echo "rtmpose_s.onnx: checksum mismatch" >&2; exit 1; fi
+  mv -f "$DEST/rtmpose_s.onnx.part" "$DEST/rtmpose_s.onnx"
+fi
 if [ "$MEMRYX" = 1 ]; then
   if [ "$MX_URL" = "$MX_PLACEHOLDER" ]; then
     echo "The prebuilt MemryX DFP is not published yet; compile it as models/README.md describes, or set CAMWALL_MX_MODELS_URL." >&2
   else
     # SHA-256 of the build to publish (memryx 2.0.1, mx_nc --autocrop -c 4). A DFP embeds its compile time, so a
     # recompiled one has another hash; publish this build or update these hashes with the release.
+    get memryx/yolox_s_rtmpose_s.dfp "$MX_URL/yolox_s_rtmpose_s.dfp" 4e69d9014a9f32f516e1a1bac06093fdb2655cf1dc3eee59886ab9e551d7434a
+    get memryx/rtmpose_s_post.onnx "$MX_URL/rtmpose_s_post.onnx" ac21d01f4ec4f47334cd8d98051df7ad0d2e2cef0dec396b9adcfbb51a392a97
     get memryx/yolox_s.dfp "$MX_URL/yolox_s.dfp" 7fdc7fac9ea02377d42e54c537b9a2da58380b96a99b61a21f1d6f35b71ad628
     get memryx/yolox_s_pre.onnx "$MX_URL/yolox_s_pre.onnx" b9b44aff038fd76525b3d368987d728514ed50fdc4e551b77e1a49d3013a2f7c
     get memryx/yolox_s_post.onnx "$MX_URL/yolox_s_post.onnx" c8a83f7aaa2d45f88108341e5099a6f0dac034f3b095e44c03462aa2f6498607

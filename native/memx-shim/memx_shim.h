@@ -27,7 +27,7 @@ extern "C" {
 
 typedef struct mxs_model mxs_model;
 
-#define MXS_SHIM_VERSION 1
+#define MXS_SHIM_VERSION 2   /* 2: several models in one DFP (mxs_num_models, mxs_model_*) */
 
 MXS_API int mxs_shim_version(void);
 
@@ -60,6 +60,14 @@ MXS_API int mxs_read(mxs_model* m, int stream_id, float* const* outputs, int n_o
 
 /* Hottest chip temperature in degrees C, or -1 when not available. */
 MXS_API float mxs_temperature(mxs_model* m);
+
+/* Version 2: a DFP compiled from several models (mx_nc -m a.onnx b.onnx) holds them side by side on the module.
+ * The calls above address model 0; these take the model index (0 .. mxs_num_models() - 1). Streams are per model. */
+MXS_API int mxs_num_models(mxs_model* m);
+MXS_API int mxs_model_info(mxs_model* m, int model, int* n_inputs, int* n_outputs);
+MXS_API int mxs_model_shape(mxs_model* m, int model, int is_output, int index, int64_t* hwzc4, int64_t* elements, char* name, int name_len);
+MXS_API int mxs_model_submit(mxs_model* m, int model, int stream_id, const float* const* inputs, int n_inputs, int timeout_ms);
+MXS_API int mxs_model_read(mxs_model* m, int model, int stream_id, float* const* outputs, int n_outputs, int timeout_ms);
 
 MXS_API void mxs_close(mxs_model* m);
 
