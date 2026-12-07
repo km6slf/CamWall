@@ -7,7 +7,8 @@
 // never appearance.
 //
 // Rules that need body pose (aggression, ring forming) are written against IPoseSource and stay disabled until a pose
-// model (RTMPose) is installed; until then "fallen person" is approximated from the box shape.
+// model (RTMPose) is installed; until then "fallen person" is approximated from the box shape, counting only a fall
+// (seen standing in full view, then lying, whole body in frame), so seated or cut-off people do not trigger it.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -281,12 +282,21 @@ namespace CamWall.Ai
                 hits.Add(Hit(d, 0.4 + 0.1 * runners[0].SpeedBh / 3, "", runners.ConvertAll(r => r.Id)));
         }
 
-        // ---- fallen person: lying-down box shape (wider than tall in pixels), almost still, for 30 s.
+        // ---- fallen person: lying down, almost still, for 30 s.
+        // With a pose model: the torso is closer to horizontal than vertical. Without one, the box shape stands in, and
+        // a box alone can't tell lying from sitting or from a person cut off by the frame (a desk shot ends at the
+        // chest: wider than tall). So the fallback counts only a fall: the whole box in frame, clearly wider than tall,
+        // and the same person seen standing in full view in the 15 s before.
+        const double EdgeMargin = 0.02, UprightMaxAspect = 0.75, LyingMinAspect = 1.4;
+        const long FallWindowMs = 15000;
+
         void FallenPerson(List<Track> people, long now, double f, AlertDef d, List<AlertHit> hits)
         {
             foreach (var t in people)
             {
                 double aspectPx = t.Box.W / Math.Max(1e-6, t.Box.H) * Aspect;
+                bool clipped = t.Box.X1 < EdgeMargin || t.Box.Y1 < EdgeMargin || t.Box.X2 > 1 - EdgeMargin || t.Box.Y2 > 1 - EdgeMargin;
+                if (!clipped && aspectPx <= UprightMaxAspect) t.UprightSeenUtc = now;
                 bool lying = false;
                 long pu;
                 var pose = Pose != null && Pose.Available ? Pose.Get(CameraId, t.Id, out pu) : null;
@@ -297,7 +307,12 @@ namespace CamWall.Ai
                     double hx = (pose.X[CamWall.Ai.Pose.LHip] + pose.X[CamWall.Ai.Pose.RHip]) / 2, hy = (pose.Y[CamWall.Ai.Pose.LHip] + pose.Y[CamWall.Ai.Pose.RHip]) / 2;
                     lying = Math.Abs((hx - sx) * Aspect) > Math.Abs(hy - sy) * 1.2;
                 }
-                else lying = aspectPx >= 1.3 && t.Box.H > 0.02;
+                else
+                {
+                    bool shape = !clipped && aspectPx >= LyingMinAspect && t.Box.H > 0.02;
+                    // starting to lie down needs a recent upright sighting; once lying, the shape alone keeps it going
+                    lying = t.LyingSinceUtc == 0 ? shape && t.UprightSeenUtc > 0 && now - t.UprightSeenUtc <= FallWindowMs : shape;
+                }
                 if (lying && t.SpeedBh < 0.6) { if (t.LyingSinceUtc == 0) t.LyingSinceUtc = now; }
                 else t.LyingSinceUtc = 0;
                 if (t.LyingSinceUtc > 0 && now - t.LyingSinceUtc >= 30000 * f)

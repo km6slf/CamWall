@@ -34,6 +34,7 @@ namespace CamWall.Ai
         public readonly HashSet<string> ZonesVisited = new HashSet<string>();
         public readonly List<ZoneEventRec> ZoneEvents = new List<ZoneEventRec>();          // this frame's entries/exits/crossings
         public long RunningSinceUtc, LyingSinceUtc;
+        public long UprightSeenUtc;        // last time the whole body was in frame and clearly upright (fallen-person rule)
         public PointF FirstFoot;
         public long FirstDoorId = -1;      // door zone the track first appeared in (someone coming out)
         public string Tag;                 // free use by rules
