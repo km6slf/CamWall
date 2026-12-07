@@ -168,9 +168,9 @@ namespace CamWall.Nvr
             {
                 var src = Db.Row("SELECT * FROM deployments WHERE id=@p0", copyFrom);
                 if (src == null) return "no deployment to copy from";
-                foreach (var f in DepFields.Concat(new[] { "is_government", "ai_on", "retention_days" })) if (!b.ContainsKey(f) && src[f] != null) b[f] = src[f];
+                foreach (var f in DepFields.Concat(new[] { "is_government", "ai_on", "retention_days", "storage_gb", "when_full" })) if (!b.ContainsKey(f) && src[f] != null) b[f] = src[f];
                 if (!b.ContainsKey("cameras"))
-                    b["cameras"] = Db.Query("SELECT camera_id camera, position, profile_id profile, record_mode recordMode, notes FROM deployment_cameras WHERE deployment_id=@p0", copyFrom).Select(x => (object)x).ToList();
+                    b["cameras"] = Db.Query("SELECT camera_id camera, position, profile_id profile, record_mode recordMode, main_when mainWhen, notes FROM deployment_cameras WHERE deployment_id=@p0", copyFrom).Select(x => (object)x).ToList();
                 b["name"] = U.S(b, "name", U.S(src, "name") + " (copy)");
             }
             string name = (U.S(b, "name") ?? "").Trim();
@@ -179,12 +179,23 @@ namespace CamWall.Nvr
             if (start > 0 && end > 0 && end <= start) return "The planned end must be after the start.";
             if (U.S(b, "face_mode") == "tracking" && U.B(b, "is_government") && string.IsNullOrEmpty(U.S(b, "face_basis")))
                 return "Tracking search for a government agency needs a recorded basis (warrant, exigent circumstances or court order).";
+            // the storage limit must fit on the drive, leaving the disk guard's share free (checked before anything is saved)
+            double gb = b.ContainsKey("storage_gb") ? U.D(b, "storage_gb", 0) : 0;
+            if (gb < 0) return "The storage limit can't be negative.";
+            if (gb > 0)
+            {
+                double maxGb = MaxDeploymentGb(id);
+                if (gb > maxGb) return "The storage limit is more than this drive can hold: at most " + maxGb.ToString("0.#") + " GB (free space now plus what this deployment already uses, less the " +
+                                       U.D(U.O(Cfg, "retention"), "diskGuardPercent", 10) + "% kept free).";
+            }
             if (id == 0)
                 id = Db.Insert("INSERT INTO deployments(name,created_utc,state) VALUES(@p0,@p1,'plan')", name, Crypto.NowMs());
             else if (Db.Row("SELECT id FROM deployments WHERE id=@p0", id) == null) return "no such deployment";
             foreach (var f in DepFields) if (b.ContainsKey(f)) Db.Exec("UPDATE deployments SET " + f + "=@p1 WHERE id=@p0", id, U.S(b, f));
             if (b.ContainsKey("is_government")) Db.Exec("UPDATE deployments SET is_government=@p1 WHERE id=@p0", id, U.B(b, "is_government") ? 1 : 0);
             if (b.ContainsKey("ai_on")) Db.Exec("UPDATE deployments SET ai_on=@p1 WHERE id=@p0", id, U.B(b, "ai_on") ? 1 : 0);
+            if (b.ContainsKey("storage_gb")) Db.Exec("UPDATE deployments SET storage_gb=@p1 WHERE id=@p0", id, gb > 0 ? (object)Math.Round(gb, 3) : null);
+            if (b.ContainsKey("when_full")) Db.Exec("UPDATE deployments SET when_full=@p1 WHERE id=@p0", id, WhenFullOf(U.S(b, "when_full")));
             if (b.ContainsKey("retention_days")) Db.Exec("UPDATE deployments SET retention_days=@p1 WHERE id=@p0", id, Math.Max(1, U.L(b, "retention_days", 30)));
             if (b.ContainsKey("hold")) Db.Exec("UPDATE deployments SET hold=@p1 WHERE id=@p0", id, U.B(b, "hold") ? 1 : 0);
             if (start > 0) Db.Exec("UPDATE deployments SET start_utc=@p1 WHERE id=@p0", id, start);
@@ -197,8 +208,8 @@ namespace CamWall.Nvr
                     var c = o as Dictionary<string, object>;
                     string cam = c != null ? U.S(c, "camera", U.S(c, "camera_id")) : Convert.ToString(o);
                     if (string.IsNullOrEmpty(cam)) continue;
-                    Db.Exec("INSERT OR REPLACE INTO deployment_cameras(deployment_id,camera_id,position,profile_id,record_mode,notes) VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
-                            id, cam, U.S(c, "position"), U.S(c, "profile"), U.S(c, "recordMode", "Sub"), U.S(c, "notes"));
+                    Db.Exec("INSERT OR REPLACE INTO deployment_cameras(deployment_id,camera_id,position,profile_id,record_mode,notes,main_when) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)",
+                            id, cam, U.S(c, "position"), U.S(c, "profile"), U.S(c, "recordMode", "Sub"), U.S(c, "notes"), MainWhenOf(U.S(c, "mainWhen")));
                 }
             }
             Db.Audit(s.User, "deployment.save", new Dictionary<string, object> { { "deployment", id }, { "name", name } });
@@ -215,7 +226,9 @@ namespace CamWall.Nvr
             var counts = Db.Query("SELECT severity, review_state, COUNT(*) n FROM events WHERE deployment_id=@p0 GROUP BY severity, review_state", id);
             var exports = Db.Query("SELECT id, kind, sha256, created_utc, created_by, bytes FROM exports WHERE deployment_id=@p0 ORDER BY id", id);
             foreach (var e in exports) e["url"] = "/api/exports/" + e["id"] + "/file";
-            return new Dictionary<string, object> { { "ok", true }, { "deployment", d }, { "cameras", cams }, { "eventCounts", counts }, { "exports", exports } };
+            return new Dictionary<string, object> { { "ok", true }, { "deployment", d }, { "cameras", cams }, { "eventCounts", counts }, { "exports", exports },
+                { "storage", new Dictionary<string, object> { { "usedGb", Math.Round(DeploymentBytes(id) / 1e9, 2) }, { "limitGb", d == null ? null : d["storage_gb"] },
+                    { "whenFull", d == null ? null : d["when_full"] }, { "maxGb", Math.Round(MaxDeploymentGb(id), 1) }, { "state", LimitState(id) } } } };
         }
 
         // ---- preflight: one screen, every item green or explicitly waived
@@ -282,6 +295,11 @@ namespace CamWall.Nvr
             double needGb = gbPerHour * hours, freeGb = FreeBytes() / 1e9;
             add("disk", "NVR disk space for the planned hours", freeGb > needGb * 1.2 ? "ok" : freeGb > needGb ? "warn" : "fail",
                 "need about " + needGb.ToString("0.0") + " GB for " + hours.ToString("0.#") + " h; " + freeGb.ToString("0.0") + " GB free");
+            double limit = U.D(d, "storage_gb", 0);
+            if (limit <= 0) add("limit", "Storage limit for this deployment", "warn", "No limit set: footage from a running deployment is never deleted to make room, so it can fill the drive. Set one in Edit.");
+            else add("limit", "Storage limit for this deployment", needGb <= limit ? "ok" : "warn", limit.ToString("0.#") + " GB" +
+                     (needGb <= limit ? ", enough for the planned hours" : "; the planned hours need about " + needGb.ToString("0.0") + " GB, so after about " + (gbPerHour > 0 ? (limit / gbPerHour).ToString("0.#") : "?") +
+                      " h it will " + WhenFullText(U.S(d, "when_full"))));
             add("rf", "RF link capacity vs planned streams", "manual", "Check AREDN link data for each camera's link (sub-stream about 0.5 Mbit/s from the camera).");
             bool ai = S.Peers.OfKind("ai") != null;
             add("zones", "Zones drawn and AI scene description accepted", ai ? "manual" : "na", ai ? "Check in CamWall AI." : "No CamWall AI paired: motion events only.");
@@ -447,7 +465,7 @@ namespace CamWall.Nvr
             t.Append("3. Name: ").Append(U.S(d, "races_contact") ?? "").Append("    4. ICS Position: RACES / camera monitoring    5. Home Agency: ").Append(U.S(d, "agency") ?? "").Append('\n');
             t.Append("   Location: ").Append(U.S(d, "location") ?? "").Append("    Net control: ").Append(U.S(d, "net_control") ?? "").Append('\n');
             t.Append("6. Resources Assigned:\n");
-            foreach (var k in kit) t.Append("   - ").Append(CamName(U.S(k, "camera_id"))).Append(" | position: ").Append(U.S(k, "position") ?? "-").Append(" | record: ").Append(U.S(k, "record_mode") ?? "Sub").Append('\n');
+            foreach (var k in kit) t.Append("   - ").Append(CamName(U.S(k, "camera_id"))).Append(" | position: ").Append(U.S(k, "position") ?? "-").Append(" | record: ").Append(RecordText(k)).Append('\n');
             t.Append("7. Activity Log:\n");
             foreach (var l in log) t.Append("   ").Append(U.Local(l.Key, z, "MM/dd HH:mm")).Append("  ").Append(l.Value).Append('\n');
             t.Append("8. Prepared by: ").Append(preparer).Append("    Date/Time: ").Append(U.Local(Crypto.NowMs(), z, "yyyy-MM-dd HH:mm")).Append("    Signature: ______________\n");
@@ -462,7 +480,7 @@ namespace CamWall.Nvr
             h.Append("<tr><th>3. Name</th><td contenteditable>" + H(U.S(d, "races_contact") ?? "") + "</td><th>4. ICS Position</th><td contenteditable>RACES / camera monitoring</td></tr>");
             h.Append("<tr><th>5. Home Agency</th><td contenteditable>" + H(U.S(d, "agency") ?? "") + "</td><th>Location / Net control</th><td contenteditable>" + H((U.S(d, "location") ?? "") + " / " + (U.S(d, "net_control") ?? "")) + "</td></tr></table>");
             h.Append("<h3>6. Resources Assigned</h3><table><tr><th>Name</th><th>ICS Position</th><th>Home Agency (and Unit)</th></tr>");
-            foreach (var k in kit) h.Append("<tr><td>" + H(CamName(U.S(k, "camera_id"))) + "</td><td>" + H(U.S(k, "position") ?? "") + "</td><td>Camera, record " + H(U.S(k, "record_mode") ?? "Sub") + "</td></tr>");
+            foreach (var k in kit) h.Append("<tr><td>" + H(CamName(U.S(k, "camera_id"))) + "</td><td>" + H(U.S(k, "position") ?? "") + "</td><td>Camera, record " + H(RecordText(k)) + "</td></tr>");
             h.Append("</table><h3>7. Activity Log</h3><table><tr><th style=\"width:110px\">Date/Time</th><th>Notable Activities</th></tr>");
             foreach (var l in log) h.Append("<tr><td>" + H(U.Local(l.Key, z, "MM/dd HH:mm")) + "</td><td contenteditable>" + H(l.Value) + "</td></tr>");
             h.Append("</table><table><tr><th>8. Prepared by</th><td contenteditable>" + H(preparer) + "</td><th>Date/Time</th><td>" + H(U.Local(Crypto.NowMs(), z, "yyyy-MM-dd HH:mm")) + "</td><th>Signature</th><td style=\"width:160px\"></td></tr></table>");
@@ -485,6 +503,15 @@ namespace CamWall.Nvr
                 { "faceSearch", U.S(d, "face_mode", "off") }, { "faceSearches", Db.Long("SELECT COUNT(*) FROM audit WHERE action LIKE 'search.face%' AND detail_json LIKE @p0", "%\"deployment\":" + id + "%") },
                 { "evidencePackages", Db.Query("SELECT id, created_utc, created_by, sha256 FROM exports WHERE deployment_id=@p0 AND kind='evidence'", id) },
                 { "deletedUtc", d == null ? null : d["deleted_utc"] } };
+        }
+
+        // "Both, main stream kept only around motion" etc., for the ICS 214 and the evidence package: says plainly that
+        // main-stream footage outside the triggers was not kept
+        static string RecordText(Dictionary<string, object> k)
+        {
+            string mode = U.S(k, "record_mode") ?? "Sub", w = MainWhenOf(U.S(k, "main_when"));
+            if (w == "always" || !(mode == "Main" || mode == "Both")) return mode;
+            return mode + ", main stream kept only around " + (w == "motion" ? "motion" : w == "alerts" ? "alerts and notes" : "motion, alerts and notes");
         }
     }
 }

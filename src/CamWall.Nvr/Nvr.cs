@@ -68,6 +68,7 @@ namespace CamWall.Nvr
             n.Log(Ff.Ffmpeg == null ? "ffmpeg not found: nothing can be recorded. Install ffmpeg or set \"ffmpeg\" in config.json." : "ffmpeg: " + Ff.Ffmpeg + " (" + Ff.Version + ")");
             n.StartRecording();
             n.StartRetention();
+            n.StartLimits();
             n.StartClockKeeper();
             n.S.StartSync();
             if (U.B(n.Cfg, "mdns", true)) n.S.Advertise(typeof(NvrServer).Assembly.GetName().Version.ToString(3), U.S(n.Cfg, "mdnsName"));

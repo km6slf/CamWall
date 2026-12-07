@@ -84,6 +84,86 @@ When CamWall and the NVR are on different sites joined by an AREDN link, these c
 Recording itself stays local. The NVR should sit on the same LAN as the cameras it records, so camera streams
 never cross the RF link.
 
+## Main stream: always, or around motion or alerts
+
+Each camera records the **Sub** stream, the **Main** stream, **Both**, or nothing (**SD**, the camera's own card). Set it in
+CamWall's camera editor, or per camera in a deployment's kit, which wins while the deployment runs.
+
+**Keep main** says when the main stream is kept:
+
+- **Always** (the default).
+- **Around motion**: the NVR's own picture-change measure, taken from the sub-stream when both are recorded.
+- **Around alerts**: CamWall AI events and operator notes.
+- **Motion or alerts.**
+
+The main stream is still recorded throughout, so the seconds before a trigger are there. A 10-second piece is kept
+when a trigger falls from 30 s before it starts to 10 s after it ends. Otherwise it's deleted once there has been time
+to decide (60 s, so late AI events still count). Choose **Both** with a trigger so the sub-stream covers the time in
+between. The ICS 214 and the evidence package say which cameras kept the main stream only around triggers. The
+status page counts pieces kept and deleted and the space freed.
+
+Config (`config.json`): `mainKeep: { preSeconds: 10, postSeconds: 30, decideSeconds: 60 }`, and `motionFraction`
+(default 0.02, the share of the picture that must change).
+
+The encoder still runs all the time for a held main stream: this saves disk, not encoder sessions.
+
+## Deployment storage limit
+
+Ordinary retention never deletes a *running* deployment's footage, so without a limit a long deployment can fill the
+drive. Set **Storage limit (GB)** when you set up a deployment. The form suggests half the free space and refuses a limit
+the drive can't hold: free space, plus what the deployment already uses, less the disk guard's 10%. The NVR checks every
+15 seconds and warns at 80%. The warning shows in the NVR's status, which CamWall shows too.
+
+**When the limit is reached:**
+
+- **Delete the lowest-priority footage** (the default), down to 95% of the limit. It deletes in this order:
+  1. footage with no alert;
+  2. footage near Low alerts;
+  3. footage near Medium alerts.
+
+  Within each, the oldest goes first, and the main stream before the sub-stream. Footage within 30 s of a High alert,
+  an escalated alert or a note is never deleted; dismissed alerts don't count. If only that footage is left, recording
+  stops.
+- **Delete the oldest footage**, whatever it shows.
+- **Stop recording** the deployment's cameras. This is logged as a gap in the recording.
+
+Raising the limit lets recording resume. Every deletion is logged and audited, and CamWall AI is told, as with
+retention. The preflight check warns when no limit is set, or when the planned hours need more than the limit.
+
+**Last resort for the computer.** Below `retention.criticalPercent` free (default 3%), the NVR deletes footage anywhere
+in the same priority order, running deployments included. If that isn't enough, it stops all recording until the drive
+is back above 5% free.
+
+## Timeline markers
+
+Under the recording bar the timeline shows:
+
+- **Events:** CamWall AI alerts and NVR motion, coloured by severity.
+- **Face watch matches:** violet diamonds, outlined when confirmed. Only users with the *face search* permission see
+  them, and CamWall AI checks that against its own account copy. The NVR gets times, watch labels and review states,
+  never faces. Each viewing is written to the face watch audit log, at most every 10 minutes per user and camera.
+- **Notes:** blue ticks above the bar.
+
+Hover over a marker for what it is; click it to play from 5 seconds before.
+
+## AI overlays on playback
+
+With CamWall AI paired, **AI overlays** appears beside the stream selector. Tick it to draw the AI's boxes over
+the recording, as on CamWall's wall: box and label coloured by kind (person, vehicle, bag...), track number and
+confidence, and thicker red, orange or yellow boxes with the alert name for people in an alert. The choice is
+remembered in the browser. The boxes follow play, pause, speed and seeks, and fit both Main and Sub.
+
+The boxes come from CamWall AI's box history (see [CamWall AI](ai.md#box-history)): about 5 frames a second while
+something is tracked, kept 7 days by default. Footage older than that, or recorded while the AI wasn't analysing the
+camera, plays without boxes. Nothing is drawn when no analysed frame is within about 300 ms of the picture.
+
+The AI stamps a frame when its decoder delivers it, about a second after the NVR stamps the same picture. The NVR
+takes `aiBoxLagMs` (default 1000) off the AI's times; raise it if boxes trail moving people, lower it if they lead.
+
+`GET /api/boxes?camera=&from=&to=` (*view recordings*; times in UTC ms, at most 2 minutes) returns
+`{ok, frames:[{utc, boxes:[[x1, y1, x2, y2, label, track, score(, severity, alert)]]}], intervalMs}` with corners
+normalised 0..1. Without a paired AI it returns no frames and `note`.
+
 ## Configuration
 
 `config.json` in the data folder (see `packaging/nvr.config.example.json`):
@@ -103,6 +183,7 @@ never cross the RF link.
 | `retention` | 30 days | `days`, `maxGb`, `eventDays`, `diskGuardPercent` |
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |
 | `meshNetworks` | `10.0.0.0/8` | addresses treated as mesh (RF) rather than LAN |
+| `aiBoxLagMs` | 1000 | how much later CamWall AI stamps a picture than the NVR; lines up playback overlays |
 
 ## Development
 

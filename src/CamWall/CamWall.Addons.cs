@@ -446,6 +446,9 @@ namespace CamWall
             return null;
         }
 
+        // when the NVR keeps the main stream (it records it throughout and drops the parts no trigger needs)
+        static string MainWhen(string v) { return v == "motion" || v == "alerts" || v == "either" ? v : "always"; }
+
         static int PortOf(string url) { Uri u; return Uri.TryCreate(url ?? "", UriKind.Absolute, out u) ? u.Port : -1; }
 
         // GET http://127.0.0.1:<port>/api/status (unsigned and public on both add-ons), or null if nothing answers.
@@ -540,7 +543,7 @@ namespace CamWall
                         var d = new Dictionary<string, object> {
                             { "id", c.Id }, { "name", c.Name }, { "ip", c.Ip }, { "ptz", c.Ptz }, { "tz", c.ClockTz }, { "source", c.Source },
                             { "onvif", c.DeviceUrl }, { "deviceUrl", c.DeviceUrl }, { "media", c.MediaUrl }, { "clockApi", c.ClockApi }, { "clockSync", c.ClockSync }, { "hideOsd", c.HideOsd },
-                            { "record", c.Record }, { "recordStream", c.RecordStream }, { "liveViaNvr", c.LiveViaNvr }, { "speed", c.Speed },
+                            { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "speed", c.Speed },
                             { "wallStream", c.WallStream }, { "focusStream", c.FocusStream }, { "streams", streams } };
                         // Camera logins only on a local LAN: across a routed link they would travel in clear.
                         if (logins) { d["user"] = c.User; d["pass"] = c.Pass; }

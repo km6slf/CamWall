@@ -181,6 +181,7 @@ namespace CamWall.Ai
                 evs = builder.Process(hits, utc, Profile.Profile, Tier, TrackKey);
                 lastDets = dets; lastTracks = tracks;
                 if (host.Bus.Wanted(Id)) live = LiveMessage(tracks, hits, utc, w, h);
+                host.Boxes.Add(Id, utc, tracks, hits, ProfileFps);   // copies the boxes; written to ai.db later (BoxHistory.cs)
                 Analysed++;
                 analysedTimes.Enqueue(utc);
                 while (analysedTimes.Count > 0 && utc - analysedTimes.Peek() > 10000) analysedTimes.Dequeue();

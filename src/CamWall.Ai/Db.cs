@@ -12,6 +12,7 @@
 //               encrypted (Secrets) and set to NULL when the watch ends; the rest stays as the record of the watch.
 //   watch_alerts possible matches; the live crop is encrypted and deleted with the watch's embedding
 //   watch_audit every step of every watch (copied to the NVR's audit log when one is paired)
+//   box_history detection boxes for the NVR's playback overlays: one row per camera per ~10 s chunk (BoxHistory.cs)
 // sqlite-vec tables (crops, faces) come with search in a later milestone.
 using System;
 using System.Collections.Generic;
@@ -62,6 +63,9 @@ CREATE TABLE IF NOT EXISTS watch_alerts (id TEXT PRIMARY KEY, watch_id TEXT, cam
 CREATE INDEX IF NOT EXISTS watch_alerts_watch ON watch_alerts(watch_id, utc);
 CREATE TABLE IF NOT EXISTS watch_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, utc INTEGER, watch_id TEXT, action TEXT, user TEXT,
     label TEXT, basis TEXT, reference TEXT, photo_sha256 TEXT, detail_json TEXT, nvr_sent INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS box_history (camera_id TEXT NOT NULL, start_utc INTEGER NOT NULL, end_utc INTEGER NOT NULL, frames INTEGER,
+    data BLOB NOT NULL, PRIMARY KEY (camera_id, start_utc));
+CREATE INDEX IF NOT EXISTS box_history_end ON box_history(end_utc);
 ");
         }
 
@@ -293,6 +297,12 @@ CREATE TABLE IF NOT EXISTS watch_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ut
         {
             Exec("INSERT INTO watch_alerts(id,watch_id,camera_id,utc,score,crop,state) VALUES($i,$w,$c,$u,$s,$cr,'new')", "$i", id, "$w", watchId, "$c", cam, "$u", utc, "$s", score, "$cr", crop);
         }
+        // face watch match times for the NVR's timeline: no crop, no face data
+        public List<Dictionary<string, object>> WatchMarks(string cam, long from, long to)
+        {
+            return Query("SELECT a.id, a.utc, a.score, a.state, w.label, a.watch_id watch FROM watch_alerts a LEFT JOIN watches w ON w.id=a.watch_id " +
+                         "WHERE a.camera_id=$c AND a.utc>=$f AND a.utc<$t ORDER BY a.utc LIMIT 500", "$c", cam ?? "", "$f", from, "$t", to);
+        }
         public Dictionary<string, object> GetWatchAlert(string id) { var r = Query("SELECT * FROM watch_alerts WHERE id=$i", "$i", id ?? ""); return r.Count > 0 ? r[0] : null; }
         public List<Dictionary<string, object>> WatchAlerts(string watchId)
         {
@@ -315,6 +325,31 @@ CREATE TABLE IF NOT EXISTS watch_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ut
         }
         public List<Dictionary<string, object>> UnsentWatchAudit(int limit) { return Query("SELECT * FROM watch_audit WHERE nvr_sent=0 ORDER BY id LIMIT $n", "$n", limit); }
         public void MarkWatchAuditSent(long upToId) { Exec("UPDATE watch_audit SET nvr_sent=1 WHERE id <= $i AND nvr_sent=0", "$i", upToId); }
+
+        // ---- box history (BoxHistory.cs): Brotli'd JSON chunks
+        public void SaveBoxChunks(List<(string cam, long start, long end, int frames, byte[] data)> rows)
+        {
+            lock (gate)
+                using (var tx = conn.BeginTransaction())
+                {
+                    foreach (var r in rows)
+                        using (var c = Cmd("INSERT OR REPLACE INTO box_history(camera_id,start_utc,end_utc,frames,data) VALUES($c,$s,$e,$n,$d)",
+                            new object[] { "$c", r.cam, "$s", r.start, "$e", r.end, "$n", r.frames, "$d", r.data }))
+                        { c.Transaction = tx; c.ExecuteNonQuery(); }
+                    tx.Commit();
+                }
+        }
+
+        // chunks that start between startFrom and to (a chunk is at most BoxHistory.ChunkMs long)
+        public List<byte[]> BoxChunks(string cam, long startFrom, long to)
+        {
+            var l = new List<byte[]>();
+            foreach (var r in Query("SELECT data FROM box_history WHERE camera_id=$c AND start_utc>=$f AND start_utc<=$t ORDER BY start_utc", "$c", cam ?? "", "$f", startFrom, "$t", to))
+                if (r["data"] is byte[]) l.Add((byte[])r["data"]);
+            return l;
+        }
+
+        public int PruneBoxes(long beforeUtc) { return Exec("DELETE FROM box_history WHERE end_utc < $b", "$b", beforeUtc); }
 
         // Events and tracks are kept 24 hours here. Events not yet delivered to a paired NVR are kept up to 7 days.
         public void Prune(bool nvrPaired)

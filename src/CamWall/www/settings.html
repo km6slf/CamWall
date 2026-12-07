@@ -495,6 +495,9 @@ function renderCameras() {
         '<label class="check"><input type="checkbox" name="record"' + (c.record ? ' checked' : '') + '> Record with NVR</label>' +
         '<label>Stream <select name="recordStream">' + [['Sub', 'Sub-stream (default; main stays on the SD card)'], ['Main', 'Main stream'], ['Both', 'Main and sub'], ['SD', 'SD card only']]
           .map(o => '<option value="' + o[0] + '"' + (c.recordStream === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></label>' +
+        '<label title="The main stream is recorded throughout and kept only around motion or alerts (10 s before to 30 s after); the sub-stream, if recorded, is always kept">Keep main stream <select name="recordMainWhen">' +
+          [['always', 'Always'], ['motion', 'Around motion'], ['alerts', 'Around AI alerts'], ['either', 'Around motion or alerts']]
+          .map(o => '<option value="' + o[0] + '"' + ((c.recordMainWhen || 'always') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></label>' +
         '<label class="check" title="Viewers get this camera from the NVR\'s relay, so the camera\'s stream crosses the radio link once"><input type="checkbox" name="liveViaNvr"' +
           (c.liveViaNvr ? ' checked' : '') + '> Live video through the NVR' + (c.relays ? '' : ' <span class="muted">(no relay reported yet)</span>') + '</label>' +
         '</div></details>' : '') +
@@ -567,7 +570,7 @@ $('camRows').addEventListener('submit', async e => {
                  gridSnap: v('gridSnap'), gridMjpeg: v('gridMjpeg'), hiSnap: v('hiSnap'), hiMjpeg: v('hiMjpeg') };
   if (v('password')) body.password = v('password');
   body.clockSync = f.elements.clockSync.checked;
-  if (f.elements.record) { body.record = f.elements.record.checked; body.recordStream = v('recordStream'); body.liveViaNvr = f.elements.liveViaNvr.checked; }
+  if (f.elements.record) { body.record = f.elements.record.checked; body.recordStream = v('recordStream'); body.recordMainWhen = v('recordMainWhen'); body.liveViaNvr = f.elements.liveViaNvr.checked; }
   body.videoCodec = v('videoCodec');
   if (f.elements.overlays) body.overlays = f.elements.overlays.checked;
   const cam = S.cameras.find(x => x.id === f.dataset.save), hide = f.elements.hideOsd.checked;

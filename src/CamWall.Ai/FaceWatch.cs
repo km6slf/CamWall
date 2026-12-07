@@ -141,11 +141,12 @@ namespace CamWall.Ai
 
         // ---- who is asking: CamWall's sign-on token for the acting user, re-checked against the account copy
         class Actor { public string User, Role; public bool Admin; }
+        readonly Dictionary<string, long> marksAudited = new Dictionary<string, long>();   // user|camera -> last audited (at most every 10 min)
 
-        Actor ActorOf(WebContext ctx, Peer caller, out string err)
+        Actor ActorOf(WebContext ctx, Peer caller, out string err, bool nvrMayAsk = false)
         {
             err = null;
-            if (caller.Kind != "camwall") { err = "only CamWall starts and manages face watches"; return null; }
+            if (caller.Kind != "camwall" && !(nvrMayAsk && caller.Kind == "nvr")) { err = "only CamWall starts and manages face watches"; return null; }
             var claims = SignOn.Check(caller, ctx.Request.QueryString["actor"]);
             if (claims == null) { err = "the acting user's token is missing or expired"; return null; }
             string user = AddonServer.Str(claims, "u"), role = AddonServer.Str(claims, "r");
@@ -197,6 +198,26 @@ namespace CamWall.Ai
         public bool Service(WebContext ctx, byte[] body, Peer caller, string name)
         {
             string err;
+            // the NVR's playback timeline: when matches happened on one camera, for a user with face_search (token signed by
+            // the NVR, re-checked against this account copy). Times, watch labels and review states only, never faces.
+            if (name == "watch-marks")
+            {
+                var viewer = ActorOf(ctx, caller, out err, true);
+                if (viewer == null) { host.S.WriteJson(ctx, 403, Refuse(err)); return true; }
+                string cam = ctx.Request.QueryString["camera"];
+                long f, t;
+                long.TryParse(ctx.Request.QueryString["from"], out f); long.TryParse(ctx.Request.QueryString["to"], out t);
+                if (string.IsNullOrEmpty(cam) || t <= f || t - f > 31L * 86400000) { host.S.WriteJson(ctx, 400, Refuse("camera, from and to (at most 31 days) are needed")); return true; }
+                var marks = Db.WatchMarks(cam, f, t);
+                if (marks.Count > 0)
+                {
+                    string ak = viewer.User + "|" + cam; long now = Crypto.NowMs(), last;
+                    lock (gate) { if (!marksAudited.TryGetValue(ak, out last) || now - last > 600000) marksAudited[ak] = now; else last = -1; }
+                    if (last != -1) Db.WatchAudit(null, "timeline", viewer.User, null, null, null, null, new Dictionary<string, object> { { "camera", cam }, { "from", f }, { "to", t }, { "matches", marks.Count }, { "via", "nvr" } });
+                }
+                host.S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "marks", marks } });
+                return true;
+            }
             var who = ActorOf(ctx, caller, out err);
             if (who == null) { host.S.WriteJson(ctx, 403, Refuse(err)); return true; }
             bool post = ctx.Request.HttpMethod == "POST";

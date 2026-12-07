@@ -124,6 +124,14 @@ as soon as CamWall AI starts.
 When a watch ends, CamWall AI deletes its embedding, its thumbnail and the face crops of its alerts. The record of the
 watch stays, without any face data: label, basis, times, who did what, and the alerts with their scores and reviews.
 
+## On the NVR's timeline
+
+With an NVR paired, users with *face search* see each possible match as a violet diamond on the NVR's playback timeline.
+It shows the watch label, the score and the review state, and clicking it plays from 5 seconds before. The NVR asks
+CamWall AI for these with a token for the user, and CamWall AI checks the user's permission again against its own
+account copy. Only times, labels and review states cross; crops and face data stay in CamWall AI. The markers remain
+after a watch ends, because the alert records do, but the face data is gone.
+
 ## Audit
 
 Every step goes to CamWall AI's audit log (`watch_audit` in `ai.db`): who, when, label, basis and reference, the

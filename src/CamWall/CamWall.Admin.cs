@@ -96,7 +96,7 @@ namespace CamWall
                         { "gridSnap", c.GridSnap }, { "hiSnap", c.HiSnap }, { "gridMjpeg", c.GridMjpeg }, { "hiMjpeg", c.HiMjpeg },
                         { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
                         { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
-                        { "record", c.Record }, { "recordStream", c.RecordStream }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays },
+                        { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays },
                         { "relays", RelaysFor(c.Id).Count } });
                 }
             }
@@ -429,6 +429,7 @@ namespace CamWall
                 c.Record = B(b, "record", c.Record);
                 string rs = S(b, "recordStream", c.RecordStream);
                 c.RecordStream = (rs == "Main" || rs == "Both" || rs == "SD") ? rs : "Sub";
+                c.RecordMainWhen = MainWhen(S(b, "recordMainWhen", c.RecordMainWhen));
                 c.LiveViaNvr = B(b, "liveViaNvr", c.LiveViaNvr);
                 c.Overlays = B(b, "overlays", c.Overlays);
                 string vc = S(b, "videoCodec", c.VideoCodec ?? "");

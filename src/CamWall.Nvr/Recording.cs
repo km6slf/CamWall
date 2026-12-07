@@ -34,6 +34,7 @@ namespace CamWall.Nvr
             new Thread(Supervisor) { IsBackground = true, Name = "recorder-supervisor" }.Start();
             new Thread(MotionLoop) { IsBackground = true, Name = "motion" }.Start();
             new Thread(TranscodeLoop) { IsBackground = true, Name = "av1-archive" }.Start();
+            new Thread(HeldLoop) { IsBackground = true, Name = "main-keep" }.Start();
         }
 
         void Supervisor()
@@ -83,16 +84,30 @@ namespace CamWall.Nvr
             return "Sub";
         }
 
+        // When the main stream is kept: "always", or only around "motion", "alerts" (CamWall AI events and operator notes)
+        // or "either". The main stream is still recorded throughout, so the seconds before a trigger are there; segments
+        // no trigger needs are deleted once there has been time to decide (HeldLoop).
+        public static string MainWhenOf(string v)
+        {
+            v = (v ?? "").Trim().ToLowerInvariant();
+            return v == "motion" || v == "alerts" || v == "either" ? v : "always";
+        }
+        readonly Dictionary<string, string> mainWhen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public string MainWhen(string cam) { lock (mainWhen) { string w; return mainWhen.TryGetValue(cam ?? "", out w) ? w : "always"; } }
+        bool NeedsMotion(string cam) { string w = MainWhen(cam); return w == "motion" || w == "either"; }
+
         List<RecSpec> DesiredSpecs()
         {
             var modes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var c in Cameras()) { string m = RecordModeOf(c); if (m != null) modes[U.S(c, "id")] = m; }
+            var whens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in Cameras()) { string m = RecordModeOf(c); if (m != null) { modes[U.S(c, "id")] = m; whens[U.S(c, "id")] = MainWhenOf(U.S(c, "recordMainWhen")); } }
             // cameras in a running deployment's kit record with the kit's mode
-            foreach (var r in Db.Query("SELECT dc.camera_id, dc.record_mode FROM deployment_cameras dc JOIN deployments d ON d.id=dc.deployment_id WHERE d.state='running'"))
+            foreach (var r in Db.Query("SELECT dc.camera_id, dc.record_mode, dc.main_when FROM deployment_cameras dc JOIN deployments d ON d.id=dc.deployment_id WHERE d.state='running'"))
             {
                 string m = r["record_mode"] == null ? "Sub" : RecordModeOf(new Dictionary<string, object> { { "record", U.S(r, "record_mode") } });
-                if (m == null) modes.Remove(U.S(r, "camera_id")); else modes[U.S(r, "camera_id")] = m;
+                if (m == null) modes.Remove(U.S(r, "camera_id")); else { modes[U.S(r, "camera_id")] = m; whens[U.S(r, "camera_id")] = MainWhenOf(U.S(r, "main_when")); }
             }
+            lock (mainWhen) { mainWhen.Clear(); foreach (var kv in whens) mainWhen[kv.Key] = kv.Value; }
             var specs = new List<RecSpec>();
             foreach (var kv in modes)
             {
@@ -104,7 +119,7 @@ namespace CamWall.Nvr
                     if (spec != null && !specs.Any(x => x.Key == spec.Key)) specs.Add(spec);
                 }
             }
-            return specs;
+            return StorageFilter(specs);   // deployment storage limits and the nearly-full drive (StorageLimit.cs)
         }
 
         RecSpec SpecFor(Dictionary<string, object> c, string want, string mode)
@@ -214,9 +229,10 @@ namespace CamWall.Nvr
                 long bytes = new FileInfo(path).Length;
                 string codec = Mp4.CodecName(mime) ?? r.ProbedCodec;
                 long bitrate = bytes * 8000 / Math.Max(1, endUtc - startUtc);
-                long id = Db.Insert("INSERT INTO segments(camera_id,stream,start_utc,end_utc,path,bytes,codec,mime,width,height,keyframes,init_bytes,source,encoder,bitrate) " +
-                                    "VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,'nvr',@p12,@p13)",
-                                    spec.CamId, spec.Stream, startUtc, endUtc, RelPath(path), bytes, codec, mime, r.ProbedW, r.ProbedH, frags, initBytes, r.Encoder, bitrate);
+                int held = spec.Stream == "Main" && MainWhen(spec.CamId) != "always" ? 1 : 0;
+                long id = Db.Insert("INSERT INTO segments(camera_id,stream,start_utc,end_utc,path,bytes,codec,mime,width,height,keyframes,init_bytes,source,encoder,bitrate,held) " +
+                                    "VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,'nvr',@p12,@p13,@p14)",
+                                    spec.CamId, spec.Stream, startUtc, endUtc, RelPath(path), bytes, codec, mime, r.ProbedW, r.ProbedH, frags, initBytes, r.Encoder, bitrate, held);
                 Db.Exec("UPDATE gaps SET end_utc=@p2 WHERE camera_id=@p0 AND stream=@p1 AND end_utc IS NULL", spec.CamId, spec.Stream, startUtc);
                 motionQueue.Add(new MotionJob { SegId = id, Path = path, Cam = spec.CamId, Stream = spec.Stream, Start = startUtc, End = endUtc });
                 return true;
@@ -250,7 +266,8 @@ namespace CamWall.Nvr
                 if (!running) break;
                 try
                 {
-                    if (!MotionOn || Ff.Ffmpeg == null) continue;
+                    bool events = MotionOn;
+                    if (!(events || NeedsMotion(job.Cam)) || Ff.Ffmpeg == null) continue;   // also measured when it decides what main stream to keep
                     // one stream per camera: the sub-stream when both are recorded
                     if (job.Stream == "Main") { bool hasSub; lock (recLock) hasSub = recorders.ContainsKey(job.Cam + "/Sub"); if (hasSub) continue; }
                     var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin -skip_frame nokey -i " + Ff.Q(job.Path) +
@@ -274,7 +291,7 @@ namespace CamWall.Nvr
                     }
                     motionPrev[job.Cam] = prev;
                     Db.Exec("UPDATE segments SET motion=@p1 WHERE id=@p0", job.SegId, maxFrac);
-                    if (maxFrac >= U.D(Cfg, "motionFraction", 0.02)) MotionAt(job.Cam, job.Start, job.End, maxFrac);
+                    if (events && maxFrac >= U.D(Cfg, "motionFraction", 0.02)) MotionAt(job.Cam, job.Start, job.End, maxFrac);
                 }
                 catch (Exception e) { Log("motion: " + e.Message); }
             }
@@ -308,6 +325,42 @@ namespace CamWall.Nvr
         {
             return Db.Long("SELECT d.id FROM deployments d JOIN deployment_cameras dc ON dc.deployment_id=d.id WHERE dc.camera_id=@p0 AND d.state IN ('running','closed') " +
                            "AND COALESCE(d.started_utc,d.start_utc) <= @p1 AND (COALESCE(d.closed_utc,d.end_utc) IS NULL OR COALESCE(d.closed_utc,d.end_utc) >= @p1 OR d.state='running') ORDER BY d.id DESC LIMIT 1", cam, utc);
+        }
+
+        // ---- the held main stream: keep the segments a trigger needs, delete the rest
+        // config: mainKeep {preSeconds (10), postSeconds (30), decideSeconds (60: wait for late AI events and motion)}
+        public long HeldKept, HeldDropped, HeldBytesDropped;
+
+        void HeldLoop()
+        {
+            while (running)
+            {
+                Thread.Sleep(5000);
+                try { DecideHeld(); } catch (Exception e) { Log("main stream keep: " + e.Message); }
+            }
+        }
+
+        void DecideHeld()
+        {
+            var mk = U.O(Cfg, "mainKeep");
+            long pre = 1000 * U.L(mk, "preSeconds", 10), post = 1000 * U.L(mk, "postSeconds", 30), decide = 1000 * U.L(mk, "decideSeconds", 60);
+            double frac = U.D(Cfg, "motionFraction", 0.02);
+            long now = Crypto.NowMs();
+            foreach (var s in Db.Query("SELECT id, camera_id, start_utc, end_utc, path, bytes FROM segments WHERE held=1 AND end_utc<@p0 ORDER BY end_utc LIMIT 200", now - post - decide))
+            {
+                string cam = U.S(s, "camera_id"), when = MainWhen(cam);
+                long id = U.L(s, "id"), lo = U.L(s, "start_utc") - post, hi = U.L(s, "end_utc") + pre;   // a trigger from 'post' before to 'pre' after
+                bool keep = when == "always";
+                if (!keep && (when == "motion" || when == "either"))
+                    keep = Db.Long("SELECT COUNT(*) FROM segments WHERE camera_id=@p0 AND motion>=@p1 AND start_utc<@p3 AND end_utc>@p2", cam, frac, lo, hi) > 0;
+                if (!keep && (when == "alerts" || when == "either"))
+                    keep = Db.Long("SELECT COUNT(*) FROM events WHERE camera_id=@p0 AND source<>'nvr' AND start_utc<@p2 AND COALESCE(end_utc,start_utc)>@p1", cam, lo, hi) > 0
+                        || Db.Long("SELECT COUNT(*) FROM notes WHERE (camera_id=@p0 OR camera_id IS NULL) AND utc<@p2 AND utc>@p1", cam, lo, hi) > 0;
+                if (keep) { Db.Exec("UPDATE segments SET held=0 WHERE id=@p0", id); HeldKept++; continue; }
+                try { File.Delete(FullPath(U.S(s, "path"))); } catch (Exception e) { Log("main stream keep: segment " + id + " not deleted (" + e.Message + ")"); continue; }
+                Db.Exec("DELETE FROM segments WHERE id=@p0", id);
+                HeldDropped++; HeldBytesDropped += U.L(s, "bytes");
+            }
         }
 
         // ---- background AV1: segments recorded with -c copy are re-encoded to AV1 as soon as possible, verified

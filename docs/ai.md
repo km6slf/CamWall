@@ -63,6 +63,23 @@ If a source stops delivering for 10 seconds, the AI moves to the next one. When 
 switches back at a quiet moment, with no event open, or after 10 minutes at the latest. The AI's Status page shows
 each camera's source.
 
+## Box history
+
+So the NVR can draw boxes over recorded video ([AI overlays on playback](nvr.md#ai-overlays-on-playback)), the AI
+keeps what it tracked: per camera, at most 5 analysed frames a second, and only frames with something tracked in
+them. Each box is its normalised corners (3 decimals), label, track number, confidence and, for a track in an
+alert, the alert's severity and name. Frames are collected in memory into chunks of up to 10 seconds and written
+to the `box_history` table in `ai.db` (one row per camera per chunk, Brotli-compressed JSON) by a background
+thread, away from the detector.
+
+Size depends on the scene: a crowded street with about 20 people in view takes about 700 bytes a second (60 MB a
+day); a quiet camera takes almost nothing. Chunks older than `boxHistoryDays` (default 7; 0 keeps none) are
+deleted at startup and every hour. The NVR's own retention isn't mirrored: kept event and deployment footage can
+outlast the boxes, and then plays without them.
+
+Paired peers read it with the signed `GET /api/svc/boxes?camera=&from=&to=` (UTC ms on the AI's clock, at most
+2 minutes): `{ok, intervalMs, frames:[{utc, boxes:[[x1, y1, x2, y2, label, track, score(, severity, alert)]]}]}`.
+
 ## Network and ports
 
 | Direction | Port | What for |
@@ -90,6 +107,8 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 - Events (a few hundred bytes each) to CamWall and the NVR.
 - Live detections for CamWall's overlays, only while someone watches a camera with overlays on. Mesh viewers get
   at most 2 updates a second.
+- Box history for the NVR's playback overlays, only while someone plays a recording with AI overlays on: up to a
+  few KB per second of video played (more at higher speeds, in a crowd).
 - Video, if the AI is on a different site from its source. Put the AI on the same LAN as the NVR (or CamWall, or
   the cameras), so analysis video never crosses the RF link. CamWall's relays and camera logins are offered only on
   a local LAN unless an admin allows them for this add-on.
@@ -106,6 +125,7 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 | `ffmpeg` | found on the PATH | path to ffmpeg |
 | `defaultProfile` | `event_space` | profile for new cameras (`event_space` or `restroom_area`) |
 | `analyseNewCameras` | true | analyse cameras as CamWall adds them |
+| `boxHistoryDays` | 7 | days of [box history](#box-history) for playback overlays; 0 keeps none |
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |
 
 ## Development

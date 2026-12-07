@@ -17,6 +17,8 @@
 //   GET  /api/svc/detections?cams=         live detections, text/event-stream (LiveFeed.cs)
 //   GET  /api/svc/zones?cam=               {zones:[{name, kind: zone|line|door, role, points:[[x,y],...]}]} (0..1)
 //   GET  /api/svc/health                   {ok, backend, cameras, fps, ...} for the NVR and CamWall
+//   GET  /api/svc/boxes?camera=&from=&to=  recorded detection boxes for the NVR's playback overlays (BoxHistory.cs);
+//                                          times in this host's UTC ms, span capped at 2 minutes
 //   POST /api/svc/relays                   the NVR pushes its relay list (same shape as its GET /api/svc/relays)
 //   /api/svc/watch...                      live face watch, from CamWall for users with face_search (FaceWatch.cs)
 // Face watch on the AI's own page (admins): GET /api/facewatch (settings, face watch cameras, decoders);
@@ -43,6 +45,7 @@ namespace CamWall.Ai
         public Scheduler Scheduler;
         public EventHub Events;
         public WatchService Watch;
+        public BoxHistory Boxes;
         public readonly DetectionBus Bus = new DetectionBus();
         public IPoseSource Pose = new NoPose();
         readonly List<string> backendNotes = new List<string>();
@@ -82,6 +85,10 @@ namespace CamWall.Ai
             a.S.OnServiceCall = a.AiService;
             a.S.OnPeersChanged = a.RelaysStale;   // paired or introduced: fetch the relay lists now
             a.Db = new AiDb(a.S.DataDir);
+            double boxDays;
+            if (!double.TryParse(Cfg(a.config, "boxHistoryDays"), NumberStyles.Float, CultureInfo.InvariantCulture, out boxDays)) boxDays = 7;
+            a.Boxes = new BoxHistory(a.Db, boxDays) { Log = a.Log };
+            a.Boxes.Start();
             Models.Init(home, appDir);
             Ffmpeg.Init(Cfg(a.config, "ffmpeg"), appDir, a.S.DataDir, a.Log);
             a.Backend = Backends.Create(backendChoice ?? Cfg(a.config, "backend"), a.Log, a.backendNotes);
@@ -372,6 +379,16 @@ namespace CamWall.Ai
             {
                 case "detections": Bus.Serve(ctx, ctx.Request.QueryString["cams"]); return true;
                 case "health": S.Json200(ctx, Health()); return true;
+                case "boxes":
+                    {
+                        var q = ctx.Request.QueryString;
+                        long bf, bt;
+                        if (string.IsNullOrEmpty(q["camera"]) || !long.TryParse(q["from"], NumberStyles.Integer, CultureInfo.InvariantCulture, out bf) ||
+                            !long.TryParse(q["to"], NumberStyles.Integer, CultureInfo.InvariantCulture, out bt))
+                        { S.WriteJson(ctx, 400, AddonServer.Err("camera, from and to (UTC ms) are needed")); return true; }
+                        S.Json200(ctx, Boxes.Query(q["camera"], bf, bt));
+                        return true;
+                    }
                 case "zones":
                     {
                         string cam = ctx.Request.QueryString["cam"];
@@ -575,6 +592,7 @@ namespace CamWall.Ai
                 { "nvrReachable", NvrReachable }, { "nvrRelays", nvrRelays.Map.Count }, { "camwallRelays", cwRelays.Map.Count },
                 { "nvrRelayError", nvrRelays.Error }, { "camwallRelayError", cwRelays.Error }, { "liveSubscribers", Bus.Count } };
             hw["faceModels"] = Watch.ModelNote;
+            delivery["boxHistory"] = Boxes.Status();
             var faceCams = new List<string>(Watch.FaceCameras());
             return new Dictionary<string, object> {
                 { "ok", true }, { "status", PublicStatus() }, { "hardware", hw }, { "faceWatchCameras", faceCams }, { "cameras", camList }, { "peers", peers }, { "delivery", delivery },
@@ -599,6 +617,7 @@ namespace CamWall.Ai
             if (Queue != null) Queue.Stop();
             Events.Stop();
             Watch.Stop();
+            Boxes.Stop();
             if (Backend != null) try { Backend.Dispose(); } catch { }
         }
     }

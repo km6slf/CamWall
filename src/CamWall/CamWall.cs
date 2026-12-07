@@ -49,6 +49,7 @@ namespace CamWall
         public string OsdBackup;                    // the overlays CamWall removed, to put them back
         public bool Record;                         // record with the NVR (shown only when an NVR is paired)
         public string RecordStream = "Sub";         // which stream the NVR records: "Sub", "Main", "Both" or "SD" (SD card only)
+        public string RecordMainWhen = "always";    // when the NVR keeps the main stream: "always", "motion", "alerts" or "either"
         public bool LiveViaNvr;                     // take live video from the NVR's relay instead of the camera
         public bool Overlays = true;                // CamWall AI detection overlays allowed on this camera (admin switch)
         public string VideoCodec = "";              // live video codec override: "" (use the global choice), auto, av1, hevc, h264, original
@@ -841,7 +842,7 @@ namespace CamWall
                             {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},
                             {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},
                             {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup},
-                            {"record",c.Record},{"recordStream",c.RecordStream},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays} });
+                            {"record",c.Record},{"recordStream",c.RecordStream},{"recordMainWhen",c.RecordMainWhen},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays} });
                     }
             BumpCameras();   // the add-ons re-pull the list when this version changes
             lock (StateLock)
@@ -871,7 +872,7 @@ namespace CamWall
                     c.MeshName = S(d, "meshName", c.Origin == "mesh" ? c.Name : null);
                     c.Speed = S(d, "speed", c.Origin == "mesh" ? "mesh" : "fast");
                     c.ClockSync = B(d, "clockSync", true); c.HideOsd = B(d, "hideOsd", false); c.OsdBackup = S(d, "osdBackup", null);
-                    c.Record = B(d, "record", false); c.RecordStream = S(d, "recordStream", "Sub");
+                    c.Record = B(d, "record", false); c.RecordStream = S(d, "recordStream", "Sub"); c.RecordMainWhen = MainWhen(S(d, "recordMainWhen", "always"));
                     c.LiveViaNvr = B(d, "liveViaNvr", false); c.VideoCodec = S(d, "videoCodec", ""); c.Overlays = B(d, "overlays", true);
                     foreach (var sd in Items(d, "streams")) c.Streams.Add(StreamInfo.FromDict(sd));
                     if (c.Streams.Count > 0) AssignRoles(c.Streams); else StreamsFromUrls(c);
@@ -883,6 +884,7 @@ namespace CamWall
                     if (c.Id != null && (c.GridSnap != null || c.GridMjpeg != null)) AddCamera(c);
                 }
                 Log("restored " + list.Count + " camera(s) from " + f);
+                BumpCameras();   // an add-on that asked before the restore must see the list change
                 if (legacy) SaveState();   // re-save so camera passwords are encrypted on disk
             }
             catch (Exception e) { Log("could not load state: " + e.Message); }

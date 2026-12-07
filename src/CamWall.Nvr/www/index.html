@@ -47,6 +47,9 @@ label.f { display:block; margin:6px 0; } label.f span { display:block; color:var
 label.f input, label.f select, label.f textarea { width:100%; }
 .legend span { display:inline-block; margin-right:12px; } .legend i { display:inline-block; width:12px; height:10px; margin-right:4px; vertical-align:middle; }
 code { font:12px ui-monospace, Consolas, monospace; }
+/* AI overlays on playback */
+.vwrap canvas.ov { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+#aiovl { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
 </style>
 </head>
 <body>
@@ -81,13 +84,14 @@ code { font:12px ui-monospace, Consolas, monospace; }
   <div class="row">
     <select id="cam"></select>
     <select id="stream" title="Recorded stream"></select>
+    <label id="aiovl" class="hidden small" title="Draw CamWall AI's detections over the recording"><input type="checkbox" id="aiovchk"> AI overlays</label>
     <input id="goto" type="datetime-local" step="1" title="Go to time">
     <button id="gobtn">Go</button>
     <span id="tzname" class="dim small"></span>
   </div>
   <div id="playgrid">
     <div>
-      <div class="vwrap"><video id="vid" playsinline muted></video><div class="ts" id="vts">--</div><div class="msg" id="vmsg"></div></div>
+      <div class="vwrap"><video id="vid" playsinline muted></video><canvas class="ov" id="vov"></canvas><div class="ts" id="vts">--</div><div class="msg" id="vmsg"></div></div>
       <div class="row">
         <button id="pp" title="Play / pause (space)">Play</button>
         <button id="prevev" title="Previous event">&#9664;&#9664; Event</button>
@@ -161,6 +165,12 @@ code { font:12px ui-monospace, Consolas, monospace; }
       <label class="f" style="flex:1"><span>Net control</span><input name="net_control"></label></div>
     <div class="row"><label class="f"><span>Retention days after close-out</span><input type="number" min="1" name="retention_days" value="30"></label>
       <label class="small"><input type="checkbox" name="hold"> evidence hold</label></div>
+    <div class="row"><label class="f"><span>Storage limit (GB)</span><input type="number" min="0" step="0.5" name="storage_gb" placeholder="none"
+        title="The most disk this deployment's recordings may use. Without one, a running deployment's footage is never deleted to make room."></label>
+      <label class="f"><span>When the limit is reached</span><select name="when_full">
+        <option value="priority" title="No alert first, then Low, then Medium, oldest first within each. Footage near High alerts and notes is never deleted; if only that is left, recording stops.">Delete the lowest-priority footage (by alert level)</option>
+        <option value="oldest">Delete the oldest footage</option><option value="stop">Stop recording</option></select></label></div>
+    <div class="dim small" id="storagehint" style="margin:-4px 0 8px"></div>
     <div><span class="dim small">Camera kit</span><table id="kit"></table></div>
     <div class="row"><button value="cancel" formnovalidate>Cancel</button><button class="pri" id="depsave" value="save">Save</button><span id="deperr" class="dim"></span></div>
   </form>
@@ -344,6 +354,7 @@ class Player {
 }
 
 // ---------------------------------------------------------------- the timeline
+const sevRank = s => ({ high: 3, medium: 2, low: 1 })[s] || 0;
 class Timeline {
   constructor(canvas, onSeek) {
     this.c = canvas; this.onSeek = onSeek; this.span = 3600 * 1000; this.center = Date.now(); this.cursor = null; this.data = null; this.marks = {};
@@ -351,7 +362,11 @@ class Timeline {
     let drag = null;
     canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, center: this.center, moved: false }; canvas.setPointerCapture(e.pointerId); canvas.classList.add('drag'); });
     canvas.addEventListener('pointermove', e => {
-      if (!drag) return;
+      if (!drag) {   // hovering: name the marker under the pointer
+        const r = canvas.getBoundingClientRect(), h = this.hit(e.clientX - r.left, e.clientY - r.top);
+        canvas.title = h ? h.text : ''; canvas.style.cursor = h ? 'pointer' : '';
+        return;
+      }
       const dx = e.clientX - drag.x;
       if (Math.abs(dx) > 3) drag.moved = true;
       this.center = drag.center - dx / canvas.clientWidth * this.span;
@@ -359,7 +374,10 @@ class Timeline {
     });
     canvas.addEventListener('pointerup', e => {
       canvas.classList.remove('drag');
-      if (drag && !drag.moved) { const r = canvas.getBoundingClientRect(); this.onSeek(this.x2t(e.clientX - r.left)); }
+      if (drag && !drag.moved) {
+        const r = canvas.getBoundingClientRect(), h = this.hit(e.clientX - r.left, e.clientY - r.top);
+        this.onSeek(h ? h.utc - 5000 : this.x2t(e.clientX - r.left));   // a marker: from 5 s before it
+      }
       else if (drag) { this.onSeek(this.center); }
       drag = null; this.load();
     });
@@ -372,6 +390,27 @@ class Timeline {
     window.addEventListener('resize', () => this.draw());
   }
   setSpan(sec) { this.span = sec * 1000; this.load(); this.draw(); }
+  // the marker at (x, y): events under the bar, face watch matches below them, notes above it
+  hit(x, y) {
+    const d = this.data; if (!d) return null;
+    const near = (t0, t1) => x >= this.t2x(t0) - 4 && x <= this.t2x(t1 || t0) + 4;
+    const at = t => new Date(t).toLocaleTimeString();
+    if (y >= 48 && y < 60) {
+      const ev = (d.events || []).filter(ev => near(ev.start_utc, ev.end_utc)).sort((a, b) => sevRank(b.severity) - sevRank(a.severity))[0];
+      if (ev) return { utc: ev.start_utc, text: (ev.alert || 'Event') + ' (' + (ev.severity || 'low') + ', ' + (ev.source === 'nvr' ? 'NVR' : 'CamWall AI') + ') at ' + at(ev.start_utc) +
+        (ev.end_utc > ev.start_utc + 1000 ? ', ' + Math.round((ev.end_utc - ev.start_utc) / 1000) + ' s' : '') + ' · ' + (ev.review_state || 'New') + '. Click to play from 5 s before.' };
+    }
+    if (y >= 60) {
+      const m = (d.faceMarks || []).find(m => near(m.utc));
+      if (m) return { utc: m.utc, text: 'Face watch: possible match for "' + (m.label || 'ended watch') + '" at ' + at(m.utc) + ' (score ' + (+m.score).toFixed(2) + ', ' + (m.state || 'new') +
+        '). Possible match only: check it. Click to play from 5 s before.' };
+    }
+    if (y < 30) {
+      const n = (d.notes || []).find(n => near(n.utc));
+      if (n) return { utc: n.utc, text: 'Note by ' + (n.author || '?') + ' at ' + at(n.utc) + ': ' + (n.text || '') };
+    }
+    return null;
+  }
   x2t(x) { return this.center - this.span / 2 + x / this.c.clientWidth * this.span; }
   t2x(t) { return (t - (this.center - this.span / 2)) / this.span * this.c.clientWidth; }
   async load(force) {
@@ -406,7 +445,14 @@ class Timeline {
       for (const ev of d.events) {
         const x0 = this.t2x(ev.start_utc), x1 = this.t2x(ev.end_utc || ev.start_utc);
         if (x1 < 0 || x0 > W) continue;
-        g.fillStyle = col[ev.severity] || '#e3c34d'; g.fillRect(x0, barY + barH + 2, Math.max(2, x1 - x0), 6);
+        g.fillStyle = col[ev.severity] || '#e3c34d'; g.fillRect(x0 - (x1 - x0 < 4 ? 2 : 0), barY + barH + 2, Math.max(4, x1 - x0), 9);
+      }
+      // face watch matches (face_search users only): violet diamonds under the events
+      g.fillStyle = '#b07cff';
+      for (const m of (d.faceMarks || [])) {
+        const x = this.t2x(m.utc); if (x < -5 || x > W + 5) continue;
+        g.beginPath(); g.moveTo(x, barY + barH + 13); g.lineTo(x + 5, barY + barH + 18); g.lineTo(x, barY + barH + 23); g.lineTo(x - 5, barY + barH + 18); g.closePath(); g.fill();
+        if (m.state === 'confirmed') { g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke(); }
       }
       g.fillStyle = '#7aa7ff';
       for (const n of d.notes) { const x = this.t2x(n.utc); if (x >= 0 && x <= W) g.fillRect(x - 1, barY - 6, 3, 6); }
@@ -573,11 +619,20 @@ async function editDep(dep) {
   f.start.value = d.start_utc ? toLocalInput(d.start_utc) : ''; f.end.value = d.end_utc ? toLocalInput(d.end_utc) : '';
   f.agency.value = d.agency || ''; f.is_government.checked = !!d.is_government; f.races_contact.value = d.races_contact || ''; f.net_control.value = d.net_control || '';
   f.retention_days.value = d.retention_days || 30; f.hold.checked = !!d.hold;
+  f.when_full.value = d.when_full === 'stop' || d.when_full === 'oldest' ? d.when_full : 'priority';
+  // suggest a limit: half the free space (what the drive can safely give), rounded down
+  const st = (dep && dep.storage) || {}, freeGb = status && status.freeGb >= 0 ? status.freeGb : null;
+  f.storage_gb.value = d.storage_gb || (dep ? '' : (freeGb ? Math.max(1, Math.floor(freeGb / 2)) : ''));
+  $('storagehint').textContent = (freeGb != null ? freeGb + ' GB free on the recordings drive' : '') +
+    (st.maxGb != null ? '; the limit can be at most ' + st.maxGb + ' GB' : freeGb != null ? '' : '') +
+    (st.usedGb ? '; this deployment uses ' + st.usedGb + ' GB now' : '') + '. Main-stream cameras use about 0.6 GB per hour each, sub-stream about 0.13 GB.';
   const kit = dep ? dep.cameras : [];
-  $('kit').innerHTML = '<tr><th></th><th>Camera</th><th>Position</th><th>Record</th></tr>' + cams.map(c => {
+  $('kit').innerHTML = '<tr><th></th><th>Camera</th><th>Position</th><th>Record</th><th title="The main stream is recorded throughout and kept only around the chosen triggers (10 s before to 30 s after). The sub-stream, when recorded, is always kept.">Keep main</th></tr>' + cams.map(c => {
     const k = kit.find(x => x.camera_id === c.id);
     return '<tr><td><input type="checkbox" data-kc="' + esc(c.id) + '"' + (k ? ' checked' : '') + '></td><td>' + esc(c.name) + '</td><td><input data-kp="' + esc(c.id) + '" value="' + esc(k ? k.position || '' : '') + '"></td>' +
-      '<td><select data-km="' + esc(c.id) + '">' + ['Sub', 'Main', 'Both', 'SD'].map(m => '<option' + ((k ? k.record_mode : 'Sub') === m ? ' selected' : '') + '>' + m + '</option>').join('') + '</select></td></tr>';
+      '<td><select data-km="' + esc(c.id) + '">' + ['Sub', 'Main', 'Both', 'SD'].map(m => '<option' + ((k ? k.record_mode : 'Sub') === m ? ' selected' : '') + '>' + m + '</option>').join('') + '</select></td>' +
+      '<td><select data-kw="' + esc(c.id) + '">' + [['always', 'Always'], ['motion', 'Around motion'], ['alerts', 'Around alerts'], ['either', 'Motion or alerts']]
+        .map(o => '<option value="' + o[0] + '"' + (((k && k.main_when) || c.mainWhen || 'always') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></td></tr>';
   }).join('');
   $('depdlgtitle').textContent = dep ? 'Edit deployment' : 'New deployment';
   $('deperr').textContent = '';
@@ -587,9 +642,11 @@ $('depsave').onclick = async e => {
   e.preventDefault();
   const f = $('depform');
   const cameras = [...$('kit').querySelectorAll('input[data-kc]:checked')].map(x => { const id = x.dataset.kc;
-    return { camera: id, position: $('kit').querySelector('[data-kp="' + CSS.escape(id) + '"]').value, recordMode: $('kit').querySelector('[data-km="' + CSS.escape(id) + '"]').value }; });
+    return { camera: id, position: $('kit').querySelector('[data-kp="' + CSS.escape(id) + '"]').value, recordMode: $('kit').querySelector('[data-km="' + CSS.escape(id) + '"]').value,
+      mainWhen: $('kit').querySelector('[data-kw="' + CSS.escape(id) + '"]').value }; });
   const body = { name: f.name.value, location: f.location.value, tz: f.tz.value, agency: f.agency.value, is_government: f.is_government.checked,
-    races_contact: f.races_contact.value, net_control: f.net_control.value, retention_days: +f.retention_days.value, hold: f.hold.checked, cameras };
+    races_contact: f.races_contact.value, net_control: f.net_control.value, retention_days: +f.retention_days.value, hold: f.hold.checked,
+    storage_gb: f.storage_gb.value === '' ? 0 : +f.storage_gb.value, when_full: f.when_full.value, cameras };
   if (f.start.value) body.start = new Date(f.start.value).getTime();
   if (f.end.value) body.end = new Date(f.end.value).getTime();
   const r = await api('/api/deployments' + (f.id.value ? '/' + f.id.value : ''), { json: body });
@@ -612,6 +669,8 @@ async function showDep(id) {
     '<label class="small"><input type="checkbox" data-hold="1"' + (x.hold ? ' checked' : '') + '> evidence hold</label></div>' +
     '<p class="dim small">' + esc(x.location || '') + ' · ' + (x.start_utc ? fmtTime(x.start_utc) : '?') + ' → ' + (x.end_utc ? fmtTime(x.end_utc) : '?') + ' ' + esc(x.tz || '') +
     ' · agency ' + esc(x.agency || '-') + (x.is_government ? ' (government)' : '') + ' · retention ' + x.retention_days + ' days after close-out</p>' +
+    (s => '<p class="small' + (s.state ? ' pf-warn' : '') + '">Storage: ' + (s.usedGb || 0) + ' GB used' + (s.limitGb ? ' of a ' + s.limitGb + ' GB limit (' + Math.round(100 * (s.usedGb || 0) / s.limitGb) + '%); when reached: ' +
+      (s.whenFull === 'stop' ? 'stop recording' : s.whenFull === 'oldest' ? 'delete the oldest footage' : 'delete the lowest-priority footage') : ', <b>no limit set</b>') + (s.state ? ' · ' + esc(s.state) : '') + '</p>')(d.storage || {}) +
     '<h4>Preflight ' + (pf.allGreen ? '<span class="pf-ok">all green</span>' : '<span class="pf-warn">not all green</span>') + '</h4><table>' + items + '</table>' +
     '<h4>Events</h4><p class="small">' + (counts || 'none') + '</p><h4>Close-out downloads</h4><ul>' + (exports || '<li class="dim">none yet</li>') + '</ul><div id="depmsg" class="small"></div>';
   box.onclick = async e => {
@@ -641,6 +700,92 @@ async function loadHardware() {
     '<p class="small">ffmpeg: <code>' + esc(h.ffmpeg) + '</code> ' + esc(h.ffmpegVersion) + '<br>Recordings: <code>' + esc(h.recordings) + '</code> · ' + h.freePercent + '% free · segments ' + h.segmentSeconds + ' s</p>' +
     '<h3>Camera clocks</h3><p class="dim small">' + esc(clock.status) + '</p><table><tr><th>Camera</th><th>Offset</th><th>Method</th><th>Keeper</th><th>Measured</th></tr>' + (off || '<tr><td class="dim" colspan="5">no readings</td></tr>') + '</table>';
 }
+
+// ---------------------------------------------------------------- AI overlays on playback
+// CamWall AI keeps the boxes it tracked (about 5 frames a second, only frames with something in them). GET /api/boxes
+// returns up to 2 minutes of them on the recordings' clock; windows are fetched ahead of the playhead (further at
+// higher speeds) and again after a seek. The frame nearest the picture on screen is drawn, or nothing when no frame
+// is within ~300 ms. Boxes are normalised 0..1, so they fit Main and Sub alike; the canvas allows for letterboxing.
+const AIOV_KEY = 'camwall.nvr.aiOverlays';
+const aiov = { gen: 0, cam: null, frames: [], from: 0, to: 0, iv: 200, busy: false, failUntil: 0, shown: null, lastDraw: 0 };
+const aiovOn = () => !!(status && status.ai) && $('aiovchk').checked;
+const AIOV_SEV = { High: '#f85149', Medium: '#d29922', Low: '#e3b341' };
+const AIOV_COL = { person: '#58a6ff', car: '#3fb950', truck: '#3fb950', bus: '#3fb950', motorcycle: '#a5d6ff', bicycle: '#a5d6ff',
+  dog: '#ffa657', cat: '#ffa657', backpack: '#d2a8ff', handbag: '#d2a8ff', suitcase: '#d2a8ff' };
+const aiovColour = label => AIOV_COL[label] || ['#79c0ff', '#56d364', '#ff7b72', '#e3b341', '#bc8cff', '#39c5cf'][[...String(label)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 6];
+$('aiovchk').checked = localStorage.getItem(AIOV_KEY) === '1';
+$('aiovchk').onchange = e => { localStorage.setItem(AIOV_KEY, e.target.checked ? '1' : '0'); aiovReset(); };
+function aiovReset() { aiov.gen++; aiov.cam = null; aiov.frames = []; aiov.from = aiov.to = 0; aiov.busy = false; aiov.failUntil = 0; }
+async function aiovFetch(cam, from, to, append) {
+  const gen = aiov.gen;
+  aiov.busy = true;
+  try {
+    const d = await api('/api/boxes?camera=' + encodeURIComponent(cam) + '&from=' + Math.round(from) + '&to=' + Math.round(to));
+    if (gen !== aiov.gen) return;
+    if (!d || !d.ok) { aiov.failUntil = Date.now() + 5000; $('aiovl').title = 'AI overlays: ' + ((d && d.error) || 'not available'); return; }
+    $('aiovl').title = d.note ? 'AI overlays: ' + d.note : 'Draw CamWall AI\'s detections over the recording';
+    if (d.note) aiov.failUntil = Date.now() + 10000;
+    const got = (d.frames || []).filter(f => f.utc >= from && f.utc <= to);
+    if (append) { const last = aiov.frames.length ? aiov.frames[aiov.frames.length - 1].utc : -Infinity; aiov.frames.push(...got.filter(f => f.utc > last)); aiov.to = to; }
+    else { aiov.frames = got; aiov.from = from; aiov.to = to; }
+    aiov.iv = d.intervalMs || 200;
+  } catch (e) { if (gen === aiov.gen) aiov.failUntil = Date.now() + 5000; }
+  finally { if (gen === aiov.gen) aiov.busy = false; }
+}
+// keep [from, to] around the playhead: reload after a seek or a camera change, extend ahead while playing
+function aiovFeed(t) {
+  const cam = player.cam, rate = Math.max(1, player.rate || 1);
+  const win = Math.min(120000, 30000 * rate + 30000);
+  if (cam !== aiov.cam) { aiovReset(); aiov.cam = cam; }
+  if (aiov.busy || Date.now() < aiov.failUntil || !cam) return;
+  if (!aiov.to || t < aiov.from || t > aiov.to) { aiovFetch(cam, t - 3000, t - 3000 + win, false); return; }
+  if (aiov.to - t < win / 2) aiovFetch(cam, aiov.to, aiov.to + win, true);
+  // forget what's well behind the playhead
+  let i = 0; while (i < aiov.frames.length && aiov.frames[i].utc < t - 20000) i++;
+  if (i) { aiov.frames.splice(0, i); aiov.from = t - 20000; }
+}
+function aiovNearest(t) {
+  const f = aiov.frames; let lo = 0, hi = f.length - 1;
+  if (hi < 0) return null;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (f[m].utc < t) lo = m + 1; else hi = m; }
+  let best = f[lo]; if (lo > 0 && Math.abs(f[lo - 1].utc - t) < Math.abs(best.utc - t)) best = f[lo - 1];
+  return Math.abs(best.utc - t) <= Math.max(300, aiov.iv * 0.6) ? best : null;
+}
+function aiovDraw(cv, v, frame) {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  if (!frame || !v.videoWidth) return;
+  const iw = v.videoWidth, ih = v.videoHeight, sc = Math.min(W / iw, H / ih), dw = iw * sc, dh = ih * sc, ox = (W - dw) / 2, oy = (H - dh) / 2;   // object-fit: contain
+  const X = x => ox + x * dw, Y = y => oy + y * dh;
+  g.font = '12px system-ui,sans-serif';
+  for (const b of frame.boxes || []) {
+    const [x1, y1, x2, y2, label, track, score, sev, alert] = b;
+    const col = sev ? AIOV_SEV[sev] || AIOV_SEV.Low : aiovColour(label);
+    g.strokeStyle = col; g.lineWidth = sev ? 3 : 1.5;
+    g.strokeRect(X(x1), Y(y1), (x2 - x1) * dw, (y2 - y1) * dh);
+    const text = (label || '') + ' #' + track + (score ? ' ' + Math.round(score * 100) + '%' : '') + (alert ? ' · ' + alert : '');
+    const tw = g.measureText(text).width + 6;
+    g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(X(x1), Math.max(0, Y(y1) - 16), tw, 16);
+    g.fillStyle = col; g.fillText(text, X(x1) + 3, Math.max(12, Y(y1) - 4));
+  }
+}
+let aiovAvail = null;
+function aiovLoop(ts) {
+  requestAnimationFrame(aiovLoop);
+  const avail = !!(status && status.ai);
+  if (avail !== aiovAvail) { aiovAvail = avail; $('aiovl').classList.toggle('hidden', !avail); }
+  if (ts - aiov.lastDraw < 40) return;   // about 25 redraws a second
+  aiov.lastDraw = ts;
+  const cv = $('vov');
+  const t = player && aiovOn() && view === 'play' ? player.utc() : null;
+  if (t == null || isNaN(t)) { if (aiov.shown !== 'none') { aiovDraw(cv, $('vid'), null); aiov.shown = 'none'; } return; }
+  aiovFeed(t);
+  aiovDraw(cv, $('vid'), aiovNearest(t));
+  aiov.shown = 'boxes';
+}
+requestAnimationFrame(aiovLoop);
 
 // ---------------------------------------------------------------- start
 async function start() {

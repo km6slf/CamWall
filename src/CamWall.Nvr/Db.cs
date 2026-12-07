@@ -53,6 +53,17 @@ CREATE TABLE audit(id INTEGER PRIMARY KEY AUTOINCREMENT, utc INTEGER, user TEXT,
 CREATE TABLE exports(id INTEGER PRIMARY KEY AUTOINCREMENT, deployment_id INTEGER, kind TEXT, path TEXT, sha256 TEXT,
     created_utc INTEGER, created_by TEXT, camera_id TEXT, start_utc INTEGER, end_utc INTEGER, bytes INTEGER);
 ",
+            // 2: conditional main stream (main_when: always | motion | alerts | either); held = recorded, kept only if a trigger needs it
+            @"
+ALTER TABLE deployment_cameras ADD COLUMN main_when TEXT;
+ALTER TABLE segments ADD COLUMN held INTEGER DEFAULT 0;
+CREATE INDEX segments_held ON segments(held, end_utc);
+",
+            // 3: per-deployment storage limit (GB; NULL = none) and what to do when it's reached ('thin' or 'stop')
+            @"
+ALTER TABLE deployments ADD COLUMN storage_gb REAL;
+ALTER TABLE deployments ADD COLUMN when_full TEXT DEFAULT 'priority';
+",
         };
 
         public void Open(string path)

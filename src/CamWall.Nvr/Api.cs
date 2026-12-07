@@ -10,6 +10,7 @@
 //   POST /api/export, GET /api/exports, /api/exports/{id}/file|sidecar   [export_clips]
 //   POST /api/notes, GET /api/notes                    [view_recordings]
 //   GET  /api/clock?camera=                            offsets [view_recordings]
+//   GET  /api/boxes?camera=&from=&to=                  CamWall AI's recorded detection boxes, for playback overlays [view_recordings]
 //   /api/deployments...                                see Deployments.cs [manage_deployments]
 //   GET  /relay/{camera}/{stream}/{variant}.mp4?k=     live fMP4 relay (token from /api/svc/relays, or a session)
 // Signed service calls answered here: GET /api/svc/relays, POST /api/svc/events, POST /api/svc/audit (CamWall AI's face
@@ -66,6 +67,7 @@ namespace CamWall.Nvr
                         else S.Json200(ctx, NotesApi(ctx));
                         return true;
                     case "clock": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, ClockApi(ctx)); return true;
+                    case "boxes": if (Need(ctx, s, "view_recordings")) BoxesApi(ctx); return true;
                     case "deployments": DeploymentsRoute(ctx, s, seg, method); return true;
                     case "retention":
                         if (!s.Admin) { S.WriteJson(ctx, 403, AddonServer.Err("admins only")); return true; }
@@ -116,7 +118,7 @@ namespace CamWall.Nvr
                 { "id", S.Peers.MyId }, { "paired", cw != null }, { "camwall", cw == null ? null : cw.Name },
                 { "ai", S.Peers.OfKind("ai") != null }, { "canPair", ctx.Request.IsLoopback },
                 { "cameras", Cameras().Count }, { "recording", Recorders().Count(r => r.Running) },
-                { "diskWarning", DiskWarning }, { "freePercent", Math.Round(FreePercent(), 1) }, { "devMode", DevMode },
+                { "diskWarning", StorageWarning != null ? (DiskWarning != null ? DiskWarning + " " : "") + StorageWarning : DiskWarning }, { "freeGb", Math.Round(FreeBytes() / 1e9, 1) }, { "freePercent", Math.Round(FreePercent(), 1) }, { "devMode", DevMode },
                 { "nowUtc", Crypto.NowMs() }, { "hostTime", HostTimeSource() },
                 { "deployment", running == null ? null : new Dictionary<string, object> { { "id", running["id"] }, { "name", running["name"] } } },
                 { "loggedIn", s != null }, { "user", s == null ? null : s.User }, { "role", s == null ? null : s.Role },
@@ -138,6 +140,8 @@ namespace CamWall.Nvr
                 { "encodersProbedUtc", Encoders.Probed ? new DateTimeOffset(Encoders.ProbedUtc).ToUnixTimeMilliseconds() : 0 },
                 { "encoders", Encoders.Snapshot() }, { "sessionLimits", Encoders.SessionLimit },
                 { "recorders", Recorders().Select(r => (object)r.Info()).ToList() }, { "archive", TranscodeStatus },
+                { "mainKeep", new Dictionary<string, object> { { "kept", HeldKept }, { "dropped", HeldDropped }, { "mbFreed", HeldBytesDropped / 1048576 },
+                    { "waiting", Db.Long("SELECT COUNT(*) FROM segments WHERE held=1") } } },
                 { "copySegmentsWaiting", Db.Long("SELECT COUNT(*) FROM segments WHERE encoder='copy' AND transcoded=0 AND COALESCE(codec,'')<>'av1'") },
                 { "clock", ClockStatus }, { "segmentSeconds", SegmentSeconds }, { "recordings", RecDir }, { "freePercent", Math.Round(FreePercent(), 1) } };
         }
@@ -153,7 +157,10 @@ namespace CamWall.Nvr
                 var c = Camera(id);
                 list.Add(new Dictionary<string, object> {
                     { "id", id }, { "name", CamName(id) }, { "recordMode", c == null ? null : RecordModeOf(c) }, { "tz", c == null ? null : U.S(c, "tz") },
-                    { "streams", stored.Where(r => string.Equals(U.S(r, "camera_id"), id, StringComparison.OrdinalIgnoreCase)).Select(r => (object)new Dictionary<string, object> {
+                    { "mainWhen", MainWhen(id) },
+                    // the continuous stream first (the player opens the first): Sub when the main stream is kept only around triggers
+                    { "streams", stored.Where(r => string.Equals(U.S(r, "camera_id"), id, StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(r => MainWhen(id) != "always" && U.S(r, "stream") == "Main" ? 1 : 0).Select(r => (object)new Dictionary<string, object> {
                         { "stream", r["stream"] }, { "segments", r["n"] }, { "firstUtc", r["first"] }, { "lastUtc", r["last"] }, { "bytes", r["bytes"] } }).ToList() },
                     { "recorders", Recorders().Where(x => string.Equals(x.Spec.CamId, id, StringComparison.OrdinalIgnoreCase)).Select(x => (object)x.Info()).ToList() } });
             }
@@ -191,7 +198,22 @@ namespace CamWall.Nvr
             var streams = Db.Query("SELECT DISTINCT stream FROM segments WHERE camera_id=@p0", cam).Select(r => (object)U.S(r, "stream")).ToList();
             return new Dictionary<string, object> {
                 { "ok", true }, { "camera", cam }, { "name", CamName(cam) }, { "stream", stream }, { "streams", streams }, { "from", from }, { "to", to }, { "nowUtc", now },
-                { "spans", spans }, { "bytes", bytes }, { "gaps", gaps }, { "events", events }, { "notes", notes } };
+                { "spans", spans }, { "bytes", bytes }, { "gaps", gaps }, { "events", events }, { "notes", notes }, { "faceMarks", FaceMarks(ctx, cam, from, to) } };
+        }
+
+        // Face watch matches on this camera, for users with face_search only: asked of CamWall AI with a token for the
+        // user, which the AI re-checks against its own account copy. Null when the user may not see them or no AI answers.
+        List<object> FaceMarks(WebContext ctx, string cam, long from, long to)
+        {
+            var s = CurrentSession(ctx);
+            var ai = S.Peers.OfKind("ai");
+            if (s == null || ai == null || !s.Can("face_search") || string.IsNullOrEmpty(cam)) return null;
+            var perms = new List<string>(s.Perms); if (!perms.Contains("face_search")) perms.Add("face_search");
+            string actor = SignOn.Issue(ai, s.User, s.Role, perms, 120);
+            var r = Svc.Call(ai, S.Peers.MyId, "GET", "/api/svc/watch-marks?camera=" + Uri.EscapeDataString(cam) + "&from=" + from + "&to=" + to +
+                             "&actor=" + Uri.EscapeDataString(actor), null, 5000);
+            var d = r.Ok ? Svc.JsonOf(r) : null;
+            return d != null && d.ContainsKey("marks") ? d["marks"] as List<object> : null;
         }
 
         Dictionary<string, object> SegmentsApi(WebContext ctx)
@@ -590,6 +612,43 @@ namespace CamWall.Nvr
                 ? Db.Query("SELECT c.* FROM clock_offsets c JOIN (SELECT camera_id, MAX(measured_utc) m FROM clock_offsets GROUP BY camera_id) x ON x.camera_id=c.camera_id AND x.m=c.measured_utc")
                 : Db.Query("SELECT * FROM clock_offsets WHERE camera_id=@p0 ORDER BY measured_utc DESC LIMIT 500", cam);
             return new Dictionary<string, object> { { "ok", true }, { "offsets", list }, { "status", ClockStatus } };
+        }
+
+        // ---------------------------------------------------------------- AI overlays for playback
+        // GET /api/boxes?camera=&from=&to= (this NVR's UTC ms, the recordings' clock): CamWall AI's recorded boxes,
+        // fetched with a signed GET /api/svc/boxes. The AI stamps frames with its own clock, so times go out plus and
+        // come back minus the measured Peer.ClockOffsetMs (AI clock minus ours), as CamWall does for live overlays.
+        // The AI also stamps a frame when its decoder delivers it, about a second after this NVR stamps the same
+        // picture in the recording (measured on the NVR relay with hardware decoding: ~1.1 s); config.json
+        // "aiBoxLagMs" (default 1000) is taken off as well. Raise it if boxes trail moving people, lower it if they lead.
+        // {ok, frames:[{utc, boxes:[[x1,y1,x2,y2,label,track,score(,severity,alert)],...]}], intervalMs, note?}
+        void BoxesApi(WebContext ctx)
+        {
+            var empty = new Dictionary<string, object> { { "ok", true }, { "frames", new List<object>() } };
+            var ai = S.Peers.OfKind("ai");
+            if (ai == null) { empty["note"] = "no CamWall AI paired"; S.Json200(ctx, empty); return; }
+            string cam = ctx.Request.QueryString["camera"];
+            long from = Q(ctx, "from", 0), to = Q(ctx, "to", 0);
+            if (string.IsNullOrEmpty(cam) || from <= 0 || to <= from) { S.WriteJson(ctx, 400, AddonServer.Err("camera, from and to are needed")); return; }
+            to = Math.Min(to, from + 120000);   // the AI caps a request at 2 minutes too
+            // the offset is measured on calls; measure it first if the AI hasn't been called for a while
+            if ((DateTime.UtcNow - ai.LastSeenUtc).TotalMinutes > 5) Svc.Call(ai, S.Peers.MyId, "GET", "/api/svc/health", null, 5000);
+            long lag = U.L(Cfg, "aiBoxLagMs", 1000), off = ai.ClockOffsetMs + lag;
+            var r = Svc.Call(ai, S.Peers.MyId, "GET", "/api/svc/boxes?camera=" + Uri.EscapeDataString(cam) +
+                "&from=" + (from + off).ToString(CultureInfo.InvariantCulture) + "&to=" + (to + off).ToString(CultureInfo.InvariantCulture), null, 10000);
+            var d = Svc.JsonOf(r);
+            if (!r.Ok || d == null) { empty["note"] = "CamWall AI: " + (r.Error ?? (d != null ? U.S(d, "error") : null) ?? "HTTP " + r.Status); S.Json200(ctx, empty); return; }
+            var frames = new List<object>();
+            if (d.TryGetValue("frames", out var fl) && fl is List<object>)
+                foreach (var o in (List<object>)fl)
+                {
+                    var f = o as Dictionary<string, object>;
+                    if (f == null) continue;
+                    f["utc"] = U.L(f, "utc") - off;
+                    frames.Add(f);
+                }
+            S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "camera", cam }, { "from", from }, { "to", to }, { "intervalMs", U.L(d, "intervalMs", 200) },
+                { "clockOffsetMs", off - lag }, { "lagMs", lag }, { "frames", frames } });
         }
     }
 }
