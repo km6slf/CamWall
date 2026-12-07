@@ -512,6 +512,9 @@ namespace CamWall
                 case "events":
                     if (!post) { SendJson(ctx, 405, Err("POST required")); return true; }
                     SvcEvents(ctx, caller, body); return true;
+                case "camera-record":
+                    if (!post) { SendJson(ctx, 405, Err("POST required")); return true; }
+                    SvcCameraRecord(ctx, caller, body); return true;
                 case "watch-alerts":
                     if (!post) { SendJson(ctx, 405, Err("POST required")); return true; }
                     SvcWatchAlerts(ctx, caller, body); return true;
@@ -638,6 +641,26 @@ namespace CamWall
             if (used > 0 && events.Count < 20)
                 foreach (var e in events) if (Severity(S(e, "severity", null)) == "High" && !B(e, "logOnly", false)) Log("HIGH event from '" + Clean(caller.Name) + "' on " + Clean(S(e, "camera", "")) + ": " + Clean(S(e, "label", "")));
             SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "count", used } });
+        }
+
+        // The NVR changes a camera's recording settings for one of CamWall's admins (checked here, in CamWall's own
+        // accounts). The same fields as the camera editor's CamWall NVR section; the change reaches the add-ons as a new
+        // camera-list version.
+        static void SvcCameraRecord(WebContext ctx, Peer caller, byte[] body)
+        {
+            if (caller.Kind != "nvr") { SendJson(ctx, 403, Err("only the NVR changes recording settings")); return; }
+            var b = ParseJson(body);
+            string user = S(b, "user", "");
+            var u = FindUser(user);
+            if (!IsAdmin(u) && AuthRequired()) { SendJson(ctx, 403, Err("Only CamWall admins change what is recorded.")); return; }
+            var c = Find(S(b, "camera", ""));
+            if (c == null) { SendJson(ctx, 404, Err("no such camera")); return; }
+            if (b.ContainsKey("record")) c.Record = B(b, "record", c.Record);
+            if (b.ContainsKey("recordStream")) { string rs = S(b, "recordStream", c.RecordStream); c.RecordStream = (rs == "Main" || rs == "Both" || rs == "SD") ? rs : "Sub"; }
+            if (b.ContainsKey("recordMainWhen")) c.RecordMainWhen = MainWhen(S(b, "recordMainWhen", c.RecordMainWhen));
+            SaveState(); BumpCameras();
+            Log("camera " + Clean(c.Name) + ": recording set from the NVR by '" + Clean(user) + "': " + (c.Record ? c.RecordStream + ", keep main " + c.RecordMainWhen : "off"));
+            SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen } });
         }
 
         // The NVR, as clock keeper, reports its readings of the camera clocks.

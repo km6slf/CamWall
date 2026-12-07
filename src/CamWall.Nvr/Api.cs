@@ -46,6 +46,22 @@ namespace CamWall.Nvr
                 {
                     case "cameras": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, CamerasApi()); return true;
                     case "hardware": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, Hardware()); return true;
+                    case "camera-record":
+                        // what a camera records, changed here but kept in CamWall's camera list (CamWall re-checks the admin)
+                        if (method != "POST") { S.WriteJson(ctx, 405, AddonServer.Err("POST required")); return true; }
+                        if (!s.Admin) { S.WriteJson(ctx, 403, AddonServer.Err("Only admins change what is recorded.")); return true; }
+                        {
+                            var b = S.Parse(S.ReadBody(ctx));
+                            var body = new Dictionary<string, object> { { "camera", U.S(b, "camera") }, { "user", s.User ?? "" } };
+                            foreach (var k in new[] { "record", "recordStream", "recordMainWhen" }) if (b.ContainsKey(k)) body[k] = b[k];
+                            var r = S.CamWall.PostCameraRecord(body);
+                            var d = Svc.JsonOf(r);
+                            if (!r.Ok) { Reply(ctx, d != null && d.ContainsKey("error") ? U.S(d, "error") : "CamWall did not accept the change (" + (r.Error ?? "HTTP " + r.Status) + ")."); return true; }
+                            Db.Audit(s.User, "camera.record", body);
+                            S.SyncNow();   // fetch the new camera list now rather than at the next poll
+                            Reply(ctx, null, d);
+                        }
+                        return true;
                     case "timeline": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, Timeline(ctx)); return true;
                     case "segments": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, SegmentsApi(ctx)); return true;
                     case "play": if (Need(ctx, s, "view_recordings")) Playlist(ctx, seg); return true;
@@ -206,6 +222,10 @@ namespace CamWall.Nvr
                 list.Add(new Dictionary<string, object> {
                     { "id", id }, { "name", CamName(id) }, { "recordMode", c == null ? null : RecordModeOf(c) }, { "tz", c == null ? null : U.S(c, "tz") },
                     { "mainWhen", MainWhen(id) },
+                    // CamWall's own recording settings for the camera, and the running deployment whose kit overrides them
+                    { "record", c == null ? null : (object)U.B(c, "record") }, { "recordStream", c == null ? null : U.S(c, "recordStream", "Sub") },
+                    { "recordMainWhen", c == null ? null : MainWhenOf(U.S(c, "recordMainWhen")) },
+                    { "kitOverride", Db.Row("SELECT d.name, dc.record_mode, dc.main_when FROM deployment_cameras dc JOIN deployments d ON d.id=dc.deployment_id WHERE d.state='running' AND dc.camera_id=@p0 ORDER BY d.id DESC LIMIT 1", id) },
                     // the continuous stream first (the player opens the first): Sub when the main stream is kept only around triggers
                     { "streams", stored.Where(r => string.Equals(U.S(r, "camera_id"), id, StringComparison.OrdinalIgnoreCase))
                         .OrderBy(r => MainWhen(id) != "always" && U.S(r, "stream") == "Main" ? 1 : 0).Select(r => (object)new Dictionary<string, object> {

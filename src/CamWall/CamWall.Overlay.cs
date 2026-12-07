@@ -2,7 +2,8 @@
 //
 // CamWall AI offers, signed:
 //   GET <ai>/api/svc/detections?cams=<id,id>   server-sent events; each "data:" line is
-//       { cameraId, utcMs, w, h, tracks:[{ id, label, score, box:[x,y,w,h] (0-1), zone, speedBhs }],
+//       { cameraId, utcMs, w, h, tracks:[{ id, label, score, box:[x,y,w,h] (0-1), zone, speedBhs, keypoints? }],
+//         (keypoints: x, y, score for the 17 COCO body keypoints, 0-1; the wall draws them as a skeleton)
 //         alerts:[{ alert, severity, trackIds, zone }] }
 //   GET <ai>/api/svc/zones?cam=<id>            { zones:[{ name, kind ("zone"|"line"|"door"), points:[[x,y],...] (0-1) }] }
 // CamWall holds ONE upstream subscription per camera that at least one viewer watches with overlays on, converts

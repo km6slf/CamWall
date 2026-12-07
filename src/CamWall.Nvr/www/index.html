@@ -716,6 +716,16 @@ async function showDep(id) {
 }
 
 // ---------------------------------------------------------------- status / hardware
+$('statusbox').addEventListener('change', async e => {
+  const t = e.target, id = t.dataset.rs || t.dataset.rw; if (!id) return;
+  const body = { camera: id };
+  if (t.dataset.rs) { body.record = t.value !== 'off'; if (t.value !== 'off') body.recordStream = t.value; } else body.recordMainWhen = t.value;
+  t.disabled = true; $('recmsg').textContent = 'Saving in CamWall...';
+  const r = await api('/api/camera-record', { json: body });
+  $('recmsg').textContent = r.ok ? 'Saved in CamWall. Recording changes within a few seconds.' : (r.error || 'Failed');
+  $('recmsg').className = 'small ' + (r.ok ? 'pf-ok' : 'pf-warn');
+  t.disabled = false; setTimeout(() => { loadHardware(); }, 4000);
+});
 async function loadHardware() {
   const h = await api('/api/hardware');
   const clock = await api('/api/clock');
@@ -739,7 +749,18 @@ async function loadHardware() {
     '<table><tr><th>Camera</th><th>Stream</th><th>Used</th><th>Pieces</th><th>Since</th></tr>' + ((sg.cameras || []).map(c => '<tr><td>' + esc(c.name) + '</td><td>' + esc(c.stream) + '</td><td>' + c.gb + ' GB</td><td>' + c.segments +
       '</td><td class="small">' + (c.firstUtc ? fmtTime(c.firstUtc) : '') + '</td></tr>').join('') || '<tr><td class="dim" colspan="5">nothing recorded</td></tr>') + '</table>' +
     (h.mainKeep && (h.mainKeep.kept || h.mainKeep.dropped) ? '<p class="small dim">Main stream around triggers: ' + h.mainKeep.kept + ' pieces kept, ' + h.mainKeep.dropped + ' deleted (' + h.mainKeep.mbFreed + ' MB saved), ' + h.mainKeep.waiting + ' waiting.</p>' : '');
-  $('statusbox').innerHTML = storage + '<h3>Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
+  // what each camera records: CamWall's setting (editable here by admins), unless a running deployment's kit overrides it
+  const cl = await api('/api/cameras'), adm = status && status.role === 'admin';
+  const RS = [['off', 'Not recorded'], ['Sub', 'Sub-stream'], ['Main', 'Main stream'], ['Both', 'Main and sub'], ['SD', 'SD card only']];
+  const KW = [['always', 'Always'], ['motion', 'Around motion'], ['alerts', 'Around alerts'], ['either', 'Motion or alerts']];
+  const sel = (attr, id, opts, v) => '<select ' + attr + '="' + esc(id) + '"' + (adm ? '' : ' disabled') + '>' + opts.map(o => '<option value="' + o[0] + '"' + (o[0] === v ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
+  const recRows = (cl.cameras || []).filter(c => c.record != null).map(c => '<tr><td>' + esc(c.name) + '</td><td>' + sel('data-rs', c.id, RS, c.record ? c.recordStream : 'off') + '</td><td>' +
+    sel('data-rw', c.id, KW, c.recordMainWhen || 'always') + '</td><td class="small dim">' + (c.kitOverride ? 'Deployment "' + esc(c.kitOverride.name) + '" overrides this while it runs: ' + esc(c.kitOverride.record_mode || 'Sub') +
+      (c.kitOverride.main_when && c.kitOverride.main_when !== 'always' ? ', main kept around ' + esc(c.kitOverride.main_when) : '') : '') + '</td></tr>').join('');
+  const recording = '<h3>Recording</h3><p class="dim small">Which stream each camera records. This is the camera\'s setting in CamWall (Settings &gt; Cameras); changing it here changes it there.' +
+    (adm ? '' : ' Only admins can change it.') + '</p><table><tr><th>Camera</th><th>Record</th><th>Keep main stream</th><th></th></tr>' + (recRows || '<tr><td class="dim" colspan="4">no cameras from CamWall yet</td></tr>') +
+    '</table><div class="small" id="recmsg"></div>';
+  $('statusbox').innerHTML = storage + recording + '<h3>Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
     '<h3>Encoders</h3><p class="dim small">Probed ' + (h.encodersProbedUtc ? fmtTime(h.encodersProbedUtc) : 'not yet') + ' with 2 s of 1080p30 test video. Order: AV1 hardware, HEVC hardware, H.264 hardware, SVT-AV1 (CPU), then copy. ' +
     'NVENC session limit ' + ((h.sessionLimits || {}).nvenc || 8) + '.</p><table><tr><th>Encoder</th><th>Codec</th><th>Family</th><th>Status</th><th>Speed</th><th>Probe bitrate</th><th>In use</th><th></th></tr>' + enc + '</table>' +
     '<p class="small">Background AV1 archive: ' + esc(h.archive) + ' · copied segments waiting: ' + h.copySegmentsWaiting + '</p>' +

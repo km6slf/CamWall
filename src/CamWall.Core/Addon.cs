@@ -255,6 +255,15 @@ namespace CamWall
             return r;
         }
 
+        // NVR: change a camera's recording settings in CamWall (the camera list's owner) for a CamWall admin:
+        // POST /api/svc/camera-record {camera, user, record, recordStream, recordMainWhen}. CamWall checks the user itself.
+        public SvcResult PostCameraRecord(Dictionary<string, object> body)
+        {
+            Peer cw = store.CamWall();
+            if (cw == null) return new SvcResult { Error = "not paired with CamWall" };
+            return Svc.Call(cw, store.MyId, "POST", "/api/svc/camera-record", body);
+        }
+
         // NVR, while clock keeper: POST /api/svc/clock { readings:[...] } (see the contract above).
         public SvcResult PostClock(List<object> readings)
         {
