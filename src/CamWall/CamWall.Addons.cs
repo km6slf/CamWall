@@ -597,7 +597,8 @@ namespace CamWall
             }
         }
 
-        // An add-on reported events: keep the latest per camera (24 hours, memory only) for the wall's badges.
+        // An add-on reported events: keep the latest per camera (24 hours, memory only) for the wall's badges, and every one
+        // for the Alerts sidebar.
         static void SvcEvents(WebContext ctx, Peer caller, byte[] body)
         {
             var events = Items(ParseJson(body), "events");
@@ -614,6 +615,9 @@ namespace CamWall
                 if (at > DateTime.UtcNow.AddMinutes(1)) at = DateTime.UtcNow;
                 string url = S(e, "url", null);
                 if (url != null && !url.StartsWith("/")) url = null;   // a path on the add-on's viewer address only
+                // every event goes to the wall's Alerts list (CamWall.Alerts.cs); the badge shows the latest only
+                if (AddWallAlert(caller, c, Cut(S(e, "id", null), 80), Cut(S(e, "label", "event"), 60), Severity(S(e, "severity", null)),
+                             Cut(S(e, "text", null), 300), Cut(S(e, "icon", null), 8), (long)(at - DateTime.UnixEpoch).TotalMilliseconds)) used++;
                 lock (c.Lock)
                 {
                     if (at < c.EventUtc) continue;   // older than what we show
@@ -626,7 +630,6 @@ namespace CamWall
                     c.EventUrl = url;
                     c.EventUtc = at;
                 }
-                used++;
             }
             if (used > 0 && events.Count < 20)
                 foreach (var e in events) if (Severity(S(e, "severity", null)) == "High") Log("HIGH event from '" + Clean(caller.Name) + "' on " + Clean(S(e, "camera", "")) + ": " + Clean(S(e, "label", "")));

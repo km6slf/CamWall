@@ -73,8 +73,37 @@ in clear text, as RTSP logins already do.
 
 - **Events** (`POST /api/svc/events`). A tile shows a badge with the icon, label and age for 24 hours. **High**
   events also show a banner to users with *view recordings*, with **Show**, **Recording** and **Dismiss** buttons.
-  CamWall keeps events in memory only.
+  Every event also goes to the wall's [Alerts sidebar](#alerts-sidebar). CamWall keeps events in memory only.
 - **Camera clock readings** (`POST /api/svc/clock`, from the NVR only). See the clock keeper section below.
+
+## Alerts sidebar
+
+The wall has an **Alerts** sidebar on the right. Open it with the **Alerts** tab on the right edge, which shows the
+number of unread alerts. It lists every event CamWall AI and the NVR reported in the last 24 hours, newest first. Each
+row shows:
+
+- the severity, with a colour: High red, Medium amber, Low grey
+- what was detected (the event's label, such as *Fallen person* or *Motion*), and its description if there is one
+- the time (HH:MM:SS) and how long ago
+- the camera, with a small picture copied from its tile (no extra download)
+- which add-on reported it (AI or NVR)
+
+Click a row to highlight the camera's tile and open it full screen. With an NVR paired, users with *view recordings*
+also get **Recording**, which opens the NVR at the time of the alert. Filter by severity (All, Medium and High, High
+only) and by camera. **Mark all seen** clears the unread count. The **x** on a row hides it in this browser only.
+The browser remembers the filters, whether the sidebar is open, and what was hidden or seen. On screens narrower than
+900 px the sidebar covers the wall instead of narrowing it. The High banner has a **Show in alerts** link that opens
+the sidebar on that alert.
+
+Every signed-in wall user sees the sidebar. Face watch matches (events flagged `faceMatch`) never appear there:
+they go only to users with *face search*, as before.
+
+CamWall keeps the list in memory: 24 hours, 500 alerts at most. An event is identified by the add-on that sent it and
+its `id`. If the add-on sends the same `id` again, the new copy replaces the old one. Events without an `id` are
+never merged. Browsers get the list over the live feed they already use for pictures: `/api/feed?as=<cursor>` sends
+`"A <length>\n"` + `{ nowMs, seq, alerts }` with everything changed after the cursor, then each change. Scripts
+can use `GET /api/alerts?since=<seq>` (signed-in), which returns the same JSON. Each alert is
+`{ id, seq, camera, cameraName, label, severity, utc, text, icon, source ("ai"|"nvr"), eventId }`.
 
 ## Permissions
 

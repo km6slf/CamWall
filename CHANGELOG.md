@@ -34,6 +34,10 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 - **Recordings** in the tile menu, the full-screen view and `/?cam=` links. Each opens the NVR at that camera and
   time, signed in, for users with *view recordings*.
 - **Events** from the add-ons: a tile badge for 24 hours, and a banner for High events.
+- **Alerts sidebar** on the wall: every add-on event from the last 24 hours (500 at most), newest first, with the
+  severity, what was detected, the time, the camera and its picture. Click to open the camera, **Recording** opens the
+  NVR at that time. Severity and camera filters, an unread count, **Mark all seen**, and per-browser dismiss. New
+  alerts arrive over the live feed. Face watch matches never appear there ([docs/addons.md](docs/addons.md#alerts-sidebar)).
 - **Clock keeper**: while the NVR is reachable, it keeps camera clocks and CamWall shows its readings. CamWall takes
   the job back after 15 minutes without contact.
 - **Live video**:

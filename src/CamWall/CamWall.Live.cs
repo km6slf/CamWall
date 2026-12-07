@@ -456,7 +456,9 @@ namespace CamWall
         //   ?fps=N                 picture rate cap per camera     ?low=1  smaller video for slow links
         //   ?video=av1,hevc,h264   codecs this browser decodes in hardware, best first (omit for pictures only)
         //   ?fq=1                  full quality even from a mesh address      ?ov=1  CamWall AI overlays
-        // Records: "O <camera> <length>\n" + detection JSON, "Z <camera> <length>\n" + zones JSON (CamWall.Overlay.cs)
+        //   ?as=<seq>              Alerts sidebar: alerts changed after <seq>, then each new one (CamWall.Alerts.cs)
+        // Records: "O <camera> <length>\n" + detection JSON, "Z <camera> <length>\n" + zones JSON (CamWall.Overlay.cs),
+        //          "A <length>\n" + alerts JSON { nowMs, seq, alerts }
         static void ServeFeed(WebContext ctx)
         {
             var q = ctx.Request.QueryString;
@@ -472,6 +474,8 @@ namespace CamWall
             string quality = (focus != null ? "full" : "wall") + (low ? "-low" : "");
             bool overlays = q["ov"] == "1";
             int ovGapMs = low ? 500 : 0;   // mesh viewers: at most 2 overlay updates a second
+            long alertsSent = -1;
+            if (q["as"] != null && !long.TryParse(q["as"], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out alertsSent)) alertsSent = 0;
 
             var resp = ctx.Response;
             resp.StatusCode = 200;
@@ -494,6 +498,19 @@ namespace CamWall
                     // forget cameras that were removed
                     foreach (var id in new List<string>(state.Keys))
                         if (!cams.Exists(x => x.Id == id)) { DropFeedCam(state[id]); state.Remove(id); }
+
+                    // --- Alerts sidebar: whatever changed since the last record
+                    if (alertsSent >= 0 && LatestAlertSeq() != alertsSent)
+                    {
+                        var ad = AlertsSince(alertsSent);
+                        alertsSent = (long)ad["seq"];
+                        if (((List<object>)ad["alerts"]).Count > 0)
+                        {
+                            var ab = Encoding.UTF8.GetBytes(Json.Serialize(ad));
+                            Write(output, "A " + ab.Length + "\n", ab);
+                            lastWrite = now;
+                        }
+                    }
 
                     bool waiting = false;
                     foreach (var c in cams)

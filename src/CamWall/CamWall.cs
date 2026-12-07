@@ -993,6 +993,7 @@ namespace CamWall
                     // long-lived: give it its own thread so it doesn't tie up the request pool
                     ServeFeed(ctx);   // already on its own thread; returns when the browser leaves
                 }
+                else if (path == "/api/alerts") ApiAlerts(ctx);   // the wall's Alerts sidebar (CamWall.Alerts.cs)
                 else if (path == "/api/cameras")
                 {
                     var fc = Find(q["focus"]);
