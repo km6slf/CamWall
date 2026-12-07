@@ -140,3 +140,14 @@ modify it; if you distribute modified versions, they must be under the same lice
 
 CamWall uses .NET (MIT license) and, optionally, [FFmpeg](https://ffmpeg.org/) (LGPL/GPL), which you install
 separately.
+
+### AI models in CamWall AI
+
+CamWall AI ships or downloads pretrained models, each under its own licence (listed with checksums in
+[src/CamWall.Ai/models/README.md](src/CamWall.Ai/models/README.md)). Two need a note:
+
+- **Body pose (RTMPose-S, OpenMMLab MMPose):** the weights are Apache-2.0, but some of the seven datasets they were
+  trained on have their own terms, partly non-commercial. CamWall uses them for public-safety volunteer work; check
+  the dataset terms before any commercial use.
+- **Person re-identification (Intel Open Model Zoo):** Intel publishes the model under Apache-2.0 but does not say
+  what data it was trained on. CamWall relies on Intel's licence designation.
