@@ -23,11 +23,12 @@ namespace CamWall.Nvr
         public string CamId, CamName, Stream, Mode;      // Stream: "Main" or "Sub"; Mode: "Sub", "Main", "Both"
         public string InputArgs;                          // everything up to and including -i "<url>"
         public bool Mjpeg, Dev, DevEncodeOnly, DevBreakEncoder;   // DevBreakEncoder: dev-mode test of the copy fallback
+        public bool Audio;                                // the camera's "recordAudio": record its audio (as Opus) too
         public string Quality = "Normal", EncoderPref = "auto";
         public int MaxKbps, Width, Height;
         public double Fps;
         public string Key { get { return CamId + "/" + Stream; } }
-        public string Signature { get { return string.Join("|", InputArgs, Quality, EncoderPref, MaxKbps, Mode); } }
+        public string Signature { get { return string.Join("|", InputArgs, Quality, EncoderPref, MaxKbps, Mode, Audio); } }
         // share of a 1080p30 camera, for CPU-encoder capacity
         public double Load
         {
@@ -244,14 +245,18 @@ namespace CamWall.Nvr
                     a.Append("-map 0:v:0 -c copy -an -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -frag_duration 100000 tcp://127.0.0.1:" + port + " ");
                 }
 
-                a.Append("-map 0:v:0 -an -sn -dn ");
+                // audio only when the camera is set to record it (consent laws): re-encoded to Opus, in the segments only
+                bool audio = Spec.Audio && !Spec.Mjpeg && !Spec.DevEncodeOnly;
+                a.Append("-map 0:v:0 ");
+                if (audio) a.Append("-map 0:a:0? ").Append(Ff.AudioArgs).Append(' '); else a.Append("-an ");
+                a.Append("-sn -dn ");
                 if (encode) a.Append(N.Encoders.Args(Encoder, Spec.Quality, cap)).Append(" -flags +global_header ").Append(Spec.Dev && Spec.DevBreakEncoder ? "-no_such_encoder_option 1 " : "");
                 else a.Append("-c:v copy ");
                 if (Spec.Mjpeg) a.Append("-r 5 ");
                 int segSec = N.SegmentSeconds;
                 string frag = "+frag_keyframe+empty_moov+default_base_moof";
                 a.Append("-f tee \"[f=segment:segment_time=" + segSec + ":segment_format=mp4:segment_format_options=movflags\\=" + frag +
-                         ":reset_timestamps=1:segment_list=list.csv:segment_list_type=csv]seg_%09d.mp4|[f=mp4:onfail=ignore:movflags=" + frag + ":frag_duration=100000]pipe\\:1\"");
+                         ":reset_timestamps=1:segment_list=list.csv:segment_list_type=csv]seg_%09d.mp4|[" + (audio ? "select=v:" : "") + "f=mp4:onfail=ignore:movflags=" + frag + ":frag_duration=100000]pipe\\:1\"");
                 Command = a.ToString();
 
                 Encoded.Close();

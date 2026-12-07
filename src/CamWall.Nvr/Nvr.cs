@@ -10,6 +10,12 @@
 //   Api.cs          the web API (timeline, playback, events, export, notes, relays, service calls)
 //   Deployments.cs  plan, preflight, run, close-out (evidence package, ICS 214 draft)
 //   Clock.cs        camera clock keeper while paired (ONVIF), offsets from CamWall
+//   Import.cs       SD-card import: file times from names or metadata, corrected with the clock-offset log
+//   SdFetch.cs      full-quality clips for Medium/High events from camera SD cards (ONVIF Profile G, ISAPI, Dahua)
+//   Gps.cs          GPS time source (NMEA serial/TCP or gpsd) compared with the host clock
+//   Contracts.cs    calls with CamWall AI: shift summary, deployment policy, retention outbox
+//   Ics214.cs       the ICS 214 draft as text, HTML and PDF
+//   Handoff.cs      face-recognition rules, language-model preflight, restroom notice, export to USB and deletion
 // The pairing, account copy, sign-on and CamWall sync are provided by AddonServer.
 using System;
 using System.Collections.Generic;
@@ -70,6 +76,10 @@ namespace CamWall.Nvr
             n.StartRetention();
             n.StartLimits();
             n.StartClockKeeper();
+            n.StartOutbox();      // calls to CamWall AI that must get through (Contracts.cs)
+            n.StartGps();         // GPS time source, when configured (Gps.cs)
+            n.StartImports();     // SD-card imports (Import.cs)
+            n.StartSdFetch();     // full-quality clips from camera SD cards (SdFetch.cs)
             n.S.StartSync();
             if (U.B(n.Cfg, "mdns", true)) n.S.Advertise(typeof(NvrServer).Assembly.GetName().Version.ToString(3), U.S(n.Cfg, "mdnsName"));
             n.Log("CamWall NVR starting on port " + n.S.Port + (n.S.Peers.CamWall() == null ? " (not yet paired with CamWall)" : ""));

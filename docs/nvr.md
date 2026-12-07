@@ -164,6 +164,134 @@ takes `aiBoxLagMs` (default 1000) off the AI's times; raise it if boxes trail mo
 `{ok, frames:[{utc, boxes:[[x1, y1, x2, y2, label, track, score(, severity, alert)]]}], intervalMs}` with corners
 normalised 0..1. Without a paired AI it returns no frames and `note`.
 
+## Deployment rules
+
+**Face recognition rules** (deployment setting): *Washington (RCW 43.386)* applies the rules as built: a Tracking
+search or Live watch for a government agency needs a recorded basis. *California and other jurisdictions* (the default,
+or config `jurisdiction`) and *Other / none* don't add that rule. Whichever is chosen, some states, counties and cities
+prohibit or restrict face recognition (several California cities ban its use by government), so turning face search on
+needs the acknowledgement ticked: the admin has checked local law and the sponsoring agency's policy. It is stored with
+who and when, and written to the audit log (`deployment.face_ack`). A copied deployment starts with face search off.
+CamWall AI reads the rules and the acknowledgement from `GET /api/svc/deployment-policy` (`jurisdiction`, `faceAck`).
+
+**"Find this person everywhere"** (body re-identification, not faces): on by default, off by default for a government
+agency, set per deployment.
+
+**Restroom areas**: a kit camera whose position (or profile) names a restroom, toilet, porta-potty, locker or changing
+room gets a notice and a preflight item: aim it so restroom interiors are never visible, and follow local ordinances.
+
+**AI language model**: there is no standard model, because hardware differs. Each deployment's admin chooses and tests
+one in CamWall AI (its Language model page). The preflight item *AI language model chosen and tested* reads CamWall AI's
+`GET /api/svc/health` `llm` object (green when configured, reachable and tested; it can be waived). The model in use is
+recorded when the deployment starts and closes, and goes into the ICS 214 log and the report.
+
+**Recording sound**: Status > Recording has a Sound column per camera (CamWall's `recordAudio`). Sound is recorded as
+Opus in the same segments and plays back with the Sound button. Recording conversations can need everyone's consent
+(California requires all parties' consent for confidential conversations): record sound only where allowed and post a
+notice. The live relay to CamWall stays video-only.
+
+## Time sources and GPS
+
+The deployment log records the NVR's time source. With a GPS receiver the NVR checks its own clock against GPS:
+
+| `gps` | Source |
+|---|---|
+| `COM3`, `serial:COM3`, `serial:/dev/ttyACM0:4800` | NMEA from a serial or USB receiver (`gpsBaud`, default 9600) |
+| `tcp:<host>:<port>` | raw NMEA over TCP (a serial-to-network bridge, a phone app) |
+| `gpsd`, `gpsd:<host>[:<port>]` | gpsd's JSON (default `127.0.0.1:2947`), with PPS/TOFF when gpsd has them |
+
+The page header shows the GPS state and the offset. With a fix and the clock within `gpsMaxOffsetMs` (default 1000),
+the preflight time item turns green by itself and GPS is the recorded time source. If the clock is further off, a
+warning asks you to set it. NMEA alone is good to about half a second (sentences arrive late). gpsd's PPS is good to
+about a millisecond. The NVR does not set the clock itself.
+
+**Linux: discipline the clock with chrony and gpsd** (recommended for field kits):
+
+```
+sudo apt install gpsd chrony
+# /etc/default/gpsd:  DEVICES="/dev/ttyACM0"  GPSD_OPTIONS="-n"
+# /etc/chrony/chrony.conf, add:
+refclock SHM 0 refid GPS precision 1e-1 offset 0.2 delay 0.2
+refclock SHM 1 refid PPS precision 1e-7 lock GPS     # with a PPS wire
+makestep 1 -1                                         # step the clock whenever it is more than 1 s off
+sudo systemctl restart gpsd chrony; chronyc sources -v
+```
+
+Then set `"gps": "gpsd"` so the NVR shows and logs it. On Windows, set the clock from GPS with a tool such as the
+Meinberg NTP service or NMEA-aware time software. The NVR's own check works the same.
+
+## SD-card footage
+
+**Import** (deployment page, *manage deployments*): from a folder on the NVR computer (a card reader) or files uploaded
+from the browser. Start times come from the file name (Hikvision `ch01_<start>_<end>` and `<ip>_01_<time>`,
+Dahua/Amcrest `YYYY-MM-DD/.../HH.MM.SS-HH.MM.SS[M]...`, Reolink `RecM01_<date>_<start>_<end>`, or any date and time in
+the name), else from the container's `creation_time`. The camera's local time becomes UTC with its time zone: the
+import's setting, else the zone the camera reported over ONVIF, else CamWall's camera setting, else the deployment's.
+The clock-offset log then moves it onto the NVR's clock. The offset is interpolated between the readings of the
+interval the footage falls in (readings count for `importGraceMinutes`, default 15, either side). A file that runs over
+a step change (a clock set or reset) is split at the step. Footage outside every interval keeps the nearest offset and
+is marked **time unverified**: hatched on the timeline, and written into export sidecars and the ICS 214. Pieces are
+stored as segments with source `sd-import` and are re-encoded to AV1 later. Footage the NVR already has for that camera
+and stream is skipped. `importRoots` limits folder imports to listed folders.
+
+**Full-quality clips for Medium and High events**: when the NVR has only the sub-stream around such an event, it asks
+the camera's SD card for the main stream (10 s either side) once the camera has been quiet (`sdFetch`: `delaySeconds`
+60, `quietSeconds` 120, optional `quietHours` "22:00-06:00"). It tries ONVIF Profile G first (FindRecordings,
+GetReplayUri, RTSP replay with `Require: onvif-replay`, `Range: clock=` and `Rate-Control: no`), then Hikvision ISAPI,
+then Dahua playback. The transfer is capped per camera (`cameras.<id>.sdFetchKbps`, else `sdFetch.kbps`, default 4000).
+Clips are stored as Main segments with source `sd-fetch`, kept at full quality.
+
+The preflight item *SD cards present, free space, recording on* checks automatically where the camera answers
+Profile G (recording now) or the Hikvision or Dahua storage API (card state, free space). Other cameras stay a manual
+check.
+
+## Mesh viewers
+
+Viewers in the AREDN ranges (`meshNetworks`, default `10.0.0.0/8`, and not on a directly attached network) get
+playback as an on-demand transcode, 640x360 (`meshHeight`), AV1 at about 350 kbit/s (`meshKbpsAv1`) or H.264 at about
+600 (`meshKbpsH264`). Sound is kept. **Full quality** in the player loads the recording as stored. `meshLoopback: true`
+treats this computer as a mesh viewer (for testing).
+
+## Exports
+
+**Burn in name and time** re-encodes the clip (H.264) with the camera name and the NVR's time (UTC, local or both)
+drawn on each frame. The sidecar records `stamp`. Clips include sound when every piece has it. `stampFont` picks the
+font file.
+
+The **ICS 214** draft comes as PDF, editable text and HTML (deployment page, and in the evidence package). It includes
+CamWall AI's shift summary and hourly summaries, SD imports and the time source.
+
+## Handing data to the agency
+
+Volunteer groups work under their sponsoring agency's policies and shouldn't keep footage long term. Hand the data to
+the agency's storage as soon as practical, then delete it from the NVR.
+
+**Export to USB** (deployment page, after close-out): pick a removable drive (Windows removable drives, Linux
+`/media` and `/run/media` mounts, macOS `/Volumes`; `usbDrives` in config adds folders). The NVR checks the free space
+first (and FAT32's 4 GB file limit), then copies everything: recordings as stored (with `recordings.csv`), events,
+summaries, notes, the audit log, the clock-offset log, imports and SD fetches, the ICS 214 (HTML, PDF, text), evidence
+packages and exported clips, a `manifest.json` and `SHA256SUMS.txt`. It reads every file back and checks its SHA-256
+before marking the export verified.
+
+**Delete this deployment's data from the NVR now** (explicit confirmation: type the name) deletes the deployment's
+recordings (footage another deployment still holds is kept), events, notes, summaries and exported files. The
+deployment's report is kept, with which USB export it was handed over on, and the deletion is in the audit log
+(`deployment.purge`). Without a verified USB export it asks again before deleting.
+
+## Service contracts with CamWall AI
+
+All signed; times are on the sender's clock.
+
+| Call | Direction | |
+|---|---|---|
+| `POST /api/svc/shift-summary {deployment, name, fromUtc, toUtc, tz}` | NVR to AI | at close-out and "Ask again"; 5 minute timeout (`shiftSummaryTimeoutMs`); reply `{text, eventIds, hourly:[{fromUtc,toUtc,text}]}` stored as 'shift' and 'hour' summaries; 404 noted |
+| `GET /api/svc/deployment-policy?camera=&utc=` | AI to NVR | `{deployment: {id, name, state, isGovernment, faceMode, faceBasis, faceRef, reidAllowed, jurisdiction, faceAck, startUtc, endUtc}}` |
+| `POST /api/svc/retention {deletions:[{camera, fromUtc, toUtc, reason} or {camera, beforeUtc, reason}]}` | NVR to AI | whenever footage is deleted and no stream of that camera is left; queued and retried for 7 days |
+| `POST /api/svc/audit {user, action, detail}` | AI to NVR | one row (or `{entries:[...]}`) |
+| `GET /api/svc/health` | NVR to AI | `llm` for the preflight |
+
+The header's **Search** link opens CamWall AI's `/search.html?deployment=<id>&camera=<id>` when an AI is paired.
+
 ## Configuration
 
 `config.json` in the data folder (see `packaging/nvr.config.example.json`):
@@ -184,6 +312,15 @@ normalised 0..1. Without a paired AI it returns no frames and `note`.
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |
 | `meshNetworks` | `10.0.0.0/8` | addresses treated as mesh (RF) rather than LAN |
 | `aiBoxLagMs` | 1000 | how much later CamWall AI stamps a picture than the NVR; lines up playback overlays |
+| `gps` / `gpsBaud` / `gpsMaxOffsetMs` | none / 9600 / 1000 | GPS time source (see Time sources and GPS) |
+| `jurisdiction` | `ca` | default face recognition rules for new deployments: `wa`, `ca` or `other` |
+| `meshLoopback` / `meshHeight` / `meshKbpsH264` / `meshKbpsAv1` | false / 360 / 600 / 350 | reduced playback for mesh viewers |
+| `stampFont` | system font | font file for burned-in names and times |
+| `importGraceMinutes` / `importRoots` | 15 / any | SD import: how far a clock reading counts; folders imports may read |
+| `sdFetch` | on | `enabled`, `kbps` (4000), `delaySeconds` (60), `quietSeconds` (120), `quietHours`, `preSeconds`/`postSeconds` (10), `maxSeconds` (600), `attempts` (5), `archive` (false) |
+| `cameras.<id>.sdFetchKbps` | `sdFetch.kbps` | per-camera cap for SD fetches |
+| `shiftSummaryTimeoutMs` | 300000 | how long CamWall AI may take for the shift summary |
+| `usbDrives` | none | extra folders offered as USB export targets (testing, or a USB disk Windows reports as fixed) |
 
 ## Development
 
@@ -192,6 +329,11 @@ file and treats every request from this computer (loopback) as an admin.
 
 > **Never set `CAMWALL_NVR_DEVCAMS` on a real install.** It bypasses sign-in for anyone on the NVR computer and
 > ignores CamWall's camera list.
+
+Test tools in `tools/nvr-dev` (not shipped): `mock_profile_g.py`, a mock ONVIF Profile G camera whose replay URI
+points at an RTSP stream you publish (e.g. to mediamtx); `nmea_sim.py`, an NMEA or gpsd-JSON GPS over TCP with a set
+offset; `stub_ai.py`, a stand-in CamWall AI for the service contracts (shift summary, health, retention, and signed
+calls to the NVR).
 
 To run several installs on one computer, give each its own home and port:
 `CamWallNVR --home <folder>`, with `"port"` in that folder's `config.json`.

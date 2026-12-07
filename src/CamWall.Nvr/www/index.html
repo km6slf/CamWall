@@ -50,6 +50,10 @@ code { font:12px ui-monospace, Consolas, monospace; }
 /* AI overlays on playback */
 .vwrap canvas.ov { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 #aiovl { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+a { color:var(--acc); }
+#hdrlinks a { margin-left:10px; font-size:13px; }
+.notice { background:#3a2f12; border:1px solid #6b5520; color:#ffe1a0; padding:6px 9px; border-radius:6px; margin:6px 0; font-size:12px; }
+progress { width:260px; vertical-align:middle; }
 </style>
 </head>
 <body>
@@ -61,6 +65,7 @@ code { font:12px ui-monospace, Consolas, monospace; }
     <button data-v="deps">Deployments</button>
     <button data-v="status">Status</button>
   </nav>
+  <span id="hdrlinks"><a id="searchlink" class="hidden" target="_blank" rel="noopener" title="Search in CamWall AI">Search</a></span>
   <div id="hdrinfo"></div>
 </header>
 <div id="diskwarn" class="warn hidden"></div>
@@ -99,17 +104,21 @@ code { font:12px ui-monospace, Consolas, monospace; }
         <button id="stepf" title="Step one frame (pauses)">Step</button>
         <select id="speed" title="Speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option><option>16</option></select>
         <button id="live" title="Jump to the newest recording">Newest</button>
+        <button id="fullq" class="hidden" title="Over the mesh, playback is a small transcode (640x360, about 0.5 Mbit/s). This loads the recording as stored.">Full quality</button>
+        <button id="mutebtn" class="hidden" title="This recording has sound. Recording sound needs the consent or notice local law requires.">Sound off</button>
         <span class="dim small" id="pinfo"></span>
       </div>
       <canvas class="tl" id="tl"></canvas>
       <div class="row">
         <select id="zoom" title="Zoom"><option value="86400">24 h</option><option value="21600">6 h</option><option value="3600" selected>1 h</option><option value="900">15 min</option><option value="300">5 min</option><option value="60">1 min</option></select>
         <span class="legend small dim"><span><i style="background:var(--rec)"></i>recorded</span><span><i style="background:repeating-linear-gradient(45deg,var(--gap) 0 2px,transparent 2px 5px)"></i>gap</span>
-          <span><i style="background:var(--low)"></i>low</span><span><i style="background:var(--medium)"></i>medium</span><span><i style="background:var(--high)"></i>high</span><span><i style="background:var(--note)"></i>note</span></span>
+          <span><i style="background:var(--low)"></i>low</span><span><i style="background:var(--medium)"></i>medium</span><span><i style="background:var(--high)"></i>high</span><span><i style="background:var(--note)"></i>note</span><span><i style="background:repeating-linear-gradient(-45deg,#d9a520 0 2px,transparent 2px 5px)"></i>time unverified (SD import)</span></span>
       </div>
       <div class="row">
         <button id="markin">Mark in</button><button id="markout">Mark out</button>
         <span id="marks" class="dim small"></span>
+        <label class="small" title="Re-encodes the clip with the camera name and the NVR's time drawn on it. The sidecar records this."><input type="checkbox" id="expstamp"> burn in name and time</label>
+        <select id="expstampt" class="small" title="Time shown"><option value="both">UTC and local</option><option value="utc">UTC</option><option value="local">local</option></select>
         <button id="exportbtn" class="pri" disabled>Export clip</button>
         <button id="notebtn">Note at this time</button>
         <span id="expres" class="small"></span>
@@ -162,6 +171,19 @@ code { font:12px ui-monospace, Consolas, monospace; }
     <label class="f"><span>Time zone</span><input name="tz"></label>
     <div class="row"><label class="f" style="flex:1"><span>Served agency</span><input name="agency"></label>
       <label class="small"><input type="checkbox" name="is_government"> government agency</label></div>
+    <fieldset style="border:1px solid var(--line);border-radius:6px;margin:8px 0;padding:4px 10px">
+      <legend class="small dim">Face recognition and re-identification</legend>
+      <div class="row"><label class="f" style="flex:1"><span>Face recognition rules</span><select name="jurisdiction">
+          <option value="ca">California and other jurisdictions</option><option value="wa">Washington (RCW 43.386)</option><option value="other">Other / none</option></select></label>
+        <label class="f" style="flex:1"><span>Face search</span><select name="face_mode"><option value="off">Off</option><option value="single">Single lookup</option>
+          <option value="tracking">Tracking search</option><option value="live">Live watch</option></select></label></div>
+      <div class="row facebasis"><label class="f" style="flex:1"><span>Basis</span><select name="face_basis"><option value="">none recorded</option><option>warrant</option>
+          <option>exigent circumstances</option><option>court order (missing or deceased person)</option><option>consent</option></select></label>
+        <label class="f" style="flex:1"><span>Reference</span><input name="face_ref" placeholder="case or order number"></label></div>
+      <div class="notice" id="facewarn"></div>
+      <label class="small" id="faceackrow"><input type="checkbox" name="faceAck"> I have checked local law and the sponsoring agency's policy, and face search is allowed for this deployment.</label>
+      <div><label class="small" title="Body re-identification across cameras (not faces). Default: on, off for a government agency."><input type="checkbox" name="reid_allowed"> "Find this person everywhere" (body re-identification)</label></div>
+    </fieldset>
     <div class="row"><label class="f" style="flex:1"><span>RACES contact</span><input name="races_contact"></label>
       <label class="f" style="flex:1"><span>Net control</span><input name="net_control"></label></div>
     <div class="row"><label class="f"><span>Retention days after close-out</span><input type="number" min="1" name="retention_days" value="30"></label>
@@ -202,11 +224,27 @@ async function loadStatus() {
   status = await api('/api/status');
   const s = status;
   $('hdrinfo').innerHTML = (s.user ? esc(s.user) + ' · ' : '') + (s.paired ? 'paired with ' + esc(s.camwall) : 'not paired') + (s.ai ? ' · CamWall AI' : ' · motion events') +
-    (s.deployment ? ' · <b>' + esc(s.deployment.name) + '</b>' : '') + '<br>time: ' + esc(s.hostTime) + ' · ' + s.recording + ' recording' + (s.freeGb != null ? ' · ' + s.freeGb + ' GB free' : '') + (s.devMode ? ' · DEV MODE' : '');
+    (s.deployment ? ' · <b>' + esc(s.deployment.name) + '</b>' : '') + '<br>time: ' + esc(s.hostTime) + (s.gps ? ' · <span class="' + (s.gps.ok ? 'pf-ok' : 'pf-warn') + '" title="' + esc(s.gps.text) + '">GPS ' +
+      (s.gps.ok ? (s.gps.offsetMs >= 0 ? '+' : '') + (-s.gps.offsetMs) + ' ms' : s.gps.fix ? 'clock off' : s.gps.connected ? 'no fix' : 'not connected') + '</span>' : '') +
+    ' · ' + s.recording + ' recording' + (s.freeGb != null ? ' · ' + s.freeGb + ' GB free' : '') + (s.mesh ? ' · mesh viewer (reduced playback)' : '') + (s.devMode ? ' · DEV MODE' : '');
+  if (s.gps && s.gps.warning && !s.diskWarning) s.diskWarning = s.gps.warning;
+  updateSearchLink();
   $('diskwarn').textContent = s.diskWarning || '';
   $('diskwarn').classList.toggle('hidden', !s.diskWarning);
   return s;
 }
+// "Search" opens CamWall AI's search for the running deployment and the camera on screen
+function updateSearchLink() {
+  const a = $('searchlink'), s = status || {};
+  a.classList.toggle('hidden', !s.aiViewerUrl);
+  if (!s.aiViewerUrl) return;
+  const q = [];
+  if (s.deployment) q.push('deployment=' + encodeURIComponent(s.deployment.id));
+  const c = typeof curCam === 'function' && $('cam').value ? $('cam').value : '';
+  if (c) q.push('camera=' + encodeURIComponent(c));
+  a.href = s.aiViewerUrl.replace(/\/$/, '') + '/search.html' + (q.length ? '?' + q.join('&') : '');
+}
+$('searchlink').addEventListener('mousedown', updateSearchLink);
 function showLogin() {
   for (const v of ['play', 'sync', 'deps', 'status']) $('v-' + v).classList.add('hidden');
   $('v-login').classList.remove('hidden');
@@ -256,6 +294,11 @@ class Player {
     const list = await api('/api/segments?camera=' + encodeURIComponent(cam) + '&stream=' + encodeURIComponent(this.stream) + '&from=' + (utc - 15000) + '&to=' + (utc + 600000));
     if (gen !== this.gen) return;
     this.stream = list.stream; this.mesh = list.mesh;
+    if (this.v.id === 'vid') {
+      $('fullq').classList.toggle('hidden', !this.mesh); $('fullq').textContent = this.full ? 'Reduced quality' : 'Full quality';
+      const snd = (list.segments || []).some(x => x.audio);
+      $('mutebtn').classList.toggle('hidden', !snd); $('mutebtn').textContent = this.v.muted ? 'Sound off' : 'Sound on';
+    }
     const segs = (list.segments || []).filter(s => s.end_utc > utc);
     if (!segs.length) { this.msg('Nothing recorded at ' + fmtTime(utc) + '.'); this.v.removeAttribute('src'); this.v.load(); return; }
     this.segs = segs; this.next = 0; this.base = segs[0].start_utc; this.target = Math.max(utc, segs[0].start_utc);
@@ -268,13 +311,14 @@ class Player {
   openHls(cam, utc, play) {
     this.hls = true; this.base = utc;
     const tc = this.v.canPlayType('video/mp4; codecs="av01.0.08M.08"') ? '' : '&tc=h264';
-    this.v.src = '/api/play/' + encodeURIComponent(cam) + '/' + utc + '.m3u8?stream=' + encodeURIComponent(this.stream) + tc;
+    this.v.src = '/api/play/' + encodeURIComponent(cam) + '/' + utc + '.m3u8?stream=' + encodeURIComponent(this.stream) + tc + (this.full ? '&full=1' : '');
     if (play) this.v.play().catch(() => {});
   }
   msg(t) { const m = this.v.parentNode.querySelector('.msg'); if (m) m.textContent = t; }
   segUrl(s) {
     let q = '';
     if (!typeOk(s.mime)) q = '?tc=' + (av1Ok ? 'av1' : 'h264');   // the NVR transcodes on the fly
+    if (this.full) q += (q ? '&' : '?') + 'full=1';   // over the mesh: the recording as stored
     return '/api/seg/' + s.id + '.mp4' + q;
   }
   async pump() {
@@ -439,6 +483,14 @@ class Timeline {
     if (d) {
       g.fillStyle = '#2f9e5b';
       for (const [s, e] of d.spans) { if (e < a || s > b) continue; const x0 = Math.max(0, this.t2x(s)), x1 = Math.min(W, this.t2x(e)); g.fillRect(x0, barY, Math.max(1, x1 - x0), barH); }
+      // SD-card footage whose time couldn't be checked against the clock-offset log: amber hatch over the bar
+      for (const [s0, e0] of (d.unverified || [])) {
+        const x0 = Math.max(0, this.t2x(s0)), x1 = Math.min(W, this.t2x(e0));
+        if (x1 <= x0) continue;
+        g.save(); g.beginPath(); g.rect(x0, barY, x1 - x0, barH); g.clip(); g.strokeStyle = '#d9a520'; g.lineWidth = 1.5;
+        for (let x = x0 - barH; x < x1 + barH; x += 5) { g.beginPath(); g.moveTo(x, barY); g.lineTo(x + barH, barY + barH); g.stroke(); }
+        g.restore();
+      }
       // gaps hatched
       for (const gp of d.gaps) {
         const x0 = Math.max(0, this.t2x(gp.start_utc)), x1 = Math.min(W, this.t2x(gp.end_utc));
@@ -541,7 +593,7 @@ $('evlist').addEventListener('click', e => {
   go(ev.start_utc - 5000, true);   // 5 s pre-roll
 });
 for (const id of ['fsev', 'fstate', 'fallcams']) $(id).onchange = loadEvents;
-$('cam').onchange = () => { setStreams(); go(player.utc() || Date.now() - 60000, player.playing()); };
+$('cam').onchange = () => { setStreams(); updateSearchLink(); go(player.utc() || Date.now() - 60000, player.playing()); };
 $('stream').onchange = () => go(player.utc() || Date.now() - 60000, player.playing());
 $('gobtn').onclick = () => { const t = new Date($('goto').value).getTime(); if (!isNaN(t)) go(t, true); };
 $('pp').onclick = () => player.toggle();
@@ -564,11 +616,15 @@ function showMarks() {
   $('exportbtn').disabled = !(m.in && m.out && m.out > m.in);
   tl.draw();
 }
+$('fullq').onclick = () => { player.full = !player.full; const u = player.utc(); if (u != null) go(u, player.playing()); };
+$('mutebtn').onclick = () => { const v = $('vid'); v.muted = !v.muted; $('mutebtn').textContent = v.muted ? 'Sound off' : 'Sound on'; };
 $('markin').onclick = () => { tl.marks.in = player.utc(); showMarks(); };
 $('markout').onclick = () => { tl.marks.out = player.utc(); showMarks(); };
 $('exportbtn').onclick = async () => {
   $('expres').textContent = 'Exporting...';
-  const r = await api('/api/export', { json: { camera: curCam(), stream: $('stream').value, from: Math.round(tl.marks.in), to: Math.round(tl.marks.out) } });
+  if ($('expstamp').checked) $('expres').textContent = 'Exporting (re-encoding with the name and time burned in, this takes a while)...';
+  const r = await api('/api/export', { json: { camera: curCam(), stream: $('stream').value, from: Math.round(tl.marks.in), to: Math.round(tl.marks.out),
+    stamp: $('expstamp').checked, stampTime: $('expstampt').value } });
   $('expres').innerHTML = r.ok ? '<a href="' + r.url + '">' + esc(r.file) + '</a> · <a href="' + r.sidecarUrl + '">sidecar</a> · SHA-256 ' + r.sha256.slice(0, 12) + '...' : esc(r.error);
 };
 $('notebtn').onclick = async () => {
@@ -631,6 +687,11 @@ async function editDep(dep) {
   f.start.value = d.start_utc ? toLocalInput(d.start_utc) : ''; f.end.value = d.end_utc ? toLocalInput(d.end_utc) : '';
   f.agency.value = d.agency || ''; f.is_government.checked = !!d.is_government; f.races_contact.value = d.races_contact || ''; f.net_control.value = d.net_control || '';
   f.retention_days.value = d.retention_days || 30; f.hold.checked = !!d.hold;
+  f.jurisdiction.value = d.jurisdiction || 'ca'; f.face_mode.value = d.face_mode || 'off'; f.face_basis.value = d.face_basis || ''; f.face_ref.value = d.face_ref || '';
+  f.reid_allowed.checked = d.id ? !!d.reid : true; f.dataset.reidTouched = d.reid_allowed != null ? '1' : '';
+  f.dataset.faceWas = (d.face_mode && d.face_mode !== 'off' && d.faceAck ? d.face_mode + '|' + (d.jurisdiction || 'ca') : '');
+  $('facewarn').textContent = (dep && dep.faceWarning) || "Some states, counties and cities prohibit or restrict face recognition (for example, several California cities ban its use by government). Check local law and the sponsoring agency's policy before turning face search on.";
+  faceForm();
   f.when_full.value = d.when_full === 'stop' || d.when_full === 'oldest' ? d.when_full : 'priority';
   // suggest a limit: half the free space (what the drive can safely give), rounded down
   const st = (dep && dep.storage) || {}, freeGb = status && status.freeGb >= 0 ? status.freeGb : null;
@@ -668,6 +729,20 @@ function kitEstimate() {
     (lim ? (gb(hi) > lim ? '. <span class="pf-warn">More than the ' + lim + ' GB limit: it would be reached after about ' + fmtHours(lim / hi) + '.</span>' : '; fits the ' + lim + ' GB limit.') : '.');
 }
 $('depform').addEventListener('change', kitEstimate);
+// face search: the basis fields for Washington's rules; the acknowledgement whenever it is turned on (or the rules change)
+function faceForm() {
+  const f = $('depform'), on = f.face_mode.value !== 'off';
+  document.querySelector('#depform .facebasis').classList.toggle('hidden', !(on && (f.face_mode.value !== 'single')));
+  const was = f.dataset.faceWas, same = was && was.split('|')[1] === f.jurisdiction.value;
+  $('faceackrow').classList.toggle('hidden', !on || !!same);
+  if (!on) f.faceAck.checked = false;
+}
+$('depform').addEventListener('change', e => {
+  const f = $('depform');
+  if (e.target.name === 'face_mode' || e.target.name === 'jurisdiction') faceForm();
+  if (e.target.name === 'reid_allowed') f.dataset.reidTouched = '1';
+  if (e.target.name === 'is_government' && !f.dataset.reidTouched) f.reid_allowed.checked = !f.is_government.checked;   // default: off for a government agency
+});
 $('depform').addEventListener('input', e => { if (e.target.name === 'storage_gb') kitEstimate(); });
 $('depsave').onclick = async e => {
   e.preventDefault();
@@ -677,7 +752,9 @@ $('depsave').onclick = async e => {
       mainWhen: $('kit').querySelector('[data-kw="' + CSS.escape(id) + '"]').value }; });
   const body = { name: f.name.value, location: f.location.value, tz: f.tz.value, agency: f.agency.value, is_government: f.is_government.checked,
     races_contact: f.races_contact.value, net_control: f.net_control.value, retention_days: +f.retention_days.value, hold: f.hold.checked,
-    storage_gb: f.storage_gb.value === '' ? 0 : +f.storage_gb.value, when_full: f.when_full.value, cameras };
+    storage_gb: f.storage_gb.value === '' ? 0 : +f.storage_gb.value, when_full: f.when_full.value, cameras,
+    jurisdiction: f.jurisdiction.value, face_mode: f.face_mode.value, face_basis: f.face_basis.value, face_ref: f.face_ref.value, faceAck: f.faceAck.checked };
+  if (f.dataset.reidTouched || f.reid_allowed.checked === f.is_government.checked) body.reid_allowed = f.reid_allowed.checked;
   if (f.start.value) body.start = new Date(f.start.value).getTime();
   if (f.end.value) body.end = new Date(f.end.value).getTime();
   const r = await api('/api/deployments' + (f.id.value ? '/' + f.id.value : ''), { json: body });
@@ -690,37 +767,143 @@ async function showDep(id) {
   const x = d.deployment, box = $('depdetail');
   box.classList.remove('hidden');
   const items = (pf.items || []).map(i => '<tr><td class="pf-' + i.state + '">' + (i.state === 'ok' ? '&#10003;' : i.state === 'na' ? '&#8211;' : i.waived ? 'waived' : i.state) + '</td><td>' + esc(i.label) +
-    '<div class="dim small">' + esc(i.detail) + '</div></td><td>' + (i.key === 'time' && i.state !== 'ok' ? '<button data-time="1">Time is correct</button>' : '') +
+    '<div class="dim small">' + esc(i.detail) + '</div></td><td>' + (i.key === 'time' && i.state !== 'ok' ? '<button data-time="1">Time is correct</button>' : '') + (i.link ? '<a href="' + esc(i.link) + '" target="_blank" rel="noopener">Language model page</a> ' : '') +
     (i.state !== 'ok' && i.state !== 'na' ? '<button data-waive="' + esc(i.key) + '">' + (i.waived ? 'Un-waive' : 'Waive') + '</button>' : '') + '</td></tr>').join('');
   const exports = (d.exports || []).map(e => '<li><a href="' + e.url + '">' + esc(e.kind) + '</a> <span class="dim small">' + fmtTime(e.created_utc) + ' · ' + (e.sha256 || '').slice(0, 12) + '</span></li>').join('');
   const counts = (d.eventCounts || []).map(c => esc(c.severity) + '/' + esc(c.review_state) + ': ' + c.n).join(', ');
-  const sums = (d.summaries || []).map(m => '<li><b>' + fmtTime(m.start_utc) + ' - ' + fmtTime(m.end_utc) + '</b><div class="small">' + esc(m.text) + '</div></li>').join('');
+  const sums = (d.summaries || []).map(m => '<li><b>' + (m.level === 'shift' ? 'Shift summary, ' : m.level === 'hour' ? 'Hour ' : '') + fmtTime(m.start_utc) + ' - ' + fmtTime(m.end_utc) + '</b><div class="small" style="white-space:pre-wrap">' + esc(m.text) + '</div></li>').join('');
+  const faceTxt = esc((d.jurisdictions || []).reduce((a, j) => j.id === x.jurisdiction ? j.name : a, x.jurisdiction)) + ' · face search ' + esc(x.face_mode || 'off') +
+    (x.faceAck ? ' (acknowledged by ' + esc(x.faceAck.by) + ' ' + fmtTime(x.faceAck.utc) + ')' : '') + ' · re-identification ' + (x.reid ? 'on' : 'off') +
+    (x.llmInfo && x.llmInfo.model ? ' · language model ' + esc(x.llmInfo.text || x.llmInfo.model) : '');
   box.innerHTML = '<div class="row" style="margin-top:0"><h3 style="margin:0">' + esc(x.name) + '</h3><span class="dim">' + esc(x.state) + '</span>' +
     '<button data-edit="1">Edit</button>' + (x.state === 'plan' ? '<button class="pri" data-start="1"' + (pf.allGreen ? '' : ' title="Preflight not all green"') + '>Start deployment</button>' : '') +
     (x.state !== 'closed' || !x.deleted_utc ? '<button data-close="1">' + (x.state === 'closed' ? 'Rebuild evidence package' : 'End deployment and close out') + '</button>' : '') +
     '<label class="small"><input type="checkbox" data-hold="1"' + (x.hold ? ' checked' : '') + '> evidence hold</label></div>' +
     '<p class="dim small">' + esc(x.location || '') + ' · ' + (x.start_utc ? fmtTime(x.start_utc) : '?') + ' → ' + (x.end_utc ? fmtTime(x.end_utc) : '?') + ' ' + esc(x.tz || '') +
-    ' · agency ' + esc(x.agency || '-') + (x.is_government ? ' (government)' : '') + ' · retention ' + x.retention_days + ' days after close-out</p>' +
+    ' · agency ' + esc(x.agency || '-') + (x.is_government ? ' (government)' : '') + ' · retention ' + x.retention_days + ' days after close-out</p><p class="dim small">' + faceTxt + '</p>' +
+    (x.face_mode && x.face_mode !== 'off' ? '<div class="notice">' + esc(d.faceWarning) + '</div>' : '') + (d.restroomNotices || []).map(n => '<div class="notice">' + esc(n) + '</div>').join('') +
     (s => '<p class="small' + (s.state ? ' pf-warn' : '') + '">Storage: ' + (s.usedGb || 0) + ' GB used' + (s.limitGb ? ' of a ' + s.limitGb + ' GB limit (' + Math.round(100 * (s.usedGb || 0) / s.limitGb) + '%); when reached: ' +
       (s.whenFull === 'stop' ? 'stop recording' : s.whenFull === 'oldest' ? 'delete the oldest footage' : 'delete the lowest-priority footage') : ', <b>no limit set</b>') + (s.state ? ' · ' + esc(s.state) : '') + (estText(s) ? '<br><span class="dim">Estimate: ' + estText(s) + '.</span>' : '') + '</p>')(d.storage || {}) +
     '<h4>Preflight ' + (pf.allGreen ? '<span class="pf-ok">all green</span>' : '<span class="pf-warn">not all green</span>') + '</h4><table>' + items + '</table>' +
-    '<h4>Events</h4><p class="small">' + (counts || 'none') + '</p>' + (sums ? '<h4>CamWall AI summaries</h4><ul>' + sums + '</ul>' : '') + '<h4>Close-out downloads</h4><ul>' + (exports || '<li class="dim">none yet</li>') + '</ul><div id="depmsg" class="small"></div>';
+    '<h4>Events</h4><p class="small">' + (counts || 'none') + '</p>' +
+    (sums || d.summaryState || (d.aiPaired && x.state === 'closed') ? '<h4>CamWall AI summaries</h4>' + (d.summaryState ? '<p class="dim small">' + esc(d.summaryState) + '</p>' : '') +
+      (d.aiPaired && x.state === 'closed' && !x.deleted_utc ? '<button data-summary="1">Ask CamWall AI for the shift summary again</button>' : '') + '<ul>' + sums + '</ul>' : '') +
+    '<h4>ICS 214 (draft)</h4><p class="small"><a href="/api/deployments/' + id + '/ics214?format=pdf">PDF</a> · <a href="/api/deployments/' + id + '/ics214?format=txt">text (editable)</a> · ' +
+      '<a href="/api/deployments/' + id + '/ics214?format=html" target="_blank">HTML</a> <span class="dim">as it stands now</span></p>' +
+    '<h4>Close-out downloads</h4><ul>' + (exports || '<li class="dim">none yet</li>') + '</ul>' +
+    (x.deleted_utc ? '<p class="small dim">Recordings and data deleted from the NVR ' + fmtTime(x.deleted_utc) + '. The report is kept.</p>' : importPanel(d) + sdPanel(d) + (x.state === 'closed' ? usbPanel(d) : '')) +
+    '<div id="depmsg" class="small"></div>';
   box.onclick = async e => {
     const t = e.target, act = async (path, body) => { const r = await api('/api/deployments/' + id + path, { json: body || {} }); if (!r.ok) $('depmsg').textContent = r.error; return r; };
     if (t.dataset.edit) editDep(d);
     if (t.dataset.time) { await act('/preflight', { confirmTime: { source: 'operator' } }); showDep(id); }
     if (t.dataset.waive) { const wv = (pf.items.find(i => i.key === t.dataset.waive) || {}).waived; const reason = wv ? null : prompt('Reason for waiving?', 'checked by hand'); if (!wv && reason == null) return; await act('/preflight', { waive: { [t.dataset.waive]: wv ? false : reason } }); showDep(id); }
     if (t.dataset.start) { let r = await act('/start'); if (!r.ok && confirm(r.error + '\n\nStart anyway?')) r = await act('/start', { force: true }); showDep(id); loadDeps(); loadStatus(); }
-    if (t.dataset.close) { if (!confirm('Close out this deployment? Recording of kit-only cameras stops, and the evidence package and ICS 214 draft are built.')) return; $('depmsg').textContent = 'Building the evidence package...'; await act('/close'); showDep(id); loadDeps(); loadStatus(); }
+    if (t.dataset.close) { if (!confirm('Close out this deployment? Recording of kit-only cameras stops, and the evidence package and ICS 214 draft are built.\n\n' + (d.handoff || ''))) return; $('depmsg').textContent = 'Building the evidence package...'; await act('/close'); showDep(id); loadDeps(); loadStatus(); }
+    if (t.dataset.summary) { const r = await act('/summary'); if (r.ok) $('depmsg').textContent = 'Asked CamWall AI; the summary appears here when it answers (up to 5 minutes).'; }
+    if (t.dataset.imp) startImport(id, d);
+    if (t.dataset.impcancel) { await api('/api/import/' + t.dataset.impcancel + '/cancel', { json: {} }); showDep(id); }
+    if (t.dataset.fetchretry) { await api('/api/sd-fetch/' + t.dataset.fetchretry + '/retry', { json: {} }); showDep(id); }
+    if (t.dataset.usbrefresh) loadUsb(id);
+    if (t.dataset.usbgo) { const drive = $('usbdrive').value; if (!drive) return; const r = await api('/api/deployments/' + id + '/usb', { json: { drive } }); if (!r.ok) { $('usbmsg').textContent = r.error; return; } $('usbmsg').textContent = 'Copying to ' + r.folder; loadUsb(id); }
+    if (t.dataset.usbcancel) { await api('/api/deployments/' + id + '/usb/' + t.dataset.usbcancel + '/cancel', { json: {} }); }
+    if (t.dataset.purge) {
+      const verified = (d.usbExports || []).some(u => u.state === 'verified');
+      if (!verified && !confirm('There is no verified USB copy of this deployment. Delete its data from the NVR anyway?')) return;
+      const name = prompt('Delete this deployment\'s recordings, events, notes, summaries and exported files from the NVR now? The deployment report is kept and the deletion is logged.\n\nType the deployment name to confirm:');
+      if (name == null) return;
+      const r = await act('/purge', { confirm: name, withoutCopy: !verified });
+      if (r.ok) { $('depmsg').textContent = 'Deleted ' + r.segments + ' recording pieces.'; showDep(id); loadDeps(); }
+    }
   };
   box.onchange = async e => { if (e.target.dataset.hold) await api('/api/deployments/' + id + '/hold', { json: { hold: e.target.checked } }); };
+  if (x.state === 'closed' && !x.deleted_utc) loadUsb(id);
+  const busy = (d.imports || []).some(m => m.state === 'running' || m.state === 'queued');
+  if (busy) setTimeout(() => { if (view === 'deps' && $('impbox') && !$('impfiles').files.length && !$('imppath').value) showDep(id); }, 3000);
+}
+
+// ---- SD-card import (POST /api/import/sd): a folder on the NVR computer, or files uploaded from this browser
+function importPanel(d) {
+  const kit = d.cameras || [];
+  if (!kit.length) return '';
+  const rows = (d.imports || []).map(m => {
+    const pct = m.bytes ? Math.round(100 * m.bytes_done / m.bytes) : 0, live = m.state === 'running' || m.state === 'queued' || m.state === 'uploading';
+    return '<tr><td>' + fmtTime(m.created_utc) + '</td><td>' + esc((kit.find(k => k.camera_id === m.camera_id) || {}).name || m.camera_id) + '</td><td>' + esc(m.state) +
+      (live ? ' <progress max="100" value="' + pct + '"></progress> ' + m.files_done + '/' + m.files + ' files' : '') + '</td><td>' + (m.segments || 0) + ' pieces' + (m.skipped ? ', ' + m.skipped + ' already recorded' : '') +
+      (m.unverified ? ', <span class="pf-warn">' + m.unverified + ' file(s) time unverified</span>' : '') + '</td><td class="small dim">' + esc(m.time_basis || '') + (m.error ? ' ' + esc(m.error) : '') + '</td><td>' +
+      (live ? '<button data-impcancel="' + m.id + '">Cancel</button>' : '') + '</td></tr>';
+  }).join('');
+  return '<h4>Import SD card footage</h4><div id="impbox" class="small"><p class="dim">Copies a camera\'s own recordings in, corrected to the NVR\'s clock with the clock-offset log. ' +
+    'Start times come from the file names (Hikvision, Dahua/Amcrest, Reolink, or a date and time in the name), else the file\'s metadata. Footage outside every clock reading is marked "time unverified".</p>' +
+    '<div class="row"><select id="impcam">' + kit.map(k => '<option value="' + esc(k.camera_id) + '">' + esc(k.name) + '</option>').join('') + '</select>' +
+    '<select id="impstream"><option>Main</option><option>Sub</option></select><input id="imptz" placeholder="camera time zone (optional)" title="Only if the camera\'s zone is not known: e.g. America/Los_Angeles or UTC-8" style="width:200px"></div>' +
+    '<div class="row"><input id="imppath" placeholder="folder on the NVR computer, e.g. E:\\" style="flex:1"> or <input type="file" id="impfiles" multiple accept="video/*,.dav,.264,.265,.mkv,.avi,.ts">' +
+    '<button class="pri" data-imp="1">Import</button><span id="impmsg"></span></div>' +
+    (rows ? '<table><tr><th>Started</th><th>Camera</th><th>State</th><th>Result</th><th>Times from</th><th></th></tr>' + rows + '</table>' : '') + '</div>';
+}
+async function startImport(depId, d) {
+  const cam = $('impcam').value, files = [...$('impfiles').files], path = $('imppath').value.trim(), msg = t => $('impmsg').textContent = t;
+  const body = { camera: cam, deployment: depId, stream: $('impstream').value, tz: $('imptz').value.trim() || undefined };
+  if (files.length) body.upload = true; else if (path) body.path = path; else { msg('Give a folder or choose files.'); return; }
+  const r = await api('/api/import/sd', { json: body });
+  if (!r.ok) { msg(r.error); return; }
+  if (files.length) {
+    let n = 0;
+    for (const f of files) {
+      msg('Uploading ' + (++n) + ' of ' + files.length + ': ' + f.name);
+      const up = await fetch('/api/import/' + r.id + '/file?name=' + encodeURIComponent(f.webkitRelativePath || f.name), { method: 'PUT', body: f, credentials: 'same-origin' });
+      if (!up.ok) { let e = 'HTTP ' + up.status; try { e = (await up.json()).error || e; } catch (x) { } msg(f.name + ': ' + e); }
+    }
+    const st = await api('/api/import/' + r.id + '/start', { json: {} });
+    if (!st.ok) { msg(st.error); return; }
+    $('impfiles').value = '';
+  }
+  $('imppath').value = '';
+  msg('Importing...'); showDep(depId);
+}
+
+// ---- full-quality clips fetched from the cameras' SD cards for Medium and High events
+function sdPanel(d) {
+  const rows = (d.sdFetches || []).map(f => '<tr><td>' + fmtTime(f.start_utc) + '</td><td>' + esc(((d.cameras || []).find(k => k.camera_id === f.camera_id) || {}).name || f.camera_id) + '</td><td>' +
+    esc(f.alert || (f.event_id ? 'event ' + f.event_id : 'requested')) + (f.severity ? ' (' + esc(f.severity) + ')' : '') + '</td><td>' + esc(f.state) + (f.method ? ' · ' + esc(f.method) : '') +
+    (f.segments ? ' · ' + f.segments + ' pieces' : '') + '</td><td class="small dim">' + esc(f.error || '') + '</td><td>' + (f.state === 'failed' || f.state === 'skipped' ? '<button data-fetchretry="' + f.id + '">Retry</button>' : '') + '</td></tr>').join('');
+  return rows ? '<h4>Full-quality clips from camera SD cards</h4><p class="dim small">For Medium and High events where the NVR has only the sub-stream, the main stream is fetched from the camera\'s card when the camera is quiet, at a capped rate.</p>' +
+    '<table><tr><th>From</th><th>Camera</th><th>Event</th><th>State</th><th></th><th></th></tr>' + rows + '</table>' : '';
+}
+
+// ---- export to USB, then delete from the NVR
+function usbPanel(d) {
+  return '<h4>Hand over the data</h4><div class="notice">' + esc(d.handoff || '') + '</div><div id="usbbox" class="small"><span class="dim">Looking for removable drives...</span></div><div id="usbmsg" class="small"></div>' +
+    '<div class="row"><button data-purge="1" title="Deletes the recordings, events, notes, summaries and exported files of this deployment from the NVR. The report is kept.">Delete this deployment\'s data from the NVR now</button></div>';
+}
+const gbs = b => (b / 1e9).toFixed(2) + ' GB';
+async function loadUsb(id) {
+  const r = await api('/api/deployments/' + id + '/usb'), box = $('usbbox');
+  if (!box) return;
+  if (!r.ok) { box.textContent = r.error; return; }
+  const drives = r.drives || [];
+  const list = (r.exports || []).map(u => '<tr><td>' + fmtTime(u.created_utc) + '</td><td>' + esc(u.target) + '</td><td class="' + (u.state === 'verified' ? 'pf-ok' : u.state === 'failed' ? 'pf-fail' : '') + '">' + esc(u.state) +
+    (u.state === 'copying' || u.state === 'verifying' ? ' <progress max="' + (u.state === 'copying' ? u.bytes : u.files) + '" value="' + (u.state === 'copying' ? u.bytes_done : u.verified) + '"></progress> <button data-usbcancel="' + u.id + '">Cancel</button>' : '') +
+    '</td><td>' + u.files + ' files, ' + gbs(u.bytes) + '</td><td class="small dim">' + esc(u.folder || '') + (u.error ? ' · ' + esc(u.error) : '') + '</td></tr>').join('');
+  box.innerHTML = '<p>Export to USB copies everything (recordings as stored, events, summaries, notes, audit log, clock-offset log, ICS 214, evidence packages, a manifest and SHA256SUMS.txt) and reads every file back to check it. ' +
+    'Needs <b>' + gbs(r.needBytes) + '</b> (' + r.files + ' files).</p>' +
+    (drives.length ? '<div class="row"><select id="usbdrive">' + drives.map(v => '<option value="' + esc(v.path) + '"' + (v.freeBytes >= 0 && v.freeBytes < r.needBytes ? ' disabled' : '') + '>' + esc(v.label) + ' · ' +
+      (v.freeBytes >= 0 ? gbs(v.freeBytes) + ' free' : '?') + (v.format ? ' · ' + esc(v.format) : '') + (v.freeBytes >= 0 && v.freeBytes < r.needBytes ? ' (too small)' : '') + '</option>').join('') +
+      '</select><button class="pri" data-usbgo="1">Export to USB</button><button data-usbrefresh="1">Refresh drives</button></div>'
+      : '<p class="pf-warn">No removable drive found. Plug one in, then <button data-usbrefresh="1">Refresh drives</button></p>') +
+    (list ? '<table><tr><th>Started</th><th>Drive</th><th>State</th><th>Size</th><th>Folder</th></tr>' + list + '</table>' : '');
+  if ((r.exports || []).some(u => u.state === 'copying' || u.state === 'verifying')) setTimeout(() => { if ($('usbbox')) loadUsb(id); }, 2000);
 }
 
 // ---------------------------------------------------------------- status / hardware
 $('statusbox').addEventListener('change', async e => {
-  const t = e.target, id = t.dataset.rs || t.dataset.rw; if (!id) return;
+  const t = e.target, id = t.dataset.rs || t.dataset.rw || t.dataset.ra; if (!id) return;
   const body = { camera: id };
-  if (t.dataset.rs) { body.record = t.value !== 'off'; if (t.value !== 'off') body.recordStream = t.value; } else body.recordMainWhen = t.value;
+  if (t.dataset.ra) {
+    if (t.checked && !confirm('Record sound from this camera?\n\nRecording conversations can be illegal without the consent of the people recorded (California, for example, requires all parties\' consent for confidential conversations). ' +
+      'Post a notice where the camera is, and check local law and the sponsoring agency\'s policy first.')) { t.checked = false; return; }
+    body.recordAudio = t.checked;
+  } else if (t.dataset.rs) { body.record = t.value !== 'off'; if (t.value !== 'off') body.recordStream = t.value; } else body.recordMainWhen = t.value;
   t.disabled = true; $('recmsg').textContent = 'Saving in CamWall...';
   const r = await api('/api/camera-record', { json: body });
   $('recmsg').textContent = r.ok ? 'Saved in CamWall. Recording changes within a few seconds.' : (r.error || 'Failed');
@@ -782,10 +965,13 @@ async function loadHardware() {
   const KW = [['always', 'Always'], ['motion', 'Around motion'], ['alerts', 'Around alerts'], ['either', 'Motion or alerts']];
   const sel = (attr, id, opts, v) => '<select ' + attr + '="' + esc(id) + '"' + (adm ? '' : ' disabled') + '>' + opts.map(o => '<option value="' + o[0] + '"' + (o[0] === v ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
   const recRows = (cl.cameras || []).filter(c => c.record != null).map(c => '<tr><td>' + esc(c.name) + '</td><td>' + sel('data-rs', c.id, RS, c.record ? c.recordStream : 'off') + '</td><td>' +
-    sel('data-rw', c.id, KW, c.recordMainWhen || 'always') + '</td><td class="small dim">' + (c.kitOverride ? 'Deployment "' + esc(c.kitOverride.name) + '" overrides this while it runs: ' + esc(c.kitOverride.record_mode || 'Sub') +
+    sel('data-rw', c.id, KW, c.recordMainWhen || 'always') + '</td><td><input type="checkbox" data-ra="' + esc(c.id) + '"' + (c.recordAudio ? ' checked' : '') + (adm ? '' : ' disabled') +
+      ' title="Record the camera\'s sound (Opus) with the video"></td><td class="small dim">' + (c.kitOverride ? 'Deployment "' + esc(c.kitOverride.name) + '" overrides this while it runs: ' + esc(c.kitOverride.record_mode || 'Sub') +
       (c.kitOverride.main_when && c.kitOverride.main_when !== 'always' ? ', main kept around ' + esc(c.kitOverride.main_when) : '') : '') + '</td></tr>').join('');
   const recording = '<h3>Recording</h3><p class="dim small">Which stream each camera records. This is the camera\'s setting in CamWall (Settings &gt; Cameras); changing it here changes it there.' +
-    (adm ? '' : ' Only admins can change it.') + '</p><table><tr><th>Camera</th><th>Record</th><th>Keep main stream</th><th></th></tr>' + (recRows || '<tr><td class="dim" colspan="4">no cameras from CamWall yet</td></tr>') +
+    (adm ? '' : ' Only admins can change it.') + '</p><p class="notice">Sound: recording conversations can need the consent of everyone recorded (California requires all parties\' consent for confidential conversations). ' +
+    'Record sound only where it is allowed, post a notice at the camera, and follow the sponsoring agency\'s policy.</p>' +
+    '<table><tr><th>Camera</th><th>Record</th><th>Keep main stream</th><th>Sound</th><th></th></tr>' + (recRows || '<tr><td class="dim" colspan="5">no cameras from CamWall yet</td></tr>') +
     '</table><div class="small" id="recmsg"></div>';
   $('statusbox').innerHTML = storage + recording + '<h3>Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
     '<h3>Encoders</h3><p class="dim small">Probed ' + (h.encodersProbedUtc ? fmtTime(h.encodersProbedUtc) : 'not yet') + ' with 2 s of 1080p30 test video. Order: AV1 hardware, HEVC hardware, H.264 hardware, SVT-AV1 (CPU), then copy. ' +

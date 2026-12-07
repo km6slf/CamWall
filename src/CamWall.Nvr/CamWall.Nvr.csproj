@@ -32,6 +32,8 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.*" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.*" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
+    <!-- MIT: NMEA from a USB GPS receiver (Gps.cs) -->
+    <PackageReference Include="System.IO.Ports" Version="10.0.*" />
   </ItemGroup>
 
   <ItemGroup>

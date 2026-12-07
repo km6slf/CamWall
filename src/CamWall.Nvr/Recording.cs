@@ -143,7 +143,7 @@ namespace CamWall.Nvr
                 Width = (int)U.L(pick, "width"), Height = (int)U.L(pick, "height"), Fps = U.D(pick, "fps"),
                 Quality = U.S(cc, "quality", U.S(c, "quality", U.S(Cfg, "quality", "Normal"))),
                 EncoderPref = U.S(cc, "encoder", U.S(c, "encoder", U.S(Cfg, "encoder", "auto"))),
-                MaxKbps = (int)U.L(cc, "maxKbps", U.L(c, "maxKbps", 0)) };
+                MaxKbps = (int)U.L(cc, "maxKbps", U.L(c, "maxKbps", 0)), Audio = U.B(c, "recordAudio") };
             string user = U.S(c, "user"), pass = U.S(c, "pass");
             string rtsp = U.S(pick, "rtsp"), mjpeg = U.S(pick, "mjpeg"), devIn = dev ? U.S(pick, "devInput") : null;
             if (!string.IsNullOrEmpty(devIn))
@@ -230,9 +230,9 @@ namespace CamWall.Nvr
                 string codec = Mp4.CodecName(mime) ?? r.ProbedCodec;
                 long bitrate = bytes * 8000 / Math.Max(1, endUtc - startUtc);
                 int held = spec.Stream == "Main" && MainWhen(spec.CamId) != "always" ? 1 : 0;
-                long id = Db.Insert("INSERT INTO segments(camera_id,stream,start_utc,end_utc,path,bytes,codec,mime,width,height,keyframes,init_bytes,source,encoder,bitrate,held) " +
-                                    "VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,'nvr',@p12,@p13,@p14)",
-                                    spec.CamId, spec.Stream, startUtc, endUtc, RelPath(path), bytes, codec, mime, r.ProbedW, r.ProbedH, frags, initBytes, r.Encoder, bitrate, held);
+                long id = Db.Insert("INSERT INTO segments(camera_id,stream,start_utc,end_utc,path,bytes,codec,mime,width,height,keyframes,init_bytes,source,encoder,bitrate,held,audio) " +
+                                    "VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,'nvr',@p12,@p13,@p14,@p15)",
+                                    spec.CamId, spec.Stream, startUtc, endUtc, RelPath(path), bytes, codec, mime, r.ProbedW, r.ProbedH, frags, initBytes, r.Encoder, bitrate, held, Mp4.AudioOf(mime));
                 Db.Exec("UPDATE gaps SET end_utc=@p2 WHERE camera_id=@p0 AND stream=@p1 AND end_utc IS NULL", spec.CamId, spec.Stream, startUtc);
                 motionQueue.Add(new MotionJob { SegId = id, Path = path, Cam = spec.CamId, Stream = spec.Stream, Start = startUtc, End = endUtc });
                 return true;
@@ -359,8 +359,10 @@ namespace CamWall.Nvr
                 if (keep) { Db.Exec("UPDATE segments SET held=0 WHERE id=@p0", id); HeldKept++; continue; }
                 try { File.Delete(FullPath(U.S(s, "path"))); } catch (Exception e) { Log("main stream keep: segment " + id + " not deleted (" + e.Message + ")"); continue; }
                 Db.Exec("DELETE FROM segments WHERE id=@p0", id);
+                RecordDeletion(cam, U.L(s, "start_utc"), U.L(s, "end_utc"));
                 HeldDropped++; HeldBytesDropped += U.L(s, "bytes");
             }
+            FlushDeletions("main stream not kept");   // only times with no sub-stream left reach CamWall AI
         }
 
         // ---- background AV1: segments recorded with -c copy are re-encoded to AV1 as soon as possible, verified
@@ -377,7 +379,7 @@ namespace CamWall.Nvr
                     if (!U.B(Cfg, "archiveAv1", true) || !Encoders.Probed) { Thread.Sleep(5000); continue; }
                     string enc = Encoders.BestAv1ForBackground();
                     if (enc == null) { TranscodeStatus = "no AV1 encoder"; Thread.Sleep(30000); continue; }
-                    var seg = Db.Row("SELECT * FROM segments WHERE encoder='copy' AND transcoded=0 AND COALESCE(codec,'')<>'av1' ORDER BY id LIMIT 1");
+                    var seg = Db.Row("SELECT * FROM segments WHERE encoder='copy' AND transcoded=0 AND COALESCE(codec,'')<>'av1' AND id NOT IN (" + TriedList() + ") ORDER BY id LIMIT 1");
                     if (seg == null || transcodeTried.Contains(U.L(seg, "id"))) { TranscodeStatus = "idle"; Thread.Sleep(3000); continue; }
                     TranscodeStatus = "re-encoding segment " + U.L(seg, "id") + " with " + enc;
                     TranscodeOne(seg, enc);
@@ -398,7 +400,7 @@ namespace CamWall.Nvr
             string quality = U.S(cc, "quality", U.S(Cfg, "quality", "Normal"));
             int cap = EncoderPool.CapKbps(U.S(seg, "stream"), w, h, quality, "av1", (int)U.L(cc, "maxKbps", 0));
             string tmp = src + ".av1.tmp";
-            var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc) + "-i " + Ff.Q(src) + " -map 0:v:0 -an " +
+            var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc) + "-i " + Ff.Q(src) + " -map 0:v:0 -map 0:a? -c:a copy " +
                            Encoders.Args(enc, quality, cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 120000);
             bool ok = r.Exit == 0 && Ff.Probe(tmp, true, out d1, out c1, out w, out h, out f1) && c1 == "av1" && Math.Abs(d1 - d0) < 0.25 && f1 == f0;
             if (!ok)
@@ -419,5 +421,6 @@ namespace CamWall.Nvr
             if (transcodeLogged++ % 50 == 0) Log("av1 archive: segment " + id + " " + (oldBytes / 1024) + " KB -> " + (newBytes / 1024) + " KB with " + enc);
         }
         int transcodeLogged;
+        string TriedList() { lock (transcodeTried) return transcodeTried.Count == 0 ? "0" : string.Join(",", transcodeTried.Count > 500 ? transcodeTried.Take(500) : transcodeTried); }
     }
 }

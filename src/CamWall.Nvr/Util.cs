@@ -74,6 +74,19 @@ namespace CamWall.Nvr
             if (Ffmpeg != null) Version = Run(Ffmpeg, "-hide_banner -version", 10000).Out.Split('\n')[0].Trim();
         }
 
+        // The audio encoder for recorded audio: libopus, else ffmpeg's own (experimental) Opus encoder, else AAC.
+        static string audioArgs;
+        public static string AudioArgs
+        {
+            get
+            {
+                if (audioArgs != null) return audioArgs;
+                string enc = Ffmpeg == null ? "" : Run(Ffmpeg, "-hide_banner -encoders", 15000).Out;
+                audioArgs = enc.Contains(" libopus ") ? "-c:a libopus -b:a 32k -ac 1 -ar 48000" : enc.Contains(" opus ") ? "-c:a opus -strict -2 -b:a 32k -ac 2 -ar 48000" : "-c:a aac -b:a 48k -ac 1";
+                return audioArgs;
+            }
+        }
+
         public static ProcessStartInfo Psi(string exe, string args, string workDir = null)
         {
             return new ProcessStartInfo {
@@ -180,7 +193,24 @@ namespace CamWall.Nvr
             catch { return false; }
         }
 
+        // The MSE codec string: the video codec, plus ",opus" or ",mp4a.40.2" when the file has an audio track.
         public static string CodecString(byte[] b)
+        {
+            string v = VideoCodecString(b);
+            if (v == null) return null;
+            if (Find(b, "Opus") >= 0) return v + ",opus";
+            if (Find(b, "mp4a") >= 0) return v + ",mp4a.40.2";
+            return v;
+        }
+
+        // "opus", "aac" or null, from a codec string
+        public static string AudioOf(string mime)
+        {
+            if (mime == null) return null;
+            return mime.Contains(",opus") ? "opus" : mime.Contains(",mp4a") ? "aac" : null;
+        }
+
+        static string VideoCodecString(byte[] b)
         {
             int i;
             if ((i = Find(b, "avcC")) >= 0 && i + 8 < b.Length)

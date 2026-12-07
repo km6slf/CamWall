@@ -31,12 +31,15 @@ namespace CamWall.Nvr
             long dep = U.L(b, "deployment", 0);
             if (dep == 0) dep = DeploymentAt(cam, from);
             Dictionary<string, object> info;
-            string err = ExportClip(s.User, cam, U.S(b, "stream"), from, to, dep, "clip", ExportDir, null, out info);
+            // optional burned-in stamp: camera name and NVR time ("utc", "local" in the deployment's zone, or "both")
+            string stamp = U.B(b, "stamp") ? (U.S(b, "stampTime", "both") ?? "both").ToLowerInvariant() : null;
+            if (stamp != null && stamp != "utc" && stamp != "local") stamp = "both";
+            string err = ExportClip(s.User, cam, U.S(b, "stream"), from, to, dep, "clip", ExportDir, null, out info, stamp);
             data = info;
             return err;
         }
 
-        public string ExportClip(string user, string cam, string stream, long from, long to, long dep, string kind, string outDir, string baseName, out Dictionary<string, object> info)
+        public string ExportClip(string user, string cam, string stream, long from, long to, long dep, string kind, string outDir, string baseName, out Dictionary<string, object> info, string stamp = null)
         {
             info = null;
             stream = StreamFor(cam, stream);
@@ -52,6 +55,7 @@ namespace CamWall.Nvr
             var list = new StringBuilder("ffconcat version 1.0\n");
             var gaps = new List<object>();
             long prevEnd = -1, actualFrom = -1, actualTo = 0;
+            var segFiles = new List<string>();
             foreach (var sgm in segs)
             {
                 long a = U.L(sgm, "start_utc"), e = U.L(sgm, "end_utc");
@@ -63,6 +67,7 @@ namespace CamWall.Nvr
                 }
                 if (prevEnd > 0 && a - prevEnd > 1500) gaps.Add(new Dictionary<string, object> { { "fromUtc", prevEnd }, { "toUtc", a }, { "seconds", (a - prevEnd) / 1000.0 } });
                 prevEnd = e;
+                segFiles.Add(file);
                 list.Append("file '").Append(file.Replace('\\', '/').Replace("'", "'\\''")).Append("'\n");
                 double inp = Math.Max(0, (from - a) / 1000.0), outp = (to - a) / 1000.0;
                 if (inp > 0) list.Append("inpoint ").Append(inp.ToString("0.000", U.Inv)).Append('\n');
@@ -70,9 +75,23 @@ namespace CamWall.Nvr
                 if (actualFrom < 0) actualFrom = Math.Max(a, from);
                 actualTo = Math.Min(e, to);
             }
+            // audio only when every segment has it (the concat demuxer needs the same streams in every file)
+            bool audio = segs.All(x => U.S(x, "audio") != null);
+            bool unverified = segs.Any(x => U.L(x, "time_unverified") == 1);
             string listFile = outFile + ".txt";
-            File.WriteAllText(listFile, list.ToString());
-            var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin -f concat -safe 0 -i " + Ff.Q(listFile) + " -map 0:v:0 -c copy -movflags +faststart -y " + Ff.Q(outFile), 300000);
+            ProcResult r;
+            Dictionary<string, object> stampInfo = null;
+            if (stamp == null)
+            {
+                File.WriteAllText(listFile, list.ToString());
+                r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin -f concat -safe 0 -i " + Ff.Q(listFile) + " -map 0:v:0 " + (audio ? "-map 0:a:0 " : "") + "-c copy -movflags +faststart -y " + Ff.Q(outFile), 300000);
+            }
+            else
+            {
+                string serr = StampedExport(cam, segs, segFiles, from, to, dep, stamp, audio, listFile, outFile, out stampInfo, out r);
+                if (serr != null) { try { File.Delete(listFile); } catch { } return serr; }
+                actualFrom = Math.Max(U.L(segs[0], "start_utc"), from);
+            }
             try { File.Delete(listFile); } catch { }
             if (r.Exit != 0 || !File.Exists(outFile)) return "Export failed: " + Ff.LastLine(r.Err);
 
@@ -88,12 +107,17 @@ namespace CamWall.Nvr
                 { "gaps", gaps }, { "gapsNote", gaps.Count > 0 ? "gaps are joined: playback time does not equal wall time across a gap" : null },
                 { "codec", codec }, { "segments", segs.Count }, { "file", Path.GetFileName(outFile) }, { "bytes", bytes }, { "sha256", sha },
                 { "deployment", dep > 0 ? (object)dep : null }, { "createdBy", user }, { "createdUtc", U.Iso(Crypto.NowMs()) },
-                { "kind", kind }, { "note", "Exported without re-encoding (-c copy); cut at keyframes" } };
+                { "kind", kind }, { "audio", audio },
+                { "stamp", stampInfo ?? (object)new Dictionary<string, object> { { "burnedIn", false } } },
+                { "timeUnverified", unverified },
+                { "imports", ImportsFor(segs) },
+                { "note", stampInfo != null ? "Re-encoded to burn in the camera name and NVR time; cut to the requested times" : "Exported without re-encoding (-c copy); cut at keyframes" } };
+            if (unverified) sidecar["timeNote"] = "TIME UNVERIFIED: part of this clip was imported from an SD card at a time no clock-offset reading covers; its times are the camera's own, corrected as well as possible.";
             File.WriteAllText(outFile + ".json", U.Json.Serialize(sidecar));
             long id = Db.Insert("INSERT INTO exports(deployment_id,kind,path,sha256,created_utc,created_by,camera_id,start_utc,end_utc,bytes) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9)",
                                 dep > 0 ? (object)dep : null, kind, outFile, sha, Crypto.NowMs(), user, cam, actualFrom, actualTo, bytes);
             Db.Audit(user, "export." + kind, new Dictionary<string, object> { { "export", id }, { "camera", cam }, { "from", from }, { "to", to }, { "sha256", sha } });
-            info = new Dictionary<string, object> { { "id", id }, { "file", Path.GetFileName(outFile) }, { "sha256", sha }, { "bytes", bytes }, { "gaps", gaps.Count },
+            info = new Dictionary<string, object> { { "id", id }, { "file", Path.GetFileName(outFile) }, { "sha256", sha }, { "bytes", bytes }, { "gaps", gaps.Count }, { "stamped", stampInfo != null }, { "timeUnverified", unverified },
                 { "url", "/api/exports/" + id + "/file" }, { "sidecarUrl", "/api/exports/" + id + "/sidecar" }, { "path", outFile } };
             return null;
         }
@@ -115,14 +139,23 @@ namespace CamWall.Nvr
             if (what == "sidecar") path += ".json";
             if (!File.Exists(path)) { NotFound(ctx); return; }
             string ext = Path.GetExtension(path).ToLowerInvariant();
-            string type = ext == ".mp4" ? "video/mp4" : ext == ".zip" ? "application/zip" : ext == ".json" ? "application/json" : ext == ".html" ? "text/html; charset=utf-8" : "text/plain; charset=utf-8";
+            string type = ext == ".mp4" ? "video/mp4" : ext == ".zip" ? "application/zip" : ext == ".json" ? "application/json" : ext == ".html" ? "text/html; charset=utf-8" : ext == ".pdf" ? "application/pdf" : "text/plain; charset=utf-8";
             if (ext != ".html") ctx.Response.SetHeader("Content-Disposition", "attachment; filename=\"" + Path.GetFileName(path) + "\"");
             Db.Audit(s.User, "export.download", new Dictionary<string, object> { { "export", id }, { "file", Path.GetFileName(path) } });
             ServeFile(ctx, path, type, null, null);
         }
 
         // ---------------------------------------------------------------- deployments
-        static readonly string[] DepFields = { "name", "location", "tz", "agency", "races_contact", "net_control", "face_mode", "face_basis", "face_ref", "notes" };
+        static readonly string[] DepFields = { "name", "location", "tz", "agency", "races_contact", "net_control", "face_mode", "face_basis", "face_ref", "notes", "jurisdiction" };
+
+        // "Find this person everywhere" (body re-identification across cameras): the deployment's setting, else on unless
+        // the deployment serves a government agency
+        public static bool ReidAllowed(Dictionary<string, object> d)
+        {
+            if (d == null) return false;
+            if (d.ContainsKey("reid_allowed") && d["reid_allowed"] != null) return Convert.ToInt64(d["reid_allowed"]) != 0;
+            return !(d.ContainsKey("is_government") && d["is_government"] != null && Convert.ToInt64(d["is_government"]) != 0);
+        }
 
         void DeploymentsRoute(WebContext ctx, Session s, string[] seg, string method)
         {
@@ -156,6 +189,14 @@ namespace CamWall.Nvr
                     Db.Audit(s.User, "deployment.hold", new Dictionary<string, object> { { "deployment", id }, { "hold", U.B(b, "hold") } });
                     Reply(ctx, null); return;
                 case "report": S.Json200(ctx, Report(id)); return;
+                case "ics214": Ics214Download(ctx, s, id, ctx.Request.QueryString["format"]); return;   // the draft as it stands now
+                case "usb": UsbRoute(ctx, s, id, seg, method, b); return;   // Handoff.cs
+                case "purge":
+                    if (!write) break;
+                    { object data; string err = PurgeDeployment(s, id, b, out data); Reply(ctx, err, data); return; }
+                case "summary":   // ask CamWall AI for the shift summary again
+                    if (!write) break;
+                    Reply(ctx, StartShiftSummary(id, s.User)); return;
             }
             S.WriteJson(ctx, 404, AddonServer.Err("unknown deployment action"));
         }
@@ -169,17 +210,19 @@ namespace CamWall.Nvr
             {
                 var src = Db.Row("SELECT * FROM deployments WHERE id=@p0", copyFrom);
                 if (src == null) return "no deployment to copy from";
-                foreach (var f in DepFields.Concat(new[] { "is_government", "ai_on", "retention_days", "storage_gb", "when_full" })) if (!b.ContainsKey(f) && src[f] != null) b[f] = src[f];
+                foreach (var f in DepFields.Concat(new[] { "is_government", "ai_on", "retention_days", "storage_gb", "when_full", "reid_allowed" })) if (!b.ContainsKey(f) && src[f] != null) b[f] = src[f];
                 if (!b.ContainsKey("cameras"))
                     b["cameras"] = Db.Query("SELECT camera_id camera, position, profile_id profile, record_mode recordMode, main_when mainWhen, notes FROM deployment_cameras WHERE deployment_id=@p0", copyFrom).Select(x => (object)x).ToList();
                 b["name"] = U.S(b, "name", U.S(src, "name") + " (copy)");
+                if (!U.B(b, "faceAck")) b["face_mode"] = "off";   // face search is acknowledged afresh for each deployment
             }
             string name = (U.S(b, "name") ?? "").Trim();
             if (id == 0 && name.Length == 0) return "Give the deployment a name.";
             long start = U.ParseUtc(U.S(b, "start", U.S(b, "start_utc")), 0), end = U.ParseUtc(U.S(b, "end", U.S(b, "end_utc")), 0);
             if (start > 0 && end > 0 && end <= start) return "The planned end must be after the start.";
-            if (U.S(b, "face_mode") == "tracking" && U.B(b, "is_government") && string.IsNullOrEmpty(U.S(b, "face_basis")))
-                return "Tracking search for a government agency needs a recorded basis (warrant, exigent circumstances or court order).";
+            bool faceAck;
+            string faceErr = FaceCheck(id, b, out faceAck);   // jurisdiction rules and the acknowledgement (Handoff.cs)
+            if (faceErr != null) return faceErr;
             // the storage limit must fit on the drive, leaving the disk guard's share free (checked before anything is saved)
             double gb = b.ContainsKey("storage_gb") ? U.D(b, "storage_gb", 0) : 0;
             if (gb < 0) return "The storage limit can't be negative.";
@@ -195,6 +238,7 @@ namespace CamWall.Nvr
             foreach (var f in DepFields) if (b.ContainsKey(f)) Db.Exec("UPDATE deployments SET " + f + "=@p1 WHERE id=@p0", id, U.S(b, f));
             if (b.ContainsKey("is_government")) Db.Exec("UPDATE deployments SET is_government=@p1 WHERE id=@p0", id, U.B(b, "is_government") ? 1 : 0);
             if (b.ContainsKey("ai_on")) Db.Exec("UPDATE deployments SET ai_on=@p1 WHERE id=@p0", id, U.B(b, "ai_on") ? 1 : 0);
+            if (b.ContainsKey("reid_allowed")) Db.Exec("UPDATE deployments SET reid_allowed=@p1 WHERE id=@p0", id, b["reid_allowed"] == null ? null : (object)(U.B(b, "reid_allowed") ? 1 : 0));
             if (b.ContainsKey("storage_gb")) Db.Exec("UPDATE deployments SET storage_gb=@p1 WHERE id=@p0", id, gb > 0 ? (object)Math.Round(gb, 3) : null);
             if (b.ContainsKey("when_full")) Db.Exec("UPDATE deployments SET when_full=@p1 WHERE id=@p0", id, WhenFullOf(U.S(b, "when_full")));
             if (b.ContainsKey("retention_days")) Db.Exec("UPDATE deployments SET retention_days=@p1 WHERE id=@p0", id, Math.Max(1, U.L(b, "retention_days", 30)));
@@ -213,6 +257,7 @@ namespace CamWall.Nvr
                             id, cam, U.S(c, "position"), U.S(c, "profile"), U.S(c, "recordMode", "Sub"), U.S(c, "notes"), MainWhenOf(U.S(c, "mainWhen")));
                 }
             }
+            FaceSave(s, id, faceAck);
             Db.Audit(s.User, "deployment.save", new Dictionary<string, object> { { "deployment", id }, { "name", name } });
             if (Db.Long("SELECT COUNT(*) FROM deployments WHERE id=@p0 AND state='running'", id) > 0) Reconcile();
             data = DeploymentDetail(id);
@@ -229,9 +274,20 @@ namespace CamWall.Nvr
             var counts = Db.Query("SELECT severity, review_state, COUNT(*) n FROM events WHERE deployment_id=@p0 GROUP BY severity, review_state", id);
             var exports = Db.Query("SELECT id, kind, sha256, created_utc, created_by, bytes FROM exports WHERE deployment_id=@p0 ORDER BY id", id);
             foreach (var e in exports) e["url"] = "/api/exports/" + e["id"] + "/file";
-            var summaries = Db.Query("SELECT id, level, start_utc, end_utc, text FROM summaries WHERE deployment_id=@p0 ORDER BY end_utc DESC LIMIT 48", id);   // CamWall AI's
+            var summaries = Db.Query("SELECT id, level, start_utc, end_utc, text, event_ids FROM summaries WHERE deployment_id=@p0 ORDER BY CASE level WHEN 'shift' THEN 0 WHEN 'hour' THEN 1 ELSE 2 END, end_utc DESC LIMIT 96", id);   // CamWall AI's
+            if (d != null)
+            {
+                d["reid"] = ReidAllowed(d); d["jurisdiction"] = JurisdictionOf(d); d["faceAck"] = FaceAckOf(d);
+                try { d["llmInfo"] = U.S(d, "llm") == null ? null : U.Json.Deserialize<Dictionary<string, object>>(U.S(d, "llm")); } catch { }
+            }
+            var notices = cams.Where(RestroomArea).Select(c => (object)(U.S(c, "name") + ": " + RestroomNotice)).ToList();
             return new Dictionary<string, object> { { "ok", true }, { "deployment", d }, { "cameras", cams }, { "eventCounts", counts }, { "exports", exports }, { "summaries", summaries },
-                { "storage", StorageWithMax(id) } };
+                { "storage", StorageWithMax(id) }, { "imports", Db.Query("SELECT * FROM imports WHERE deployment_id=@p0 ORDER BY id DESC LIMIT 50", id) },
+                { "sdFetches", Db.Query("SELECT f.*, e.alert, e.severity FROM sd_fetches f LEFT JOIN events e ON e.id=f.event_id WHERE f.camera_id IN (SELECT camera_id FROM deployment_cameras WHERE deployment_id=@p0) ORDER BY f.id DESC LIMIT 50", id) },
+                { "summaryState", d == null ? null : d["summary_state"] }, { "aiPaired", S.Peers.OfKind("ai") != null },
+                { "jurisdictions", Jurisdictions.Select(j => (object)new Dictionary<string, object> { { "id", j[0] }, { "name", j[1] } }).ToList() }, { "faceWarning", FaceLawWarning },
+                { "restroomNotices", notices }, { "usbExports", Db.Query("SELECT * FROM usb_exports WHERE deployment_id=@p0 ORDER BY id DESC LIMIT 20", id) }, { "llmPage", AiLlmPage() },
+                { "handoff", HandoffText } };
         }
 
         // ---- preflight: one screen, every item green or explicitly waived
@@ -266,8 +322,10 @@ namespace CamWall.Nvr
             Action<string, string, string, string> add = (key, label, state, detail) =>
                 items.Add(new Dictionary<string, object> { { "key", key }, { "label", label }, { "state", state }, { "detail", detail }, { "waived", waivers.ContainsKey(key) ? waivers[key] : null } });
 
-            string tc = U.S(d, "time_confirm");
-            add("time", "NVR time source confirmed", tc != null ? "ok" : "fail", tc != null ? HostTimeSource() : "Check the NVR's clock against a phone: " + U.Iso(Crypto.NowMs()) + " UTC now");
+            string tc = U.S(d, "time_confirm"), gpsSrc = GpsTimeSource();
+            if (gpsSrc != null && tc == null) add("time", "NVR time source confirmed", "ok", gpsSrc + " (automatic)");
+            else add("time", "NVR time source confirmed", tc != null ? "ok" : "fail", tc != null ? HostTimeSource() : "Check the NVR's clock against a phone: " + U.Iso(Crypto.NowMs()) + " UTC now" +
+                     (GpsState.Source != null ? "; GPS: " + GpsState.Text() : ""));
 
             var kit = Db.Query("SELECT * FROM deployment_cameras WHERE deployment_id=@p0", id);
             if (kit.Count == 0) add("kit", "Camera kit", "fail", "Add cameras to the deployment.");
@@ -292,7 +350,9 @@ namespace CamWall.Nvr
                     foreach (var st in mode == "Both" ? new[] { "Main", "Sub" } : new[] { mode })
                         gbPerHour += EncoderPool.CapKbps(st, 0, 0, U.S(CamCfg(cam), "quality", "Normal"), "av1", 0) * 1000.0 / 8 * 3600 / 1e9;
             }
-            add("sd", "SD cards present, free space, recording on", "manual", "Check each camera's SD card (Profile G / vendor API checks come later).");
+            foreach (var k in kit.Where(RestroomArea))
+                add("restroom:" + U.S(k, "camera_id"), CamName(U.S(k, "camera_id")) + ": aimed away from restroom interiors", "manual", RestroomNotice);
+            SdPreflight(kit, add);   // Profile G or the vendor API where the camera answers; manual otherwise (SdFetch.cs)
             long start = U.L(d, "start_utc"), end = U.L(d, "end_utc");
             double hours = start > 0 && end > start ? (end - start) / 3600000.0 : 12;
             double needGb = gbPerHour * hours, freeGb = FreeBytes() / 1e9;
@@ -307,6 +367,8 @@ namespace CamWall.Nvr
             bool ai = S.Peers.OfKind("ai") != null;
             add("zones", "Zones drawn and AI scene description accepted", ai ? "manual" : "na", ai ? "Check in CamWall AI." : "No CamWall AI paired: motion events only.");
             add("accel", "Accelerator found and analysis load under 80%", ai ? "manual" : "na", ai ? "Check CamWall AI's Hardware page." : "No CamWall AI paired.");
+            var llm = LlmPreflight(add);   // CamWall AI's language model (Handoff.cs)
+            if (items.Count > 0 && (string)items[items.Count - 1]["key"] == "llm") { items[items.Count - 1]["llm"] = llm; items[items.Count - 1]["link"] = AiLlmPage(); }
             bool green = items.All(i => (string)i["state"] == "ok" || (string)i["state"] == "na" || i["waived"] != null);
             return new Dictionary<string, object> { { "ok", true }, { "deployment", id }, { "items", items }, { "allGreen", green }, { "nowUtc", Crypto.NowMs() } };
         }
@@ -339,9 +401,11 @@ namespace CamWall.Nvr
             if (U.S(d, "state") != "plan") return "This deployment is already closed.";
             var pf = Preflight(id);
             if (!(bool)pf["allGreen"] && !force) return "Preflight is not all green: fix or waive the remaining items (or start anyway with force).";
-            Db.Exec("UPDATE deployments SET state='running', started_utc=@p1 WHERE id=@p0", id, Crypto.NowMs());
-            Db.Audit(s.User, "deployment.start", new Dictionary<string, object> { { "deployment", id }, { "preflightGreen", pf["allGreen"] } });
+            string timeSource = HostTimeSource();
+            Db.Exec("UPDATE deployments SET state='running', started_utc=@p1, time_source=@p2 WHERE id=@p0", id, Crypto.NowMs(), timeSource);
+            Db.Audit(s.User, "deployment.start", new Dictionary<string, object> { { "deployment", id }, { "preflightGreen", pf["allGreen"] }, { "timeSource", timeSource } });
             Log("deployment " + id + " '" + U.S(d, "name") + "' started by " + s.User);
+            RecordLlm(s.User, id);
             Reconcile();
             return null;
         }
@@ -359,6 +423,7 @@ namespace CamWall.Nvr
                 Db.Exec("UPDATE deployments SET state='closed', closed_utc=@p1, end_utc=COALESCE(end_utc,@p1), started_utc=COALESCE(started_utc,start_utc,@p1) WHERE id=@p0", id, now);
                 Db.Audit(s.User, "deployment.close", new Dictionary<string, object> { { "deployment", id } });
                 Log("deployment " + id + " '" + U.S(d, "name") + "' closed by " + s.User);
+                RecordLlm(s.User, id);
                 Reconcile();   // kit cameras recorded only for the deployment stop
                 d = Db.Row("SELECT * FROM deployments WHERE id=@p0", id);
             }
@@ -366,6 +431,7 @@ namespace CamWall.Nvr
             var res = BuildEvidence(s, d, out err);
             if (res == null) return err;
             data = res;
+            if (st != "closed") StartShiftSummary(id, s.User);   // CamWall AI's shift summary, in the background (Contracts.cs)
             return null;
         }
 
@@ -402,10 +468,13 @@ namespace CamWall.Nvr
                 foreach (var o in Db.Query("SELECT * FROM clock_offsets WHERE camera_id=@p0 ORDER BY measured_utc", U.S(k, "camera_id")))
                     csv.Append(string.Join(",", U.S(o, "camera_id"), U.Iso(U.L(o, "measured_utc")), U.L(o, "offset_ms"), U.S(o, "method"), U.L(o, "interval_id"), U.S(o, "keeper"), U.L(o, "synced"), "\"" + (U.S(o, "tz") ?? "") + "\"")).Append('\n');
             File.WriteAllText(Path.Combine(work, "clock-offsets.csv"), csv.ToString());
-            string icsText, icsHtml;
-            Ics214(d, kit, events, notes, z, s.User, out icsText, out icsHtml);
+            string icsText, icsHtml; byte[] icsPdf;
+            Ics214(d, kit, events, notes, SummariesFor(id), z, s.User, out icsText, out icsHtml, out icsPdf);
             File.WriteAllText(Path.Combine(work, "ics214.txt"), icsText);
             File.WriteAllText(Path.Combine(work, "ics214.html"), icsHtml);
+            File.WriteAllBytes(Path.Combine(work, "ics214.pdf"), icsPdf);
+            File.WriteAllText(Path.Combine(work, "summaries.json"), U.Json.Serialize(SummariesFor(id)));
+            File.WriteAllText(Path.Combine(work, "imports.json"), U.Json.Serialize(Db.Query("SELECT * FROM imports WHERE deployment_id=@p0", id)));
             File.WriteAllText(Path.Combine(work, "report.json"), U.Json.Serialize(Report(id)));
 
             // manifest and checksums over every file
@@ -433,76 +502,142 @@ namespace CamWall.Nvr
             long now = Crypto.NowMs();
             long zipId = Db.Insert("INSERT INTO exports(deployment_id,kind,path,sha256,created_utc,created_by,start_utc,end_utc,bytes) VALUES(@p0,'evidence',@p1,@p2,@p3,@p4,@p5,@p6,@p7)", id, zip, zipSha, now, s.User, from, to, new FileInfo(zip).Length);
             // the ICS 214 draft also stays outside the zip, for the RACES officer to edit and sign
-            string htmlOut = Path.Combine(ExportDir, baseName + "-ics214.html"), txtOut = Path.Combine(ExportDir, baseName + "-ics214.txt");
-            File.Copy(Path.Combine(work, "ics214.html"), htmlOut, true); File.Copy(Path.Combine(work, "ics214.txt"), txtOut, true);
+            string htmlOut = Path.Combine(ExportDir, baseName + "-ics214.html"), txtOut = Path.Combine(ExportDir, baseName + "-ics214.txt"), pdfOut = Path.Combine(ExportDir, baseName + "-ics214.pdf");
+            File.Copy(Path.Combine(work, "ics214.html"), htmlOut, true); File.Copy(Path.Combine(work, "ics214.txt"), txtOut, true); File.Copy(Path.Combine(work, "ics214.pdf"), pdfOut, true);
             long htmlId = Db.Insert("INSERT INTO exports(deployment_id,kind,path,sha256,created_utc,created_by,bytes) VALUES(@p0,'ics214-html',@p1,@p2,@p3,@p4,@p5)", id, htmlOut, U.Sha256File(htmlOut), now, s.User, new FileInfo(htmlOut).Length);
             long txtId = Db.Insert("INSERT INTO exports(deployment_id,kind,path,sha256,created_utc,created_by,bytes) VALUES(@p0,'ics214-text',@p1,@p2,@p3,@p4,@p5)", id, txtOut, U.Sha256File(txtOut), now, s.User, new FileInfo(txtOut).Length);
+            long pdfId = Db.Insert("INSERT INTO exports(deployment_id,kind,path,sha256,created_utc,created_by,bytes) VALUES(@p0,'ics214-pdf',@p1,@p2,@p3,@p4,@p5)", id, pdfOut, U.Sha256File(pdfOut), now, s.User, new FileInfo(pdfOut).Length);
             try { Directory.Delete(work, true); } catch { }
             Db.Audit(s.User, "deployment.evidence", new Dictionary<string, object> { { "deployment", id }, { "export", zipId }, { "sha256", zipSha }, { "clips", clips.Count } });
             return new Dictionary<string, object> {
                 { "evidence", new Dictionary<string, object> { { "id", zipId }, { "url", "/api/exports/" + zipId + "/file" }, { "sha256", zipSha }, { "file", Path.GetFileName(zip) } } },
-                { "ics214Html", "/api/exports/" + htmlId + "/file" }, { "ics214Text", "/api/exports/" + txtId + "/file" }, { "clips", clips } };
+                { "ics214Html", "/api/exports/" + htmlId + "/file" }, { "ics214Text", "/api/exports/" + txtId + "/file" }, { "ics214Pdf", "/api/exports/" + pdfId + "/file" }, { "clips", clips } };
         }
 
-        // ICS 214 Activity Log draft: incident, operational period, resources (cameras and positions), and an activity
-        // log built from reviewed/escalated events and operator notes. For the RACES officer to review and sign.
-        void Ics214(Dictionary<string, object> d, List<Dictionary<string, object>> kit, List<Dictionary<string, object>> events, List<Dictionary<string, object>> notes,
-                    TimeZoneInfo z, string preparer, out string text, out string html)
+        // The clip re-encoded with the camera name and the NVR's time burned in (mode "utc", "local" or "both"). The
+        // segments are joined whole, drawn on, then trimmed to the requested times exactly. Each run of back-to-back
+        // segments gets its own clock (a gap starts a new run), so the time stays right across gaps. Local time is
+        // the deployment's time zone (else the camera's, else this computer's), with its UTC offset at the run's start.
+        string StampedExport(string cam, List<Dictionary<string, object>> segs, List<string> files, long from, long to, long dep, string mode, bool audio,
+                             string listFile, string outFile, out Dictionary<string, object> info, out ProcResult r)
         {
-            long from = U.L(d, "started_utc", U.L(d, "start_utc")), to = U.L(d, "closed_utc", U.L(d, "end_utc", Crypto.NowMs()));
-            var log = new List<KeyValuePair<long, string>>();
-            foreach (var e in events.Where(x => U.S(x, "review_state") == "Reviewed" || U.S(x, "review_state") == "Escalated"))
-                log.Add(new KeyValuePair<long, string>(U.L(e, "start_utc"), (U.S(e, "review_state") == "Escalated" ? "ESCALATED: " : "") + (U.S(e, "alert") ?? "event") +
-                        " (" + (U.S(e, "severity") ?? "-") + ") on " + CamName(U.S(e, "camera_id")) + ", event " + U.L(e, "id") + (U.S(e, "reviewer") != null ? ", reviewed by " + U.S(e, "reviewer") : "")));
-            foreach (var n in notes) log.Add(new KeyValuePair<long, string>(U.L(n, "utc"), "Note (" + U.S(n, "author") + "): " + U.S(n, "text")));
-            log.Add(new KeyValuePair<long, string>(from, "Deployment started; " + kit.Count + " camera(s) recording"));
-            log.Add(new KeyValuePair<long, string>(to, "Deployment closed"));
-            log = log.OrderBy(x => x.Key).ToList();
-            string tzName = z.Id;
-            string period = U.Local(from, z, "yyyy-MM-dd HH:mm") + " to " + U.Local(to, z, "yyyy-MM-dd HH:mm") + " (" + tzName + ")";
+            info = null; r = new ProcResult();
+            string font = StampFont();
+            if (font == null) return "No font was found for the stamp: set \"stampFont\" in config.json to a .ttf file.";
+            var list = new StringBuilder("ffconcat version 1.0\n");
+            foreach (var f in files) list.Append("file '").Append(f.Replace('\\', '/').Replace("'", "'\\''")).Append("'\n");
+            File.WriteAllText(listFile, list.ToString());
+            // runs on the joined file's clock: {clip start s, clip end s, UTC ms at clip start}
+            var runs = new List<double[]>();
+            var segClip = new List<double>();
+            double t = 0; long prevEnd = -1;
+            foreach (var sg in segs)
+            {
+                long a = U.L(sg, "start_utc"), e = U.L(sg, "end_utc");
+                double dur = (e - a) / 1000.0;
+                segClip.Add(t);
+                if (runs.Count == 0 || a - prevEnd > 1500) runs.Add(new double[] { t, t + dur, a });
+                else runs[runs.Count - 1][1] = t + dur;
+                t += dur; prevEnd = e;
+            }
+            if (runs.Count > 40) return "This span has " + runs.Count + " gaps, too many to stamp: export it without the stamp, or in shorter pieces.";
+            Func<long, double> clipOf = u =>
+            {
+                for (int i = 0; i < segs.Count; i++)
+                {
+                    long a = U.L(segs[i], "start_utc"), e = U.L(segs[i], "end_utc");
+                    if (u < a) return segClip[i];
+                    if (u < e) return segClip[i] + (u - a) / 1000.0;
+                }
+                return t;
+            };
+            double cs = clipOf(from), ce = clipOf(to);
+            var drow = dep > 0 ? Db.Row("SELECT tz FROM deployments WHERE id=@p0", dep) : null;
+            string tzId = U.S(drow, "tz") ?? U.S(Camera(cam), "tz");
+            var z = U.Zone(tzId);
+            int hgt = (int)Math.Max(240, segs.Max(x => U.L(x, "height")));
+            int size = Math.Max(14, hgt / 30);
+            var vf = new StringBuilder();
+            var temps = new List<string>();
+            for (int i = 0; i < runs.Count; i++)
+            {
+                double baseSec = runs[i][2] / 1000.0 - runs[i][0];   // UTC seconds at clip time 0, for this run
+                var lines = new List<string> { (CamName(cam) ?? cam).Replace("%", "%%") };
+                if (mode != "local") lines.Add("%{pts:gmtime:" + baseSec.ToString("0.###", U.Inv) + ":%Y-%m-%d %H\\:%M\\:%S} UTC");
+                if (mode != "utc")
+                {
+                    var off = z.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds((long)runs[i][2]).UtcDateTime);
+                    lines.Add("%{pts:gmtime:" + (baseSec + off.TotalSeconds).ToString("0.###", U.Inv) + ":%Y-%m-%d %H\\:%M\\:%S} (UTC" + (off < TimeSpan.Zero ? "-" : "+") + off.ToString("hh\\:mm", U.Inv) + ")");
+                }
+                string tf = outFile + ".stamp" + i + ".txt";
+                File.WriteAllText(tf, string.Join("\n", lines));
+                temps.Add(tf);
+                if (vf.Length > 0) vf.Append(',');
+                vf.Append("drawtext=fontfile=" + FilterPath(font) + ":textfile=" + FilterPath(tf) + ":expansion=normal:fontsize=" + size +
+                          ":fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6:line_spacing=4:x=12:y=12:enable='between(t," +
+                          runs[i][0].ToString("0.###", U.Inv) + "," + runs[i][1].ToString("0.###", U.Inv) + ")'");
+            }
+            string trim = "start=" + cs.ToString("0.###", U.Inv) + ":end=" + ce.ToString("0.###", U.Inv);
+            vf.Append(",trim=" + trim + ",setpts=PTS-STARTPTS");
+            string enc = Encoders.BestFor("h264") ?? "libx264";
+            int cap = EncoderPool.CapKbps("Main", (int)segs.Max(x => U.L(x, "width")), hgt, "High", "h264", 0);
+            r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin -f concat -safe 0 -i " + Ff.Q(listFile) + " -map 0:v:0 " + (audio ? "-map 0:a:0 " : "") +
+                       "-vf \"" + vf + "\" " + (audio ? "-af atrim=" + trim + ",asetpts=PTS-STARTPTS -c:a aac -b:a 64k " : "") +
+                       Encoders.Args(enc, "High", cap) + " -movflags +faststart -y " + Ff.Q(outFile), 1800000);
+            foreach (var f in temps) try { File.Delete(f); } catch { }
+            info = new Dictionary<string, object> { { "burnedIn", true }, { "cameraName", CamName(cam) }, { "time", mode }, { "timeZone", mode == "utc" ? "UTC" : z.Id },
+                { "encoder", enc }, { "runs", runs.Count }, { "note", "camera name and NVR time burned in; the clip was re-encoded (H.264)" } };
+            return null;
+        }
 
-            var t = new StringBuilder();
-            t.Append("ACTIVITY LOG (ICS 214) - DRAFT generated by CamWall NVR, review and sign before use\n\n");
-            t.Append("1. Incident Name: ").Append(U.S(d, "name")).Append('\n');
-            t.Append("2. Operational Period: ").Append(period).Append('\n');
-            t.Append("3. Name: ").Append(U.S(d, "races_contact") ?? "").Append("    4. ICS Position: RACES / camera monitoring    5. Home Agency: ").Append(U.S(d, "agency") ?? "").Append('\n');
-            t.Append("   Location: ").Append(U.S(d, "location") ?? "").Append("    Net control: ").Append(U.S(d, "net_control") ?? "").Append('\n');
-            t.Append("6. Resources Assigned:\n");
-            foreach (var k in kit) t.Append("   - ").Append(CamName(U.S(k, "camera_id"))).Append(" | position: ").Append(U.S(k, "position") ?? "-").Append(" | record: ").Append(RecordText(k)).Append('\n');
-            t.Append("7. Activity Log:\n");
-            foreach (var l in log) t.Append("   ").Append(U.Local(l.Key, z, "MM/dd HH:mm")).Append("  ").Append(l.Value).Append('\n');
-            t.Append("8. Prepared by: ").Append(preparer).Append("    Date/Time: ").Append(U.Local(Crypto.NowMs(), z, "yyyy-MM-dd HH:mm")).Append("    Signature: ______________\n");
-            text = t.ToString();
+        // a path inside a filter graph option: forward slashes, the drive colon escaped, quoted
+        static string FilterPath(string p) { return "'" + p.Replace('\\', '/').Replace(":", "\\:").Replace("'", "") + "'"; }
 
-            Func<string, string> H = WebUtility.HtmlEncode;
-            var h = new StringBuilder("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>ICS 214 - " + H(U.S(d, "name")) + "</title><style>" +
-                "body{font:13px Arial,sans-serif;margin:24px}table{border-collapse:collapse;width:100%;margin:6px 0}td,th{border:1px solid #333;padding:4px 6px;text-align:left;vertical-align:top}" +
-                "h1{font-size:18px}.draft{color:#a00}@media print{.draft{display:none}}</style></head><body>");
-            h.Append("<h1>ACTIVITY LOG (ICS 214)</h1><p class=\"draft\">Draft generated by CamWall NVR. Review, edit and sign before use. Print to PDF from the browser.</p>");
-            h.Append("<table><tr><th>1. Incident Name</th><td>" + H(U.S(d, "name")) + "</td><th>2. Operational Period</th><td>" + H(period) + "</td></tr>");
-            h.Append("<tr><th>3. Name</th><td contenteditable>" + H(U.S(d, "races_contact") ?? "") + "</td><th>4. ICS Position</th><td contenteditable>RACES / camera monitoring</td></tr>");
-            h.Append("<tr><th>5. Home Agency</th><td contenteditable>" + H(U.S(d, "agency") ?? "") + "</td><th>Location / Net control</th><td contenteditable>" + H((U.S(d, "location") ?? "") + " / " + (U.S(d, "net_control") ?? "")) + "</td></tr></table>");
-            h.Append("<h3>6. Resources Assigned</h3><table><tr><th>Name</th><th>ICS Position</th><th>Home Agency (and Unit)</th></tr>");
-            foreach (var k in kit) h.Append("<tr><td>" + H(CamName(U.S(k, "camera_id"))) + "</td><td>" + H(U.S(k, "position") ?? "") + "</td><td>Camera, record " + H(RecordText(k)) + "</td></tr>");
-            h.Append("</table><h3>7. Activity Log</h3><table><tr><th style=\"width:110px\">Date/Time</th><th>Notable Activities</th></tr>");
-            foreach (var l in log) h.Append("<tr><td>" + H(U.Local(l.Key, z, "MM/dd HH:mm")) + "</td><td contenteditable>" + H(l.Value) + "</td></tr>");
-            h.Append("</table><table><tr><th>8. Prepared by</th><td contenteditable>" + H(preparer) + "</td><th>Date/Time</th><td>" + H(U.Local(Crypto.NowMs(), z, "yyyy-MM-dd HH:mm")) + "</td><th>Signature</th><td style=\"width:160px\"></td></tr></table>");
-            h.Append("<p>ICS 214, Page 1</p></body></html>");
-            html = h.ToString();
+        string StampFont()
+        {
+            var c = new List<string>();
+            if (U.S(Cfg, "stampFont") != null) c.Add(U.S(Cfg, "stampFont"));
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+            if (!string.IsNullOrEmpty(win)) { c.Add(Path.Combine(win, "arial.ttf")); c.Add(Path.Combine(win, "segoeui.ttf")); }
+            c.AddRange(new[] { "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf" });
+            return c.FirstOrDefault(File.Exists);
+        }
+
+        // for an export's sidecar: the SD-card imports its footage came from, with how each file's time was found
+        List<object> ImportsFor(List<Dictionary<string, object>> segs)
+        {
+            var res = new List<object>();
+            foreach (var id in segs.Where(x => x["import_id"] != null).Select(x => U.L(x, "import_id")).Distinct())
+            {
+                var im = Db.Row("SELECT id, source, time_basis, tz, created_by, created_utc FROM imports WHERE id=@p0", id);
+                if (im == null) continue;
+                long a = segs.Min(x => U.L(x, "start_utc")), b = segs.Max(x => U.L(x, "end_utc"));
+                im["files"] = Db.Query("SELECT name, time_from, camera_local, offset_ms, interval_id, unverified, start_utc, end_utc, note FROM import_files WHERE import_id=@p0 AND end_utc>@p1 AND start_utc<@p2", id, a, b);
+                res.Add(im);
+            }
+            return res;
         }
 
         // Deployment report: kept after the recordings are deleted.
         Dictionary<string, object> Report(long id)
         {
             var d = Db.Row("SELECT * FROM deployments WHERE id=@p0", id);
+            // after the data was deleted from the NVR: the report as it stood then
+            if (d != null && U.L(d, "deleted_utc") > 0 && U.S(d, "report_json") != null)
+                try { var kept = U.Json.Deserialize<Dictionary<string, object>>(U.S(d, "report_json")); kept["ok"] = true; kept["deletedUtc"] = d["deleted_utc"]; return kept; } catch { }
             long from = U.L(d, "started_utc", U.L(d, "start_utc")), to = U.L(d, "closed_utc", U.L(d, "end_utc", Crypto.NowMs()));
             var kit = Db.Query("SELECT camera_id, position, record_mode FROM deployment_cameras WHERE deployment_id=@p0", id);
+            Dictionary<string, object> llmUsed = null;
+            try { if (U.S(d, "llm") != null) llmUsed = U.Json.Deserialize<Dictionary<string, object>>(U.S(d, "llm")); } catch { }
             double hours = 0;
             foreach (var k in kit)
                 hours += Db.Long("SELECT COALESCE(SUM(MIN(end_utc,@p2)-MAX(start_utc,@p1)),0) FROM segments WHERE camera_id=@p0 AND end_utc>@p1 AND start_utc<@p2", U.S(k, "camera_id"), from, to) / 3600000.0;
             return new Dictionary<string, object> {
                 { "ok", true }, { "deployment", d }, { "cameras", kit }, { "hoursRecorded", Math.Round(hours, 2) },
                 { "eventsBySeverity", Db.Query("SELECT severity, COUNT(*) n FROM events WHERE deployment_id=@p0 GROUP BY severity", id) },
+                { "jurisdiction", JurisdictionName(JurisdictionOf(d ?? new Dictionary<string, object>())) }, { "faceAck", FaceAckOf(d) }, { "llm", llmUsed },
+                { "usbExports", Db.Query("SELECT id, target, state, files, bytes, created_utc, created_by, finished_utc, manifest_sha256 FROM usb_exports WHERE deployment_id=@p0 ORDER BY id", id) },
                 { "faceSearch", U.S(d, "face_mode", "off") }, { "faceSearches", Db.Long("SELECT COUNT(*) FROM audit WHERE action LIKE 'search.face%' AND detail_json LIKE @p0", "%\"deployment\":" + id + "%") },
                 { "evidencePackages", Db.Query("SELECT id, created_utc, created_by, sha256 FROM exports WHERE deployment_id=@p0 AND kind='evidence'", id) },
                 { "deletedUtc", d == null ? null : d["deleted_utc"] } };

@@ -23,6 +23,24 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 - **CamWall AI: language model** ([docs/ai.md](docs/ai.md#language-model-event-descriptions-and-summaries)): short descriptions of Medium and High events and a summary every 5-60 minutes (default 15) from Strata, LM Studio, Ollama or any OpenAI-compatible server. **Find** detects servers on their default ports here and on listed computers. Cloud models (off-network servers, Ollama `:cloud` models) are refused unless an admin allows them. The NVR gets `POST /api/svc/summaries` and shows the summaries on the deployment page, and AI descriptions in its event list.
 - **CamWall NVR**: `POST /api/svc/audit` (CamWall AI's audit rows) and `GET /api/svc/deployment` (the running
   deployment and its government agency flag).
+- **CamWall NVR** ([docs/nvr.md](docs/nvr.md)):
+  - SD-card import from a folder or uploaded files. Start times come from Hikvision, Dahua/Amcrest and Reolink file
+    names or the container's time. The clock-offset log corrects them (interpolated, split at clock steps). Footage
+    outside every reading is marked "time unverified".
+  - Full-quality clips fetched from camera SD cards for Medium and High events: ONVIF Profile G replay, then Hikvision
+    ISAPI and Dahua playback, rate-capped per camera and run when the camera is quiet. The preflight's SD card check
+    is automatic where the camera answers.
+  - Mesh viewers get 640x360 playback (AV1 or H.264, 0.3-0.6 Mbit/s), with a Full quality button.
+  - Exports can burn in the camera name and NVR time. The ICS 214 comes as PDF and editable text as well as HTML.
+  - Sound per camera (`recordAudio`), recorded as Opus, played back, with a consent notice.
+  - GPS time source (NMEA serial or TCP, gpsd), shown in the header and used in preflight and the deployment log.
+  - Face recognition rules per deployment (Washington, California and others, other/none), with a stored
+    acknowledgement before face search is turned on. Restroom-area notice. Preflight item for CamWall AI's language
+    model; the model used goes into the log and report.
+  - Export to USB (all deployment data, every file checked by SHA-256), then delete the deployment's data from the
+    NVR, keeping its report.
+  - Contracts with CamWall AI: shift summary at close-out, `GET /api/svc/deployment-policy`, deletions reported
+    through `POST /api/svc/retention` (queued and retried), single-row `POST /api/svc/audit`, and a header Search link.
 
 - **Settings > Add-ons**: find add-ons with mDNS or by address, pair with an 8-character code, edit the address
   viewers open, unpair, and check and re-introduce. Pairing secrets are encrypted. Calls between installs are signed.

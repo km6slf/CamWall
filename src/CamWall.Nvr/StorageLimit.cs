@@ -220,8 +220,7 @@ namespace CamWall.Nvr
                 Log("storage: " + kv.Key + ": deleted " + kv.Value[0] + " segment(s), " + (kv.Value[1] / (1024 * 1024)) + " MB, " + U.Iso(kv.Value[2]) + " .. " + U.Iso(kv.Value[3]));
             }
             Db.Audit("system", action, summary);
-            var ai = S.Peers.OfKind("ai");
-            if (ai != null) ThreadPool.QueueUserWorkItem(_ => Svc.Call(ai, S.Peers.MyId, "POST", "/api/svc/retention", new Dictionary<string, object> { { "deletions", summary } }, 15000));
+            FlushDeletions("storage limit");   // CamWall AI is told (Contracts.cs)
         }
     }
 }
