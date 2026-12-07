@@ -201,7 +201,7 @@ async function loadStatus() {
   status = await api('/api/status');
   const s = status;
   $('hdrinfo').innerHTML = (s.user ? esc(s.user) + ' · ' : '') + (s.paired ? 'paired with ' + esc(s.camwall) : 'not paired') + (s.ai ? ' · CamWall AI' : ' · motion events') +
-    (s.deployment ? ' · <b>' + esc(s.deployment.name) + '</b>' : '') + '<br>time: ' + esc(s.hostTime) + ' · ' + s.recording + ' recording' + (s.devMode ? ' · DEV MODE' : '');
+    (s.deployment ? ' · <b>' + esc(s.deployment.name) + '</b>' : '') + '<br>time: ' + esc(s.hostTime) + ' · ' + s.recording + ' recording' + (s.freeGb != null ? ' · ' + s.freeGb + ' GB free' : '') + (s.devMode ? ' · DEV MODE' : '');
   $('diskwarn').textContent = s.diskWarning || '';
   $('diskwarn').classList.toggle('hidden', !s.diskWarning);
   return s;
@@ -602,9 +602,11 @@ setInterval(() => {
 async function loadDeps() {
   const d = await api('/api/deployments');
   const rows = d.deployments || [];
-  $('deptable').innerHTML = '<tr><th>Name</th><th>Location</th><th>Planned</th><th>State</th><th></th></tr>' + rows.map(x =>
+  const gbText = x => x.used_gb == null ? '<span class="dim">deleted</span>' : x.used_gb + ' GB' + (x.storage_gb ? ' of ' + x.storage_gb + ' GB' +
+    (x.used_gb >= 0.8 * x.storage_gb ? ' <span class="pf-warn">(' + Math.round(100 * x.used_gb / x.storage_gb) + '%)</span>' : '') : x.state === 'closed' ? '' : ' <span class="dim">(no limit)</span>');
+  $('deptable').innerHTML = '<tr><th>Name</th><th>Location</th><th>Planned</th><th>State</th><th>Storage used</th><th></th></tr>' + rows.map(x =>
     '<tr><td><a href="#" data-dep="' + x.id + '">' + esc(x.name) + '</a></td><td>' + esc(x.location) + '</td><td class="small">' + (x.start_utc ? fmtTime(x.start_utc) : '-') + ' → ' + (x.end_utc ? fmtTime(x.end_utc) : '-') +
-    '</td><td>' + esc(x.state) + (x.hold ? ' · hold' : '') + (x.deleted_utc ? ' · recordings deleted' : '') + '</td><td><button data-copy="' + x.id + '">Copy</button></td></tr>').join('');
+    '</td><td>' + esc(x.state) + (x.hold ? ' · hold' : '') + (x.deleted_utc ? ' · recordings deleted' : '') + '</td><td class="small">' + gbText(x) + '</td><td><button data-copy="' + x.id + '">Copy</button></td></tr>').join('');
 }
 $('deptable').onclick = async e => {
   if (e.target.dataset.dep) { e.preventDefault(); showDep(+e.target.dataset.dep); }
@@ -693,7 +695,18 @@ async function loadHardware() {
   const rec = (h.recorders || []).map(r => '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.stream) + '</td><td>' + esc(r.state) + '</td><td>' + esc(r.encoder) + (r.copyFallbackUntil ? ' (copy fallback)' : '') +
     '</td><td>' + esc(r.codec || '') + ' ' + (r.width ? r.width + 'x' + r.height : '') + '</td><td>' + r.segments + '</td><td>' + (r.lastEndUtc ? fmtTime(r.lastEndUtc) : '') + '</td><td class="dim small">' + esc(r.error) + '</td></tr>').join('');
   const off = (clock.offsets || []).map(o => '<tr><td>' + esc(o.camera_id) + '</td><td>' + o.offset_ms + ' ms</td><td>' + esc(o.method) + '</td><td>' + esc(o.keeper) + '</td><td>' + fmtTime(o.measured_utc) + '</td></tr>').join('');
-  $('statusbox').innerHTML = '<h3 style="margin-top:0">Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
+  const sg = h.storage || {}, usedPct = sg.totalGb ? Math.round(100 * (sg.totalGb - sg.freeGb) / sg.totalGb) : 0;
+  const storage = '<h3 style="margin-top:0">Storage</h3>' + (sg.warning ? '<p class="pf-warn small">' + esc(sg.warning) + '</p>' : '') +
+    '<p class="small">Recordings use <b>' + (sg.recordingsGb || 0) + ' GB</b> · drive ' + sg.freeGb + ' GB free of ' + sg.totalGb + ' GB (' + h.freePercent + '% free)</p>' +
+    '<div style="height:8px;background:#21262d;border-radius:4px;overflow:hidden;max-width:520px;margin-bottom:8px"><div style="height:100%;width:' + usedPct + '%;background:' +
+      (h.freePercent < 10 ? 'var(--bad,#e5484d)' : h.freePercent < 20 ? '#f08c2e' : '#4da3ff') + '"></div></div>' +
+    ((sg.running || []).length ? '<table><tr><th>Running deployment</th><th>Used</th><th>Limit</th><th>When full</th><th></th></tr>' + sg.running.map(d => '<tr><td>' + esc(d.name) + '</td><td>' + d.usedGb + ' GB</td><td>' +
+      (d.limitGb ? d.limitGb + ' GB (' + Math.round(100 * d.usedGb / d.limitGb) + '%)' : '<span class="pf-warn">none</span>') + '</td><td class="small">' +
+      esc(d.limitGb ? ({ stop: 'stop recording', oldest: 'delete oldest' })[d.whenFull] || 'delete lowest priority' : '') + '</td><td class="small dim">' + esc(d.state || '') + '</td></tr>').join('') + '</table>' : '') +
+    '<table><tr><th>Camera</th><th>Stream</th><th>Used</th><th>Pieces</th><th>Since</th></tr>' + ((sg.cameras || []).map(c => '<tr><td>' + esc(c.name) + '</td><td>' + esc(c.stream) + '</td><td>' + c.gb + ' GB</td><td>' + c.segments +
+      '</td><td class="small">' + (c.firstUtc ? fmtTime(c.firstUtc) : '') + '</td></tr>').join('') || '<tr><td class="dim" colspan="5">nothing recorded</td></tr>') + '</table>' +
+    (h.mainKeep && (h.mainKeep.kept || h.mainKeep.dropped) ? '<p class="small dim">Main stream around triggers: ' + h.mainKeep.kept + ' pieces kept, ' + h.mainKeep.dropped + ' deleted (' + h.mainKeep.mbFreed + ' MB saved), ' + h.mainKeep.waiting + ' waiting.</p>' : '');
+  $('statusbox').innerHTML = storage + '<h3>Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
     '<h3>Encoders</h3><p class="dim small">Probed ' + (h.encodersProbedUtc ? fmtTime(h.encodersProbedUtc) : 'not yet') + ' with 2 s of 1080p30 test video. Order: AV1 hardware, HEVC hardware, H.264 hardware, SVT-AV1 (CPU), then copy. ' +
     'NVENC session limit ' + ((h.sessionLimits || {}).nvenc || 8) + '.</p><table><tr><th>Encoder</th><th>Codec</th><th>Family</th><th>Status</th><th>Speed</th><th>Probe bitrate</th><th>In use</th><th></th></tr>' + enc + '</table>' +
     '<p class="small">Background AV1 archive: ' + esc(h.archive) + ' · copied segments waiting: ' + h.copySegmentsWaiting + '</p>' +

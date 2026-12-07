@@ -133,7 +133,8 @@ namespace CamWall.Nvr
             if (seg.Length == 1)
             {
                 if (method == "POST") { object data; string err = SaveDeployment(s, S.Parse(S.ReadBody(ctx)), out data); Reply(ctx, err, data); }
-                else S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "deployments", Db.Query("SELECT * FROM deployments ORDER BY id DESC") } });
+                else S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "deployments", Db.Query("SELECT * FROM deployments ORDER BY id DESC").Select(r =>
+                    { r["used_gb"] = r["deleted_utc"] == null ? (object)Math.Round(DeploymentBytes(U.L(r, "id")) / 1e9, 2) : null; return (object)r; }).ToList() } });
                 return;
             }
             long id; if (!long.TryParse(seg[1], out id) || Db.Row("SELECT id FROM deployments WHERE id=@p0", id) == null) { S.WriteJson(ctx, 404, AddonServer.Err("no such deployment")); return; }

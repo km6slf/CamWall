@@ -143,7 +143,23 @@ namespace CamWall.Nvr
                 { "mainKeep", new Dictionary<string, object> { { "kept", HeldKept }, { "dropped", HeldDropped }, { "mbFreed", HeldBytesDropped / 1048576 },
                     { "waiting", Db.Long("SELECT COUNT(*) FROM segments WHERE held=1") } } },
                 { "copySegmentsWaiting", Db.Long("SELECT COUNT(*) FROM segments WHERE encoder='copy' AND transcoded=0 AND COALESCE(codec,'')<>'av1'") },
-                { "clock", ClockStatus }, { "segmentSeconds", SegmentSeconds }, { "recordings", RecDir }, { "freePercent", Math.Round(FreePercent(), 1) } };
+                { "clock", ClockStatus }, { "segmentSeconds", SegmentSeconds }, { "recordings", RecDir }, { "freePercent", Math.Round(FreePercent(), 1) },
+                { "storage", StorageSummary() } };
+        }
+
+        // what the recordings use, per camera and stream, against the drive
+        Dictionary<string, object> StorageSummary()
+        {
+            var cams = Db.Query("SELECT camera_id, stream, COUNT(*) n, SUM(bytes) bytes, MIN(start_utc) first FROM segments GROUP BY camera_id, stream ORDER BY SUM(bytes) DESC")
+                         .Select(r => (object)new Dictionary<string, object> { { "camera", r["camera_id"] }, { "name", CamName(U.S(r, "camera_id")) }, { "stream", r["stream"] },
+                             { "gb", Math.Round(U.L(r, "bytes") / 1e9, 2) }, { "segments", r["n"] }, { "firstUtc", r["first"] } }).ToList();
+            var deps = Db.Query("SELECT id, name, storage_gb, when_full FROM deployments WHERE state='running'")
+                         .Select(d => (object)new Dictionary<string, object> { { "id", d["id"] }, { "name", d["name"] }, { "usedGb", Math.Round(DeploymentBytes(U.L(d, "id")) / 1e9, 2) },
+                             { "limitGb", d["storage_gb"] }, { "whenFull", d["when_full"] }, { "state", LimitState(U.L(d, "id")) } }).ToList();
+            long free = FreeBytes(), total = TotalBytes(RecDir);
+            return new Dictionary<string, object> {
+                { "recordingsGb", Math.Round(Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments") / 1e9, 2) }, { "freeGb", Math.Round(free / 1e9, 1) },
+                { "totalGb", Math.Round(total / 1e9, 1) }, { "cameras", cams }, { "running", deps }, { "warning", StorageWarning ?? DiskWarning } };
         }
 
         Dictionary<string, object> CamerasApi()
