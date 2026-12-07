@@ -1,5 +1,87 @@
 # Changelog
 
+## 2.2.0
+
+Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
+
+- **Face watch** ("Watch for a person", [docs/face-watch.md](docs/face-watch.md)), for users with *face search*:
+  - Start a watch from a photo, or from a face picked out of a camera's picture, with a label, purpose and basis.
+    CamWall passes the photo to CamWall AI and doesn't keep it.
+  - CamWall AI checks the photo (one face, at least 64 px, roughly frontal, sharp) and keeps only the encrypted SFace
+    embedding and a thumbnail.
+  - A deployment run for a government agency (the NVR deployment's flag, or the AI's site setting, default yes)
+    refuses a watch without a basis, and refuses consent as a basis.
+  - While a watch is active, the face watch cameras' main streams are checked at 2 fps, inside tracked people only.
+  - Possible matches show in a banner with a sound, to face search users only: both pictures, the score, the camera
+    and a link to the live tile. Operators mark each one Confirmed or Not this person.
+  - Watches end after 12 hours (an admin can renew once), when ended or found, or with the NVR deployment. The face
+    data is then deleted.
+  - Every step goes to the AI's audit log and the NVR's.
+  - The match threshold (default 0.45) is an admin setting.
+- **CamWall AI**: YuNet and SFace face models (OpenCV Zoo; MIT and Apache-2.0) are fetched by `tools/get-models`
+  with SHA-256 checks. They run on ONNX Runtime (CPU).
+- **CamWall NVR**: `POST /api/svc/audit` (CamWall AI's audit rows) and `GET /api/svc/deployment` (the running
+  deployment and its government agency flag).
+
+- **Settings > Add-ons**: find add-ons with mDNS or by address, pair with an 8-character code, edit the address
+  viewers open, unpair, and check and re-introduce. Pairing secrets are encrypted. Calls between installs are signed.
+- **Service API** for add-ons: cameras (`?since=`, with a version that changes on every camera change), the
+  account copy (LAN only), the clock offset log, peers, sign-on tokens, events, clock readings and relays.
+- **Permissions**: *view recordings*, *export clips*, *face search*, *manage deployments* and *manage analysis*, set
+  in the user editor. Admins have them all. They are copied to the add-ons and carried in sign-on tokens.
+- **Record with NVR** per camera, with a choice of stream: Sub (default), Main, Both or SD card only. Shown when an
+  NVR is paired.
+- **Recordings** in the tile menu, the full-screen view and `/?cam=` links. Each opens the NVR at that camera and
+  time, signed in, for users with *view recordings*.
+- **Events** from the add-ons: a tile badge for 24 hours, and a banner for High events.
+- **Clock keeper**: while the NVR is reachable, it keeps camera clocks and CamWall shows its readings. CamWall takes
+  the job back after 15 minutes without contact.
+- **Live video**:
+  - Encodes once per camera, codec and tier, with the best codec this computer encodes and the browser decodes
+    (AV1, then H.265, then H.264).
+  - At startup an encoder test measures speed and delay. The results appear in Settings, which also has **Test
+    encoders again**.
+  - Encodes are spread over NVENC, Quick Sync, AMF and software. Every encoder uses low-latency settings.
+  - AV1 is skipped if it adds more than 500 ms over H.264.
+  - Mesh viewers get a 640x360 tier and can switch to **Full quality**.
+  - A global codec choice (Auto / AV1 / H.265 / H.264 / Original) and a per-camera override.
+- **Live video through the NVR**: a camera can be watched through the NVR's relay, so its stream crosses the radio
+  once. CamWall copies a variant the NVR already encodes when it fits.
+- **CamWall relays** (`/api/svc/relays`): add-ons can use CamWall's camera connection. The stream is passed through
+  without re-encoding, with signed 5-minute URLs. LAN only by default.
+- **AI overlays**: CamWall AI's boxes, zones and alerts drawn over live tiles. Viewers turn them on per browser and
+  admins can turn them off per camera. CamWall holds one subscription per camera and shares it with every viewer.
+  Mesh viewers get at most 2 updates a second.
+- **Fix**: add-ons introduced to each other now get matching pair secrets.
+- **Add-on discovery**: the NVR and CamWall AI announce themselves over mDNS (`_camwall-nvr._tcp`,
+  `_camwall-ai._tcp`). **Find add-ons on this network** lists them with their version and whether they are paired.
+- **Faster first sync**: an add-on pulls the camera list and accounts right after pairing and after an
+  introduction, without waiting up to a minute.
+- **Sign-in on the add-ons**: users can sign in to the NVR and CamWall AI directly with their CamWall name and
+  password, checked against the add-on's encrypted account copy (5 failures lock that name for 2 minutes). A
+  Recordings link signs in once: opening the same link again is refused.
+- The camera list for add-ons carries `deviceUrl` (the ONVIF device address), so the NVR keeps clocks on cameras
+  whose ONVIF service is not at the default path.
+- Shared code for CamWall and both add-ons: ffmpeg discovery, ONVIF clock read and set, mDNS, and cleanup of
+  ffmpeg child processes (a Windows job object, and a pid file swept at the next start on Linux and macOS), so no
+  ffmpeg is left running after a crash.
+- **Packaging**: installers and packages for the add-ons (`CamWallNVR-<v>-windows-x64-setup.exe`,
+  `CamWallAI-<v>-windows-x64-setup.exe`, `.deb`, tarballs, Docker), built from `packaging/` with
+  `-Product NVR|AI|All` or `nvr|ai|all`. See [docs/nvr.md](docs/nvr.md), [docs/ai.md](docs/ai.md) and
+  [docs/building.md](docs/building.md).
+
+## CamWall NVR 0.1.0 and CamWall AI 1.0.0
+
+First releases of the add-ons, for CamWall 2.2 ([docs/nvr.md](docs/nvr.md), [docs/ai.md](docs/ai.md)).
+
+- **NVR**: records in AV1 (hardware first) in 10-second segments, with a timeline, playback, clip export, notes,
+  deployments with an evidence package, retention and a disk guard. Keeps camera clocks while paired. Offers
+  relays of each recorded camera, and the camera's own stream, to CamWall and CamWall AI. A new viewer of a relay
+  starts at the last keyframe, so the picture appears at once.
+- **AI**: YOLOX-S detection on a MemryX MX3 or ONNX Runtime, tracking, and the *Event space* and *Restroom area*
+  profiles with zones. Events go to CamWall's wall and the NVR's timeline, and live overlays go to CamWall. Video
+  comes from the NVR's relay, else CamWall's relay, else the camera, and the AI switches over by itself.
+
 ## 2.1.0
 
 Camera clocks and time ([docs/time.md](docs/time.md)).

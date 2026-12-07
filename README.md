@@ -37,23 +37,24 @@ Runs on **Windows 10/11, Linux (x64 and ARM64, including Raspberry Pi) and macOS
 
 ## Download
 
-**New in 2.1:** camera clock sync. CamWall shows how far each camera's clock is off and sets it right, can act as a
-time server for cameras, and keeps a log of camera clock offsets. See [Time and camera clocks](docs/time.md) and the
-[changelog](CHANGELOG.md). To upgrade, install the new version over the old one: settings, cameras and accounts are kept.
+**New in 2.2:** add-ons. CamWall can pair with **CamWall NVR**, which records and plays back, and **CamWall AI**,
+which raises events, draws overlays and searches. You pair them in Settings > Add-ons, and CamWall stays the hub
+for cameras and accounts. Live video now uses the best codec your hardware encodes (AV1 where possible) and has a
+small tier for mesh viewers. See [Add-ons](docs/addons.md) and the [changelog](CHANGELOG.md). To upgrade, install the new version over the old one: settings, cameras and accounts are kept.
 
 Get the files from the **[latest release](https://github.com/km6slf/CamWall/releases/latest)**. Every download
 is self-contained: no .NET or other runtime to install first (ffmpeg, for video, is optional and separate).
 
 | File | For | What it is |
 |---|---|---|
-| `CamWall-2.1.0-windows-x64-setup.exe` | Windows 10 (1809+) / 11, 64-bit | **Installer.** Runs CamWall as a Windows service, sets up the firewall rule and network helper, adds Start menu shortcuts, and can install ffmpeg. Recommended for Windows. |
-| `CamWall-2.1.0-windows-x64-portable.zip` | Windows 10 / 11, 64-bit | **Portable copy**, no installation: unzip anywhere (even a USB stick) and run `CamWall.cmd`. Runs while you're logged in. |
-| `camwall_2.1.0_amd64.deb` | Debian 11+, Ubuntu 20.04+, Linux Mint (x64 PCs) | **Debian package**: installs the `camwall` service, account and firewall helper. |
-| `camwall_2.1.0_arm64.deb` | Raspberry Pi OS 64-bit (Pi 4/5), Ubuntu/Debian on ARM64 | The same for ARM64 boards. |
-| `camwall-2.1.0-linux-x64.tar.gz` | Other x64 Linux with systemd (Fedora, RHEL/Alma/Rocky, Arch...) | **Tarball** with `install.sh`, which does what the .deb does. |
-| `camwall-2.1.0-linux-arm64.tar.gz` | Other ARM64 Linux with systemd | The same for ARM64. |
-| `camwall-2.1.0-macos-arm64.tar.gz` | macOS 14+ on Apple silicon (M1 and later) | **Tarball** with `install.sh` (background service via launchd). Not yet tested on a Mac. |
-| `camwall-2.1.0-macos-x64.tar.gz` | macOS 14+ on Intel Macs | The same for Intel Macs. Not yet tested on a Mac. |
+| `CamWall-2.2.0-windows-x64-setup.exe` | Windows 10 (1809+) / 11, 64-bit | **Installer.** Runs CamWall as a Windows service, sets up the firewall rule and network helper, adds Start menu shortcuts, and can install ffmpeg. Recommended for Windows. |
+| `CamWall-2.2.0-windows-x64-portable.zip` | Windows 10 / 11, 64-bit | **Portable copy**, no installation: unzip anywhere (even a USB stick) and run `CamWall.cmd`. Runs while you're logged in. |
+| `camwall_2.2.0_amd64.deb` | Debian 11+, Ubuntu 20.04+, Linux Mint (x64 PCs) | **Debian package**: installs the `camwall` service, account and firewall helper. |
+| `camwall_2.2.0_arm64.deb` | Raspberry Pi OS 64-bit (Pi 4/5), Ubuntu/Debian on ARM64 | The same for ARM64 boards. |
+| `camwall-2.2.0-linux-x64.tar.gz` | Other x64 Linux with systemd (Fedora, RHEL/Alma/Rocky, Arch...) | **Tarball** with `install.sh`, which does what the .deb does. |
+| `camwall-2.2.0-linux-arm64.tar.gz` | Other ARM64 Linux with systemd | The same for ARM64. |
+| `camwall-2.2.0-macos-arm64.tar.gz` | macOS 14+ on Apple silicon (M1 and later) | **Tarball** with `install.sh` (background service via launchd). Not yet tested on a Mac. |
+| `camwall-2.2.0-macos-x64.tar.gz` | macOS 14+ on Intel Macs | The same for Intel Macs. Not yet tested on a Mac. |
 | `SHA256SUMS.txt` | all | Checksums to verify the downloads (`sha256sum -c SHA256SUMS.txt`, or `Get-FileHash` on Windows). |
 
 Not sure which Linux file? Run `uname -m`: `x86_64` means x64, `aarch64` means ARM64. (32-bit Raspberry Pi OS
@@ -63,11 +64,11 @@ isn't supported.)
 
 | System | Install |
 |---|---|
-| **Windows** | Run `CamWall-2.1.0-windows-x64-setup.exe` ([details](docs/install-windows.md)) |
+| **Windows** | Run `CamWall-2.2.0-windows-x64-setup.exe` ([details](docs/install-windows.md)) |
 | **Windows, no install** | Unzip the portable zip, run `CamWall.cmd` |
-| **Debian / Ubuntu / Raspberry Pi OS** | `sudo apt install ./camwall_2.1.0_amd64.deb` (or `_arm64.deb`) ([details](docs/install-linux.md)) |
-| **Other Linux** | `tar xzf camwall-2.1.0-linux-x64.tar.gz && cd camwall-2.1.0-linux-x64 && sudo ./install.sh` |
-| **macOS** | `tar xzf camwall-2.1.0-macos-arm64.tar.gz && cd camwall-2.1.0-macos-arm64 && sudo ./install.sh` ([details](docs/install-macos.md)) |
+| **Debian / Ubuntu / Raspberry Pi OS** | `sudo apt install ./camwall_2.2.0_amd64.deb` (or `_arm64.deb`) ([details](docs/install-linux.md)) |
+| **Other Linux** | `tar xzf camwall-2.2.0-linux-x64.tar.gz && cd camwall-2.2.0-linux-x64 && sudo ./install.sh` |
+| **macOS** | `tar xzf camwall-2.2.0-macos-arm64.tar.gz && cd camwall-2.2.0-macos-arm64 && sudo ./install.sh` ([details](docs/install-macos.md)) |
 | **Docker** | see [Docker](#docker) below |
 
 Then open **http://localhost:8088/** on that computer, create the admin account (Settings > Users), and add
@@ -102,12 +103,29 @@ Open `http://<host address>:8088/` and log in. Or with Docker Compose: save
 
 More in [docs/install-docker.md](docs/install-docker.md).
 
+## Add-ons
+
+CamWall 2.2 pairs with two optional add-ons. Each is a separate install, on the same computer or another one:
+
+- **[CamWall NVR](docs/nvr.md)** records cameras, AV1 in hardware where it can, and plays them back on a
+  timeline. It exports clips, runs deployments, and keeps the camera clocks while it is paired.
+- **[CamWall AI](docs/ai.md)** detects and tracks people with a MemryX MX3 or ONNX Runtime. It raises events
+  (fallen person, group running, someone behind the units, ...) and draws live overlays on CamWall's tiles. With
+  [face watch](docs/face-watch.md), users with *face search* can watch entrance cameras for one person, such as a
+  missing child at an event, and confirm each possible match.
+
+CamWall stays the hub for cameras and accounts. Pair the add-ons in **Settings > Add-ons**. See
+[Add-ons](docs/addons.md) for pairing, permissions, relays and what crosses a radio link.
+
 ## Documentation
 
 - [System requirements and permissions](docs/requirements.md): what CamWall needs and every privilege it uses
 - Installing: [Windows](docs/install-windows.md) · [Linux](docs/install-linux.md) · [macOS](docs/install-macos.md) · [Docker](docs/install-docker.md)
 - [Using CamWall on an AREDN mesh](docs/aredn.md): placement, bandwidth, advertised services, Part 97
 - [Time and camera clocks](docs/time.md): clock sync, time server, offline time, the offset log
+- [Add-ons: CamWall NVR and CamWall AI](docs/addons.md): pairing, permissions, recordings, relays, AI overlays
+- [CamWall NVR](docs/nvr.md) and [CamWall AI](docs/ai.md): install, requirements, ports, permissions
+- [Face watch](docs/face-watch.md): watching for a missing person with CamWall AI, its limits, and the legal notes
 - [Configuration reference](docs/configuration.md)
 - [Security](docs/security.md)
 - [Troubleshooting](docs/troubleshooting.md)

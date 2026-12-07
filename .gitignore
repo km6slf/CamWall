@@ -10,3 +10,16 @@ data/
 config.json
 !config.example.json
 *.log
+# CamWall AI: native build output and model files (fetched by src/CamWall.Ai/tools/get-models, never committed)
+native/memx-shim/build/
+src/CamWall.Ai/models/**/*.onnx
+src/CamWall.Ai/models/**/*.dfp
+src/CamWall.Ai/models/**/*.part
+src/CamWall.Ai/models/LICENSE-YOLOX.txt
+!src/CamWall.Ai/models/README.md
+
+# certificates and private keys (CamWall makes its own at runtime under data/)
+*.key
+*.crt
+*.pem
+*.pfx
