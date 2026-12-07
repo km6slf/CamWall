@@ -291,8 +291,8 @@
             <label class="check"><input type="checkbox" name="prof" value="Domain"> Domain (work networks)</label>
             <label class="check"><input type="checkbox" name="prof" value="Public"> Public <span class="muted">(caf&eacute;s, hotels: not recommended)</span></label>
           </div>
-          <label style="max-width:160px">Port <input id="netPort" type="number" min="1" max="65535"></label>
         </div>
+        <label style="max-width:160px" title="The web port CamWall answers on. If another program holds it when CamWall starts, CamWall uses a free port 10 above it until you choose another.">Port <input id="netPort" type="number" min="1" max="65535"></label>
         <div><button class="btn primary">Save</button></div>
       </form>
       <div class="msg" id="accessMsg"></div>
@@ -826,7 +826,8 @@ let accessDirty = false;
 function renderAccess() {
   const n = S.network, all = /\/\/[+*]/.test(S.listenUrl);
   $('listenInfo').innerHTML = 'CamWall is answering at <span class="mono">' + esc(S.listenUrl.replace(/\/\/[+*]/, '//<all addresses>')) + '</span>' +
-    (all ? '. Other devices use this computer\'s address, e.g. <span class="mono">' + esc(location.protocol + '//' + location.hostname + ':' + n.port + '/') + '</span>.' : ' (this computer only).');
+    (all ? '. Other devices use this computer\'s address, e.g. <span class="mono">' + esc(location.protocol + '//' + location.hostname + ':' + (S.runPort || n.port) + '/') + '</span>.' : ' (this computer only).') +
+    (S.portNote ? '<br><span style="color:var(--bad)">Port: ' + esc(S.portNote) + '</span>' : '') + ' Paired add-ons are told when CamWall\'s port changes.';
   if (accessDirty) return;   // don't overwrite what the admin is editing
   const f = $('accessForm');
   f.querySelectorAll('[name=access]').forEach(r => r.checked = r.value === n.access);

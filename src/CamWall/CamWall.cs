@@ -106,7 +106,13 @@ namespace CamWall
         static string AppDir;
         public static readonly string Version = typeof(Server).Assembly.GetName().Version.ToString(3);
         public static bool ListenAll { get { return NetAccess != "local"; } }
-        public static int Port { get { return NetPort; } }
+        public static int Port { get { return RunPort; } }
+        // The port this run listens on: Settings > Network's port, or a free one near it when another program holds it
+        // (Ports.Choose); PortNote says why. PortHistory: the ports CamWall ran on, sent with introductions so add-ons
+        // move their address for CamWall only from one of those.
+        static int RunPort = 8088;
+        static string PortNote;
+        static List<int> PortHistory = new List<int>();
         public static void Stop() { Running = false; StopAllVideo(); }
         static volatile bool Running = true;
 
@@ -145,8 +151,12 @@ namespace CamWall
             LoadState();
             LoadPeers();
             InitVideo();
-            ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + NetPort + "/";
-            BrowserUrl = "http://localhost:" + NetPort + "/";
+            string pn;
+            RunPort = Ports.Choose(NetPort, p => { string r = Ports.Probe(p, "/api/me"); return r != null && r.Contains("\"authRequired\""); }, Log, out pn);
+            PortNote = pn;
+            PortHistory = Ports.Record(DataDir, RunPort);
+            ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + RunPort + "/";
+            BrowserUrl = "http://localhost:" + RunPort + "/";
             Log("web interface on " + ListenUrl.Replace("+", "<all addresses>") + " - open " + BrowserUrl);
             InitMdns();
             AutoApplyNetwork();

@@ -50,6 +50,36 @@ pair. The secret is derived from a key that only CamWall holds, so both sides ge
 can then call each other directly. When you unpair one, the other forgets it at the next check, which happens
 every 60 seconds.
 
+## Web ports
+
+| Program | Usual port | Where to change it |
+|---|---|---|
+| CamWall | 8088 | Settings > Network > Port |
+| CamWall NVR | 8089 | Status tab > Web port (admins) |
+| CamWall AI | 8090 | Overview, under Pairing > Web port (admins) |
+
+A changed port takes effect after a restart; the add-ons' screens offer a **Restart now** button. A Windows service,
+the systemd unit or the run script starts the program again; a program started by hand must be started again by hand.
+The add-ons keep the port in their `config.json` (`"port"`).
+
+**When another program holds the port.** At start, each program checks its port. If another program holds it, the
+program runs on the next free port 10 above it (8088 -> 8098, 8089 -> 8099, 8090 -> 8100, then +20, +30...) and its
+settings screen says so. If the port is held by another copy of the same program, the start fails as before, so two
+copies never run on one data folder.
+
+**The others follow.** When a program's port changes:
+- An add-on tells CamWall its new port, and CamWall tells the other add-ons in its next introduction.
+- CamWall tells each add-on its new port in its introductions.
+- If both moved while they couldn't reach each other, each one looks for the other on the ports it ran on before and
+  on the usual ports and their fallbacks, every 5 minutes. A signed answer proves it found the right one.
+
+An address is moved only when its port is one the program ran on, so a hand-set address (a proxy or a port forward)
+is left alone.
+
+**Firewall.** On Windows, the add-ons' firewall rules are tied to the program, not to a port, so a new port works on
+the LAN at once. CamWall's own rule follows its Network settings (the network helper updates it). On Linux and macOS,
+use ports 1024 and above. With Docker, change the published port in the compose file as well.
+
 ## What the add-ons get from CamWall
 
 | Data | When | Sent across a routed link (for example an AREDN RF hop)? |

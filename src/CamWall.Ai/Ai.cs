@@ -1,4 +1,4 @@
-// CamWall AI - the service: wires CamWall.Core's AddonServer to the analysis pipeline, ai.db and the web pages.
+﻿// CamWall AI - the service: wires CamWall.Core's AddonServer to the analysis pipeline, ai.db and the web pages.
 //
 // MILESTONE scope (CamWall AI 1.0, see the spec): MemryX and ONNX Runtime detection, ByteTrack tracking, the Event
 // space and Restroom area profiles, live alerts to CamWall, events to the NVR when paired. Search, face search and
@@ -114,7 +114,7 @@ namespace CamWall.Ai
             if (!string.Equals(Cfg(a.config, "mdns"), "false", StringComparison.OrdinalIgnoreCase)) a.S.Advertise(Program.VersionText, Cfg(a.config, "mdnsName"));
             new Thread(a.Supervise) { IsBackground = true, Name = "supervisor" }.Start();
             new Thread(a.RelayLoop) { IsBackground = true, Name = "relays" }.Start();
-            a.Log("CamWall AI " + Program.VersionText + " starting on port " + port + (a.S.Peers.CamWall() == null ? " (not yet paired with CamWall)" : "") +
+            a.Log("CamWall AI " + Program.VersionText + " starting on port " + a.S.Port + (a.S.Peers.CamWall() == null ? " (not yet paired with CamWall)" : "") +
                   ", detector: " + (a.Backend == null ? "none" : a.Backend.Name));
             return a;
         }

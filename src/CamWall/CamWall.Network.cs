@@ -198,7 +198,7 @@ namespace CamWall
         // ------------------------------------------------------------ what the OS currently has (no admin rights needed)
         static Dictionary<string, object> NetworkStatus()
         {
-            var st = new Dictionary<string, object> { { "platform", PlatformName }, { "listening", ListenUrl } };
+            var st = new Dictionary<string, object> { { "platform", PlatformName }, { "listening", ListenUrl }, { "runPort", RunPort }, { "portNote", PortNote } };
             int exit;
             if (OperatingSystem.IsWindows())
             {
@@ -247,6 +247,7 @@ namespace CamWall
             if (access != "local" && access != "network") return "Unknown access choice.";
             int port = I(b, "port", NetPort);
             if (port < 1 || port > 65535) return "Port must be between 1 and 65535.";
+            if (port != RunPort && !Ports.Free(port)) return "Port " + port + " is already in use by another program on this computer.";
             var allowed = new List<string>();
             foreach (var c in L(b, "allowed", NetAllowed.ToArray()))
             {
@@ -263,7 +264,7 @@ namespace CamWall
             if (OperatingSystem.IsWindows() && access == "network" && profiles.Count == 0) return "Choose at least one network type.";
             if (!AllowedBy(requester, access, allowed) && !B(b, "lockMeOut", false))
                 return "This would lock out your own connection (from " + requester + "). Include your network, or make this change on the CamWall computer.";
-            bool restart = access != NetAccess || port != NetPort;
+            bool restart = access != NetAccess || port != RunPort;
             NetAccess = access; NetPort = port; NetAllowed = allowed; NetProfiles = profiles.Count > 0 ? profiles : new List<string> { "Private" }; NetConfigured = true;
             SaveSettings();
             Log("network options saved: " + (access == "local" ? "this computer only" : "port " + port + ", allowed " +

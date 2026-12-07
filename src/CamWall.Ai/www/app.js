@@ -245,6 +245,33 @@ $("#pSave").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- pairing
+// ---- web port (admins): GET/POST /api/addon/port
+async function portPanel(box) {
+  let r; try { r = await (await fetch('/api/addon/port')).json(); } catch (e) { return; }
+  if (!r.ok) { box.innerHTML = ''; return; }
+  const esc2 = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  box.innerHTML = '<h3>Web port</h3><p class="small">Answering on port <b>' + r.port + '</b>' + (r.configured !== r.port ? ' (set: ' + r.configured + ')' : '') + '. Usual port: ' + r.usual + '.' +
+    (r.note ? '<br><span style="color:#e0a040">' + esc2(r.note) + '</span>' : '') +
+    '<br>Change it if another program needs this port. CamWall and the other add-ons are told the new port when this restarts.</p>' +
+    '<label>Port <input type="number" min="1" max="65535" value="' + r.configured + '" data-portin style="width:90px"></label> <button data-portsave>Save</button>' +
+    (r.restartNeeded ? ' <button data-portrestart>Restart now to use port ' + r.configured + '</button>' : '') + ' <span class="small" data-portmsg></span>';
+  const msg = t => box.querySelector('[data-portmsg]').textContent = t;
+  box.querySelector('[data-portsave]').onclick = async () => {
+    const x = await (await fetch('/api/addon/port', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: box.querySelector('[data-portin]').value }) })).json();
+    if (!x.ok) { msg(x.error || 'Failed'); return; }
+    await portPanel(box); msg('Saved. It takes effect after a restart.');
+  };
+  const rb = box.querySelector('[data-portrestart]');
+  if (rb) rb.onclick = async () => {
+    await fetch('/api/addon/port', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ restart: true }) });
+    const p = r.configured;
+    msg('Restarting... this page moves to port ' + p + ' when it answers.');
+    const url = location.protocol + '//' + location.hostname + ':' + p + location.pathname;
+    for (let i = 0; i < 40; i++) { await new Promise(z => setTimeout(z, 1500)); try { await fetch(url.replace(/\/?$/, '') + '/api/me', { mode: 'no-cors' }); location.href = url; return; } catch (e) { } }
+    msg('It did not come back on port ' + p + '. If it runs as a service it restarts by itself; otherwise start it again.');
+  };
+}
+portPanel(document.getElementById("portBox"));
 $("#pairBtn").onclick = async () => {
   const r = await fetch("/api/pair/code").then(r => r.json());
   $("#pairCode").textContent = r.ok ? r.code + " (valid 5 minutes)" : r.error;

@@ -41,6 +41,11 @@ namespace CamWall
         public CamWallClient CamWall;
         public string AppDir, DataDir, Home, Kind, Product, ViewerUrl;
         public int Port;
+        public int ConfiguredPort;            // the port asked for (config.json "port"); Port differs when that one was taken
+        public string PortNote;               // why Port isn't ConfiguredPort, for the settings screen
+        public List<int> PortHistory = new List<int>();   // ports this add-on ran on, newest first (data/ports.json)
+        volatile bool addressAnnounced;
+        long lastFindMs = -10 * 60000;
         public Action<string> Log = msg => Console.Error.WriteLine(msg);
         readonly JsonCompat Json = new JsonCompat();
         byte[] sessionKey;
@@ -69,9 +74,14 @@ namespace CamWall
 
         public void Init(string appDir, string home, string kind, string product, int port, string viewerUrl)
         {
-            AppDir = appDir; Home = home; Kind = kind; Product = product; Port = port; ViewerUrl = viewerUrl;
+            AppDir = appDir; Home = home; Kind = kind; Product = product; ViewerUrl = viewerUrl;
             DataDir = Path.Combine(home, "data");
             Directory.CreateDirectory(DataDir);
+            ConfiguredPort = port;
+            string note;
+            Port = Ports.Choose(port, p => { string s = Ports.Probe(p, "/api/status"); return s != null && s.Contains("\"" + product + "\""); }, Log, out note);
+            PortNote = note;
+            PortHistory = Ports.Record(DataDir, Port);
             Secrets.Init(DataDir);
             ChildProcesses.Init(DataDir, Log);
             sessionKey = RandomNumberGenerator.GetBytes(32);   // sessions last until the service restarts
@@ -112,7 +122,10 @@ namespace CamWall
                     if (Peers.CamWall() != null)
                     {
                         bool changed; List<Dictionary<string, object>> cams;
-                        if (CamWall.GetCameras(out changed, out cams).Ok && changed && OnCameras != null) OnCameras(cams);
+                        var cr = CamWall.GetCameras(out changed, out cams);
+                        if (cr.Error != null && Environment.TickCount64 - lastFindMs > 5 * 60000) { FindMovedCamWall(); cr = CamWall.GetCameras(out changed, out cams); }
+                        if (cr.Ok && changed && OnCameras != null) OnCameras(cams);
+                        if (!addressAnnounced && cr.Error == null && CamWall.PostAddress(Port, PortHistory).Ok) addressAnnounced = true;
                         List<Dictionary<string, object>> users;
                         if (CamWall.GetAccounts(out users).Ok) { StoreAccounts(users); if (OnAccounts != null) OnAccounts(users); }
                         List<object> lines;
@@ -159,12 +172,63 @@ namespace CamWall
                         if (ctx.Request.HttpMethod != "POST") { WriteJson(ctx, 405, Err("POST required")); return true; }
                         Login(ctx); return true;
                     case "/api/logout": SignOut(ctx); Json200(ctx, Ok()); return true;
+                    case "/api/addon/port": PortApi(ctx); return true;
                 }
                 if (path.StartsWith("/api/svc/")) { Service(ctx, path.Substring(9)); return true; }
                 if (OnRequest != null) return OnRequest(ctx);
             }
             catch (Exception e) { Log("request " + path + ": " + e.Message); try { ctx.Response.Abort(); } catch { } return true; }
             return false;
+        }
+
+        // GET: the web port (admins). POST {port}: save it in config.json; POST {restart:true}: restart to use it (exit
+        // code 3: the Windows service recovery settings, systemd Restart=always or the run script start it again).
+        // CamWall doesn't answer at its address: it may have moved to another port while this add-on couldn't be told.
+        void FindMovedCamWall()
+        {
+            lastFindMs = Environment.TickCount64;
+            Peer cw = Peers.CamWall();
+            if (cw == null) return;
+            var cand = Ports.Known(DataDir, cw.Id); cand.AddRange(Ports.Usual("camwall"));
+            string url = Ports.Find(cw, Peers.MyId, "/api/svc/clock-offsets?since=" + Crypto.NowMs(), cand);
+            if (url == null) return;
+            Uri old = new Uri(cw.ServiceUrl), nu = new Uri(url);
+            string v = Ports.Moved(cw.ViewerUrl, nu.Port, new List<int> { old.Port });
+            Log("CamWall '" + cw.Name + "' found again at " + url);
+            cw.ServiceUrl = url; if (v != null) cw.ViewerUrl = v;
+            Peers.Upsert(cw);
+        }
+
+        void PortApi(WebContext ctx)
+        {
+            var s = CurrentSession(ctx);
+            bool loopAdmin = s == null && ctx.Request.IsLoopback && Peers.CamWall() == null;   // not paired yet: its own screen
+            if ((s == null || !s.Admin) && !loopAdmin) { WriteJson(ctx, 403, Err("Only admins change the port.")); return; }
+            if (ctx.Request.HttpMethod == "POST")
+            {
+                var b = Parse(ReadBody(ctx));
+                if (b.ContainsKey("restart"))
+                {
+                    Log("restarting at an admin's request (web port)");
+                    new Thread(() => { Thread.Sleep(1500); Environment.Exit(3); }) { IsBackground = true }.Start();
+                    Json200(ctx, Ok()); return;
+                }
+                int p;
+                if (!int.TryParse(Str(b, "port") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out p) || p < 1 || p > 65535) { WriteJson(ctx, 400, Err("The port must be a number from 1 to 65535.")); return; }
+                if (p < 1024 && !OperatingSystem.IsWindows()) { WriteJson(ctx, 400, Err("Ports below 1024 need extra rights on Linux and macOS: choose 1024 or above.")); return; }
+                if (p != Port && !Ports.Free(p)) { WriteJson(ctx, 400, Err("Port " + p + " is already in use by another program on this computer.")); return; }
+                string f = Path.Combine(Home, "config.json");
+                Dictionary<string, object> cfg = null;
+                try { if (File.Exists(f)) cfg = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(f)); } catch (Exception e) { WriteJson(ctx, 500, Err("config.json can't be read: " + e.Message)); return; }
+                if (cfg == null) cfg = new Dictionary<string, object>();
+                cfg["port"] = p;
+                try { File.WriteAllText(f, Json.Serialize(cfg)); } catch (Exception e) { WriteJson(ctx, 500, Err("config.json can't be written: " + e.Message)); return; }
+                ConfiguredPort = p;
+                Log("web port set to " + p + " by " + (s != null ? s.User : "the local screen") + " (applies after a restart)");
+            }
+            Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "port", Port }, { "configured", ConfiguredPort }, { "note", PortNote },
+                { "restartNeeded", ConfiguredPort != Port && (PortNote == null || Ports.Free(ConfiguredPort)) },
+                { "usual", Kind == "nvr" ? 8089 : Kind == "ai" ? 8090 : Port } });
         }
 
         void Pair(WebContext ctx)
@@ -211,6 +275,23 @@ namespace CamWall
         void ReceivePeers(byte[] body, Peer from)
         {
             var b = Parse(body);
+            object cp;
+            if (from.Kind == "camwall" && b.TryGetValue("camwallPort", out cp))
+            {
+                int np; var olds = Ports.IntList(b.ContainsKey("camwallPorts") ? b["camwallPorts"] : null);
+                Ports.Remember(DataDir, from.Id, olds);
+                if (int.TryParse(Convert.ToString(cp, CultureInfo.InvariantCulture), out np))
+                {
+                    string s = Ports.Moved(from.ServiceUrl, np, olds), v = Ports.Moved(from.ViewerUrl, np, olds);
+                    if (s != null || v != null)
+                    {
+                        Log("CamWall '" + from.Name + "' moved to port " + np + ": " + (s ?? from.ServiceUrl));
+                        if (s != null) from.ServiceUrl = s;
+                        if (v != null) from.ViewerUrl = v;
+                        Peers.Upsert(from);
+                    }
+                }
+            }
             object pl;
             if (!b.TryGetValue("peers", out pl) || !(pl is List<object>)) return;
             var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

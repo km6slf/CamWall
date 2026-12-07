@@ -59,10 +59,10 @@ Filename: "{sys}\sc.exe"; Parameters: "failure CamWallAi reset= 86400 actions= r
 Filename: "{sys}\sc.exe"; Parameters: "failureflag CamWallAi 1"; Flags: runhidden
 ; Data folder: only the service, SYSTEM and Administrators (it holds the account copy and encrypted camera logins).
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\CamWallAI"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""NT SERVICE\CamWallAi:(OI)(CI)M"""; Flags: runhidden
-; Firewall: TCP 8090 for CamWallAI.exe on private networks, private address ranges only (CamWall, the NVR and
+; Firewall: TCP for CamWallAI.exe (any port, so a changed web port keeps working) on private networks, private address ranges only (CamWall, the NVR and
 ; browsers on the LAN).
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""CamWall AI"""; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""CamWall AI"" dir=in action=allow protocol=TCP localport=8090 program=""{app}\CamWallAI.exe"" profile=private,domain remoteip=localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"; StatusMsg: "Setting up network access..."; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""CamWall AI"" dir=in action=allow protocol=TCP program=""{app}\CamWallAI.exe"" profile=private,domain remoteip=localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"; StatusMsg: "Setting up network access..."; Flags: runhidden
 ; mDNS (UDP 5353, this network segment only), so CamWall's "Find add-ons on this network" sees it.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""CamWall AI (mDNS)"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""CamWall AI (mDNS)"" dir=in action=allow protocol=UDP localport=5353 program=""{app}\CamWallAI.exe"" profile=private,domain remoteip=localsubnet"; Flags: runhidden

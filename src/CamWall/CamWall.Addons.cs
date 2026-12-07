@@ -36,6 +36,7 @@ namespace CamWall
         {
             public bool AllowRoutedLogins;            // admin allowed camera logins to this add-on across a routed link
             public DateTime ContactUtc = DateTime.MinValue;   // last successful signed exchange, either direction
+            public DateTime LastFindUtc = DateTime.MinValue;  // last search for it on other ports (Ports.Find)
             public string IntroNote = "";
             public bool Introduced;
             public List<Dictionary<string, object>> Relays = new List<Dictionary<string, object>>();   // NVR only
@@ -163,6 +164,21 @@ namespace CamWall
                     var l = Items(d, "relays");
                     lock (PeersLock) { m.Relays = l; m.RelaysUtc = DateTime.UtcNow; }
                 }
+                if (r.Error != null && DateTime.UtcNow - m.LastFindUtc > TimeSpan.FromMinutes(5))
+                {
+                    // no answer at all: it may have moved to another port while CamWall couldn't be told
+                    m.LastFindUtc = DateTime.UtcNow;
+                    var cand = Ports.Known(DataDir, p.Id); cand.AddRange(Ports.Usual(p.Kind));
+                    string url = Ports.Find(p, MyPeerId, p.Kind == "nvr" ? "/api/svc/relays" : "/api/svc/health", cand);
+                    if (url != null)
+                    {
+                        int op = PortOf(p.ServiceUrl);
+                        lock (PeersLock) { string v = Ports.Moved(p.ViewerUrl, PortOf(url), new List<int> { op }); p.ServiceUrl = url; if (v != null) p.ViewerUrl = v; }
+                        SavePeers();
+                        Log("add-on '" + Clean(p.Name) + "' found again at " + url);
+                        ok = true; Contact(p); reintroduce = true;
+                    }
+                }
                 if (ok && (!before || !m.Introduced)) reintroduce = true;
                 if (r.Status == 401) p.LastError = "the add-on doesn't recognise this CamWall: pair it again";
             }
@@ -268,10 +284,10 @@ namespace CamWall
             {
                 var host = new Uri(addonUrl).Host;
                 var local = Net.LocalAddressTo(host.Trim('[', ']'));
-                if (local == null || IPAddress.IsLoopback(local) || host == "localhost" || host == "127.0.0.1") return "http://127.0.0.1:" + NetPort;
-                return "http://" + Net.UrlHost(local) + ":" + NetPort;
+                if (local == null || IPAddress.IsLoopback(local) || host == "localhost" || host == "127.0.0.1") return "http://127.0.0.1:" + RunPort;
+                return "http://" + Net.UrlHost(local) + ":" + RunPort;
             }
-            catch { return "http://127.0.0.1:" + NetPort; }
+            catch { return "http://127.0.0.1:" + RunPort; }
         }
 
         static string AdminUnpair(Dictionary<string, object> b)
@@ -349,7 +365,8 @@ namespace CamWall
                     m.IntroNote = "not introduced: it is across a routed link (introduce from a CamWall on its LAN)";
                     continue;
                 }
-                var r = Svc.Call(p, MyPeerId, "POST", "/api/svc/peers", new Dictionary<string, object> { { "peers", PeersFor(p) } }, 10000);
+                var r = Svc.Call(p, MyPeerId, "POST", "/api/svc/peers", new Dictionary<string, object> { { "peers", PeersFor(p) },
+                    { "camwallPort", RunPort }, { "camwallPorts", PortHistory } }, 10000);
                 m.Introduced = r.Ok;
                 m.IntroNote = r.Ok ? "" : "introduction failed: " + (r.Error ?? "HTTP " + r.Status);
                 if (r.Ok) Contact(p);
@@ -407,10 +424,11 @@ namespace CamWall
 
             // This computer: ask each candidate port directly, which also works when mDNS is off or blocked.
             var ports = new List<int> { NvrDefaultPort, AiDefaultPort };
+            for (int k = 1; k <= 3; k++) { ports.Add(NvrDefaultPort + 10 * k); ports.Add(AiDefaultPort + 10 * k); }   // where they go when their port is taken
             foreach (var e in list) if ((bool)e["thisComputer"] && !ports.Contains((int)e["port"])) ports.Add((int)e["port"]);
             foreach (int port in ports)
             {
-                if (port == NetPort) continue;
+                if (port == RunPort) continue;
                 var st = LocalAddonStatus(port);
                 if (st == null) continue;
                 string product = S(st, "product", ""), id = S(st, "id", null);
@@ -512,6 +530,9 @@ namespace CamWall
                 case "events":
                     if (!post) { SendJson(ctx, 405, Err("POST required")); return true; }
                     SvcEvents(ctx, caller, body); return true;
+                case "address":
+                    if (!post) { SendJson(ctx, 405, Err("POST required")); return true; }
+                    SvcAddress(ctx, caller, body); return true;
                 case "camera-record":
                     if (!post) { SendJson(ctx, 405, Err("POST required")); return true; }
                     SvcCameraRecord(ctx, caller, body); return true;
@@ -641,6 +662,31 @@ namespace CamWall
             if (used > 0 && events.Count < 20)
                 foreach (var e in events) if (Severity(S(e, "severity", null)) == "High" && !B(e, "logOnly", false)) Log("HIGH event from '" + Clean(caller.Name) + "' on " + Clean(S(e, "camera", "")) + ": " + Clean(S(e, "label", "")));
             SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "count", used } });
+        }
+
+        // An add-on now runs on another port (changed in its settings, or its usual port was taken): move this CamWall's
+        // addresses for it, but only from a port it says it ran on, so a hand-set address (proxy, port forward) stays.
+        static void SvcAddress(WebContext ctx, Peer caller, byte[] body)
+        {
+            var b = ParseJson(body);
+            int port = (int)I(b, "port", 0);
+            var olds = Ports.IntList(b.ContainsKey("ports") ? b["ports"] : null);
+            if (port < 1 || port > 65535) { SendJson(ctx, 400, Err("bad port")); return; }
+            Ports.Remember(DataDir, caller.Id, olds);
+            string s, v;
+            lock (PeersLock)
+            {
+                s = Ports.Moved(caller.ServiceUrl, port, olds); v = Ports.Moved(caller.ViewerUrl, port, olds);
+                if (s != null) caller.ServiceUrl = s;
+                if (v != null) caller.ViewerUrl = v;
+            }
+            if (s != null || v != null)
+            {
+                SavePeers();
+                Log("add-on '" + Clean(caller.Name) + "' now on port " + port + ": " + caller.ServiceUrl);
+                StartThread(delegate { IntroducePeers(); AddonWake.Set(); }, "introduce");   // the other add-ons learn the new address
+            }
+            SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "serviceUrl", caller.ServiceUrl } });
         }
 
         // The NVR changes a camera's recording settings for one of CamWall's admins (checked here, in CamWall's own

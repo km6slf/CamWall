@@ -21,7 +21,7 @@ namespace CamWall
                 Host = MdnsHost, Log = Log,
                 Enabled = () => NetAccess == "network",       // "this computer only": don't advertise
                 Allowed = a => ClientAllowed(a) };             // don't answer networks that aren't allowed to connect
-            Responder.Services.Add(new MdnsService { Type = "_http._tcp", Instance = S(Cfg, "mdnsServiceName", "CamWall"), Port = NetPort, Txt = new List<string> { "path=/" } });
+            Responder.Services.Add(new MdnsService { Type = "_http._tcp", Instance = S(Cfg, "mdnsServiceName", "CamWall"), Port = RunPort, Txt = new List<string> { "path=/" } });
             Responder.Start();
         }
 

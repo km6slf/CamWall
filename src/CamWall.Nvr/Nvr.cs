@@ -1,4 +1,4 @@
-// CamWall NVR - the service: wires CamWall.Core's AddonServer to the NVR's own routes and data.
+﻿// CamWall NVR - the service: wires CamWall.Core's AddonServer to the NVR's own routes and data.
 //
 // MILESTONE 1 (see docs/nvr.md), split over these files:
 //   Nvr.cs          startup, config, the cached camera list and account copy, sessions
@@ -72,7 +72,7 @@ namespace CamWall.Nvr
             n.StartClockKeeper();
             n.S.StartSync();
             if (U.B(n.Cfg, "mdns", true)) n.S.Advertise(typeof(NvrServer).Assembly.GetName().Version.ToString(3), U.S(n.Cfg, "mdnsName"));
-            n.Log("CamWall NVR starting on port " + port + (n.S.Peers.CamWall() == null ? " (not yet paired with CamWall)" : ""));
+            n.Log("CamWall NVR starting on port " + n.S.Port + (n.S.Peers.CamWall() == null ? " (not yet paired with CamWall)" : ""));
             return n;
         }
 

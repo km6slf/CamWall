@@ -59,9 +59,9 @@ Filename: "{sys}\sc.exe"; Parameters: "failure CamWallNVR reset= 86400 actions= 
 Filename: "{sys}\sc.exe"; Parameters: "failureflag CamWallNVR 1"; Flags: runhidden
 ; Data and recordings: only the service, SYSTEM and Administrators (pairing secrets, account copy, footage).
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\CamWallNVR"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""NT SERVICE\CamWallNvr:(OI)(CI)M"""; Flags: runhidden
-; Firewall: TCP 8089 for CamWallNVR.exe on private networks, private address ranges only.
+; Firewall: TCP for CamWallNVR.exe (any port, so a changed web port keeps working) on private networks, private address ranges only.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""CamWall NVR"""; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""CamWall NVR"" dir=in action=allow protocol=TCP localport=8089 program=""{app}\CamWallNVR.exe"" profile=private,domain remoteip=localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""CamWall NVR"" dir=in action=allow protocol=TCP program=""{app}\CamWallNVR.exe"" profile=private,domain remoteip=localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"; Flags: runhidden
 ; mDNS (UDP 5353, this network segment only), so CamWall's "Find add-ons on this network" sees it.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""CamWall NVR (mDNS)"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""CamWall NVR (mDNS)"" dir=in action=allow protocol=UDP localport=5353 program=""{app}\CamWallNVR.exe"" profile=private,domain remoteip=localsubnet"; Flags: runhidden

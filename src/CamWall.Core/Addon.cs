@@ -265,6 +265,15 @@ namespace CamWall
         }
 
         // NVR, while clock keeper: POST /api/svc/clock { readings:[...] } (see the contract above).
+        // An add-on tells CamWall the port it now runs on, and the ports it ran on before: CamWall moves its address
+        // for this add-on only from one of those (POST /api/svc/address {port, ports}).
+        public SvcResult PostAddress(int port, List<int> ports)
+        {
+            Peer cw = store.CamWall();
+            if (cw == null) return new SvcResult { Error = "not paired with CamWall" };
+            return Svc.Call(cw, store.MyId, "POST", "/api/svc/address", new Dictionary<string, object> { { "port", port }, { "ports", ports } });
+        }
+
         public SvcResult PostClock(List<object> readings)
         {
             Peer cw = store.CamWall();

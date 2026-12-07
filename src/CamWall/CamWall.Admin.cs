@@ -105,9 +105,9 @@ namespace CamWall
                 { "meshEnabled", MeshEnabled }, { "nodeUrls", NodeUrls }, { "nodeStatus", NodeStatus },
                 { "excludeHostPattern", ExcludePattern }, { "noPtzPattern", NoPtzPattern }, { "gridIntervalMs", GridMs },
                 { "ignoredHosts", ignored }, { "cameras", cl }, { "localSubnets", LocalSubnets() },
-                { "listenUrl", ListenUrl }, { "browserUrl", BrowserUrl }, { "scanPorts", ScanPorts }, { "video", VideoInfo() },
+                { "listenUrl", ListenUrl }, { "runPort", RunPort }, { "portNote", PortNote }, { "browserUrl", BrowserUrl }, { "scanPorts", ScanPorts }, { "video", VideoInfo() },
                 { "network", NetworkDict() }, { "networkSuggestions", NetworkSuggestions() },
-                { "mdns", new Dictionary<string, object> { { "status", MdnsStatus }, { "url", "http://" + MdnsFqdn + (NetPort == 80 ? "" : ":" + NetPort) + "/" } } },
+                { "mdns", new Dictionary<string, object> { { "status", MdnsStatus }, { "url", "http://" + MdnsFqdn + (RunPort == 80 ? "" : ":" + RunPort) + "/" } } },
                 { "version", Version }, { "platform", PlatformName }, { "time", TimeStatus() }, { "clockAutoSync", ClockAutoSync },
                 { "addons", PeerList() }, { "nvrPaired", NvrPaired }, { "aiPaired", AiPaired }, { "clockKeeper", NvrIsClockKeeper ? "nvr" : "camwall" },
                 { "clockKeeperNote", ClockKeeperNote() }, { "allPerms", new List<string>(AllPerms) }, { "videoCodec", LiveCodec } };
