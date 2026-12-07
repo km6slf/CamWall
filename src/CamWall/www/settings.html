@@ -748,8 +748,13 @@ function permBoxes(perms, admin) {
   return (S.allPerms || Object.keys(PERMS)).map(p => '<label class="check" style="padding:0;font-size:12px"><input type="checkbox" name="perm" value="' + p + '"' +
     (admin || (perms || []).includes(p) ? ' checked' : '') + (admin ? ' disabled' : '') + '> ' + esc(PERMS[p] || p) + '</label>').join(' ');
 }
+// The new-user form follows its role: an admin has every permission (all ticked, locked); a viewer starts with none.
+function syncNewUserRole() {
+  const adm = $('nRole').value === 'admin';
+  $('nPtz').disabled = adm; if (adm) $('nPtz').checked = true;
+  $('nPerms').innerHTML = permBoxes([], adm);
+}
 function renderUsers() {
-  $('nPerms').innerHTML = permBoxes([], $('nRole').value === 'admin');
   $('userRows').innerHTML = S.users.map(u => '<tr data-user="' + esc(u.name) + '"><td><b>' + esc(u.name) + '</b>' +
     (me && me.user && me.user.toLowerCase() === u.name.toLowerCase() ? ' <span class="muted">(you)</span>' : '') + '</td>' +
     '<td><select name="role"><option value="viewer"' + (u.role === 'viewer' ? ' selected' : '') + '>Viewer</option><option value="admin"' +
@@ -760,6 +765,7 @@ function renderUsers() {
     '<td class="actions"><button class="btn small primary" data-usave>Save</button> <button class="btn small danger" data-udel>Delete</button></td></tr>').join('') ||
     '<tr><td colspan="6" class="empty">No accounts yet. The first account you add must be an admin.</td></tr>';
   $('nRole').value = S.users.length ? $('nRole').value : 'admin';
+  syncNewUserRole();
 }
 $('userRows').addEventListener('change', e => {
   if (e.target.name === 'role') {
@@ -782,8 +788,7 @@ $('userRows').addEventListener('click', async e => {
     loadMe();
   }
 });
-$('nRole').addEventListener('change', () => { $('nPtz').disabled = $('nRole').value === 'admin'; if ($('nPtz').disabled) $('nPtz').checked = true;
-  $('nPerms').innerHTML = permBoxes([...$('nPerms').querySelectorAll(':checked')].map(x => x.value), $('nRole').value === 'admin'); });
+$('nRole').addEventListener('change', syncNewUserRole);
 $('userForm').addEventListener('submit', async e => {
   e.preventDefault();
   if ($('nPass').value !== $('nPass2').value) return say('nMsg', "The passwords don't match.");
@@ -792,7 +797,7 @@ $('userForm').addEventListener('submit', async e => {
                                                    role: $('nRole').value, ptz: $('nPtz').checked,
                                                    perms: [...$('nPerms').querySelectorAll('[name=perm]:checked')].map(x => x.value) }),
                        first ? 'Admin account created. Logins are now required, and this browser is logged in.' : 'User added.');
-  if (ok) { $('userForm').reset(); $('nRole').value = 'viewer'; $('nPtz').disabled = false; loadMe(); }
+  if (ok) { $('userForm').reset(); $('nRole').value = 'viewer'; syncNewUserRole(); loadMe(); }
 });
 
 // ---------------------------------------------------------------- network
