@@ -79,7 +79,8 @@ in clear text, as RTSP logins already do.
 ## Alerts sidebar
 
 The wall has an **Alerts** sidebar on the right. Open it with the **Alerts** tab on the right edge, which shows the
-number of unread alerts. It lists every event CamWall AI and the NVR reported in the last 24 hours, newest first. Each
+number of unread alerts. It lists every event CamWall AI and the NVR reported in the last 24 hours, newest first, including minor ones such as
+a single person running, which get no tile badge or banner. Each
 row shows:
 
 - the severity, with a colour: High red, Medium amber, Low grey

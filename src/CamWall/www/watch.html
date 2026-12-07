@@ -56,6 +56,7 @@
     misses people who look away, are far from the camera or are partly hidden. Check every alert yourself; nothing happens automatically.
     A watch ends after 12 hours, when ended or found, or when the NVR deployment ends; the enrolled face is then deleted.
     <span id="govNote"></span></div>
+  <div class="card" id="camCard"><h2>Cameras checked for faces</h2><div id="camNote" class="muted">Loading...</div><div class="msg" id="camMsg"></div></div>
 
   <div class="card">
     <h2>Start a watch</h2>
@@ -202,7 +203,7 @@ $('startForm').addEventListener('submit', async e => {
   $('startBtn').disabled = true; say('startMsg', 'Checking the photo...', true);
   try {
     const j = await call('start', { photo, label: $('label').value.trim(), purpose: $('purpose').value.trim(), basis: $('basis').value, reference: $('reference').value.trim() });
-    say('startMsg', 'Watching for "' + $('label').value.trim() + '".' + (j.warning ? ' ' + j.warning : ''), true);
+    say('startMsg', 'Watching for "' + $('label').value.trim() + '".' + (j.warning ? ' ' + j.warning : ''), !j.warning);
     setPhoto(null); $('label').value = ''; $('purpose').value = ''; $('reference').value = ''; $('basis').value = '';
     load();
   } catch (err) {
@@ -248,7 +249,27 @@ function render() {
   $('govNote').textContent = st.government ? 'This deployment is run for a government agency (' + st.governmentSource + '): consent is not a basis; record a missing-person report, exigent circumstances, or a warrant or court order.'
                                            : 'Not run for a government agency (' + st.governmentSource + ').';
   if (!st.modelsReady) $('govNote').textContent += ' Face watch is not available on CamWall AI: ' + st.models;
+  renderCams(st);
 }
+// Face watch runs only on cameras an admin chose (entrances, choke points). Show which, warn when none, and let admins choose.
+function renderCams(st) {
+  const marked = new Set((st.faceCameras || []).map(c => c.id)), all = st.cameras || [];
+  const none = marked.size === 0;
+  $('camCard').style.borderColor = none ? 'var(--warn)' : '';
+  let h = none ? '<b style="color:var(--warn)">No camera is checked for faces, so a watch cannot raise any alert.</b> ' +
+                 (admin ? 'Tick the entrances or choke points to check:' : 'Ask an admin to choose face watch cameras here.')
+               : 'Checking ' + (st.faceCameras || []).map(c => '<b>' + esc(c.name) + '</b>').join(', ') + ' while a watch is active.' + (admin ? ' Change:' : '');
+  if (admin) h += '<div class="row" style="margin-top:6px">' + (all.length ? all.map(c => '<label class="muted" style="margin-right:14px"><input type="checkbox" data-facecam="' + esc(c.id) + '"' +
+    (marked.has(c.id) ? ' checked' : '') + '> ' + esc(c.name) + '</label>').join('') : 'CamWall AI is not analysing any camera yet.') + '</div>';
+  $('camNote').innerHTML = h;
+}
+document.addEventListener('change', async e => {
+  const cam = e.target.dataset && e.target.dataset.facecam;
+  if (!cam) return;
+  e.target.disabled = true; say('camMsg', '');
+  try { await call('settings', { camera: cam, faceWatch: e.target.checked }); say('camMsg', 'Saved.', true); await load(); }
+  catch (err) { e.target.checked = !e.target.checked; e.target.disabled = false; say('camMsg', err.message); }
+});
 async function load() {
   try { data = await call('list'); admin = data.admin; skew = data.nowUtc - Date.now(); render(); }
   catch (e) { $('active').innerHTML = '<span class="msg err">' + esc(e.message) + '</span>'; }

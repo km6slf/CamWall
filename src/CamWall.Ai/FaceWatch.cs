@@ -341,7 +341,7 @@ namespace CamWall.Ai
                 { "quality", qd }, { "photo", "deleted after enrolment (never stored)" } });
             host.Log("face watch: " + who.User + " started watch " + id + " (" + basis + ", " + (gov ? "government" : "not government") + " by " + govSource + ")");
             var res = new Dictionary<string, object> { { "ok", true }, { "watchId", id }, { "expiresUtc", expires }, { "quality", qd }, { "government", gov }, { "governmentSource", govSource } };
-            if (FaceCameras().Count == 0) res["warning"] = "No camera is marked as a face watch camera yet: an admin marks entrances and choke points in CamWall AI.";
+            if (FaceCameras().Count == 0) res["warning"] = "But no camera is checked for faces yet, so it can't raise an alert: an admin chooses the cameras under Cameras checked for faces.";
             return res;
         }
 
@@ -419,6 +419,14 @@ namespace CamWall.Ai
                 Db.Set("site.government", on ? "yes" : "no"); changed["government"] = on;
                 govCheckedUtc = 0;
             }
+            // {camera, faceWatch: true|false} marks a face watch camera (from CamWall's watch page; audited by SetFaceCamera)
+            if (b.ContainsKey("camera") && b.ContainsKey("faceWatch"))
+            {
+                string cam = AddonServer.Str(b, "camera");
+                if (string.IsNullOrEmpty(cam) || cam.Length > 80 || host.PipeOf(cam) == null) return Refuse("CamWall AI isn't analysing a camera called '" + cam + "'.");
+                string v = AddonServer.Str(b, "faceWatch");
+                SetFaceCamera(cam, v == "True" || v == "true" || v == "yes", who.User);
+            }
             if (changed.Count > 0) Db.WatchAudit(null, "settings", who.User, null, null, null, null, changed);
             return new Dictionary<string, object> { { "ok", true }, { "settings", SettingsDict() } };
         }
@@ -434,7 +442,7 @@ namespace CamWall.Ai
             foreach (var c in FaceCameras()) cams.Add(new Dictionary<string, object> { { "id", c }, { "name", host.CameraName(c) } });
             return new Dictionary<string, object> {
                 { "threshold", Threshold }, { "defaultThreshold", DefaultThreshold }, { "siteGovernment", SiteGovernment }, { "government", gov },
-                { "governmentSource", src }, { "deploymentId", dep }, { "faceCameras", cams }, { "maxActive", MaxActive }, { "lifetimeHours", LifetimeMs / 3600000 },
+                { "governmentSource", src }, { "deploymentId", dep }, { "faceCameras", cams }, { "cameras", host.AnalysedCameras() }, { "maxActive", MaxActive }, { "lifetimeHours", LifetimeMs / 3600000 },
                 { "modelsReady", Models != null }, { "models", ModelNote }, { "bases", new List<string>(Bases) } };
         }
 

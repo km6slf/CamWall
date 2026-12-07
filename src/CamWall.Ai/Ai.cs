@@ -246,6 +246,16 @@ namespace CamWall.Ai
             return l;
         }
 
+        // the cameras being analysed (id and name), for face watch camera choices
+        public List<object> AnalysedCameras()
+        {
+            var l = new List<object>();
+            List<string> ids; lock (pipes) ids = new List<string>(pipes.Keys);
+            ids.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in ids) l.Add(new Dictionary<string, object> { { "id", id }, { "name", CameraName(id) } });
+            return l;
+        }
+
         public string CameraName(string camId)
         {
             if (camId == null) return null;

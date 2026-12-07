@@ -5,7 +5,8 @@
 // for the cool-down (2 minutes); hits inside it extend the previous event instead.
 //
 // EventHub delivers them:
-//   CamWall  POST /api/svc/events {events:[{camera, label, severity:"Low"|"Medium"|"High", utc, id, icon, text}]}
+//   CamWall  POST /api/svc/events {events:[{camera, label, severity:"Low"|"Medium"|"High", utc, id, icon, text, logOnly}]}
+//            logOnly: a minor alert for CamWall's Alerts list, not for tile badges or the banner
 //            as soon as an event opens (wall badges; High also shows a banner). Low "logged only" alerts
 //            are not sent. Undelivered badges older than 2 minutes are dropped: they are only useful live.
 //   NVR      POST /api/svc/events, the same shape plus {alert, score, trackIds, eventId, endUtc, zone, profile, source,
@@ -110,7 +111,7 @@ namespace CamWall.Ai
             if (isNew)
             {
                 Log("event " + e.Severity + " " + e.Label + (string.IsNullOrEmpty(e.Zone) ? "" : " [" + e.Zone + "]") + " on " + e.CameraId + " (source " + e.Source + ")");
-                if (!e.LogOnly) lock (toCamWall) toCamWall.Enqueue((e, Crypto.NowMs()));
+                lock (toCamWall) toCamWall.Enqueue((e, Crypto.NowMs()));   // log-only ones too: CamWall lists them in Alerts, without a badge
             }
         }
 
@@ -130,7 +131,7 @@ namespace CamWall.Ai
         {
             return new Dictionary<string, object> {
                 { "camera", e.CameraId }, { "label", e.Label }, { "severity", SeverityName(e.Severity) }, { "utc", e.StartUtc }, { "id", e.Id },
-                { "icon", e.Icon }, { "text", Describe(e.Alert, e.Label, e.Zone, e.Source) } };
+                { "icon", e.Icon }, { "text", Describe(e.Alert, e.Label, e.Zone, e.Source) }, { "logOnly", e.LogOnly } };
         }
 
         // NVR: the same shape, plus the spec's event fields (optional keys for the NVR).

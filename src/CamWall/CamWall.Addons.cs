@@ -618,6 +618,7 @@ namespace CamWall
                 // every event goes to the wall's Alerts list (CamWall.Alerts.cs); the badge shows the latest only
                 if (AddWallAlert(caller, c, Cut(S(e, "id", null), 80), Cut(S(e, "label", "event"), 60), Severity(S(e, "severity", null)),
                              Cut(S(e, "text", null), 300), Cut(S(e, "icon", null), 8), (long)(at - DateTime.UnixEpoch).TotalMilliseconds)) used++;
+                if (B(e, "logOnly", false)) continue;   // a minor alert (e.g. one person running): the Alerts list only, no badge or banner
                 lock (c.Lock)
                 {
                     if (at < c.EventUtc) continue;   // older than what we show
@@ -632,7 +633,7 @@ namespace CamWall
                 }
             }
             if (used > 0 && events.Count < 20)
-                foreach (var e in events) if (Severity(S(e, "severity", null)) == "High") Log("HIGH event from '" + Clean(caller.Name) + "' on " + Clean(S(e, "camera", "")) + ": " + Clean(S(e, "label", "")));
+                foreach (var e in events) if (Severity(S(e, "severity", null)) == "High" && !B(e, "logOnly", false)) Log("HIGH event from '" + Clean(caller.Name) + "' on " + Clean(S(e, "camera", "")) + ": " + Clean(S(e, "label", "")));
             SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "count", used } });
         }
 
