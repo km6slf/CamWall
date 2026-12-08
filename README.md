@@ -143,8 +143,8 @@ CamWall stays the hub for cameras and accounts. Pair the add-ons in **Settings >
 
 ## Developing and testing 2.2
 
-Until 2.2 is released, build it from the development branch. There are two ways: with the .NET SDK, or with
-Docker only.
+Until 2.2 is released, build it from the development branch. There are three ways: with the .NET SDK, with Docker
+only, or as Windows installers. What changed after each test round is in the [changelog](CHANGELOG.md).
 
 ### With the .NET SDK
 
@@ -218,6 +218,19 @@ Leave out `--device` and `--group-add` on a host without an Intel/AMD GPU. From 
 The add-ons' compose files (`packaging/docker/docker-compose.nvr.yml`, `docker-compose.ai.yml`) build the same way.
 See [docs/install-docker.md](docs/install-docker.md) for NVIDIA, time zones and ports.
 
+### As Windows installers
+
+To test the installed services rather than a build folder, build the installers on Windows with
+[Inno Setup 6](https://jrsoftware.org/isdl.php):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windowsuild.ps1 -Product All    # writes dist\*-setup.exe
+```
+
+Install CamWall first with **Install ffmpeg** ticked: it puts a copy of ffmpeg in `C:\Program Files\CamWall ffmpeg`
+that all three services can run, and the NVR and AI installers reuse it. Each program runs as a Windows service
+under its own account, with its data in `C:\ProgramData\CamWall`, `CamWallNVR` or `CamWallAI`.
+
 ### Then
 
 Create the admin in CamWall, pair the NVR and CamWall AI in **Settings > Add-ons**, and add cameras. The add-ons
@@ -225,9 +238,12 @@ can run on other computers: give CamWall their address when pairing. Notes for t
 
 - **No cameras?** [tools/sim-cameras](tools/sim-cameras/README.md) publishes a few simulated RTSP cameras with
   mediamtx and ffmpeg. Add them in CamWall with **Add by URL** (`rtsp://<host>:8554/<path>`).
-- **GPU:** Windows builds use DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel Arc). Linux builds use the CPU by
-  default; `-p:CamWallOnnxRuntime=cuda` builds for NVIDIA with CUDA (it needs CUDA 12 and cuDNN 9). CamWall AI's
-  Hardware page shows what it found and lets an admin choose. The CPU alone keeps up with a few cameras.
+- **GPU:** Windows builds use DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel Arc); `-p:CamWallOnnxRuntime=openvino`
+  builds for Intel with OpenVINO instead. Linux builds use the CPU by default; `-p:CamWallOnnxRuntime=cuda` builds
+  for NVIDIA with CUDA (it needs CUDA 12 and cuDNN 9), and OpenVINO (Intel) or MIGraphX (AMD) need ONNX Runtime
+  libraries you supply ([docs/ai.md](docs/ai.md)). CamWall AI's Hardware page shows each GPU with its PCI location and
+  free memory, and lets an admin choose one or exclude some from the automatic choice. The CPU alone keeps up with a
+  few cameras.
 - **Language model:** optional. Point CamWall AI at an Ollama, LM Studio or vLLM server on the LAN and run its
   capability check. See [docs/ai.md](docs/ai.md) for measured models and how much GPU memory each needs.
 - **USB export without a USB drive:** add `"usbDrives": ["<folder>"]` to the NVR's `config.json` to use a folder.

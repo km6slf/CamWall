@@ -4,6 +4,57 @@
 
 Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
+### Fixes from the first 2.2 test round
+
+Found by testing on a second Linux host (AMD, Docker), a Windows workstation with three NVIDIA GPUs (built from
+source, and with the Windows installers as services) and the development laptop.
+
+- **Windows installers and services**
+  - ffmpeg installed by the installer's winget option couldn't be run by the services' accounts. All three installers
+    now set up a shared copy in `C:\Program Files\CamWall ffmpeg` that the services can read, and the NVR and AI
+    installers reuse it. The AI installer now writes a `config.json`, like the NVR's.
+  - ffmpeg is chosen only if it can actually be opened and started (links followed); an unusable path, including a
+    configured one, is logged with the reason and the next candidate is tried.
+  - The NVR's encoder test now uses the same decoding as real recordings and picks a tested hardware decoder instead of
+    `-hwaccel auto`, which crashed under a service account. A recorder whose hardware decoding fails moves to software
+    decoding with hardware encoding before falling back to copying the camera's stream; the AV1 archive job backs off
+    after repeated failures.
+  - Uninstall and upgrade wait for each service to stop, so no program file is left behind.
+  - CamWall's AV1 delay test ignores a slow encoder start-up, so live view isn't moved to H.265 for no reason.
+  - Firewall rules: Domain and Private profiles for all three; CamWall gets an mDNS rule for `camwall.local`.
+- **ffmpeg start-up**: a fresh install whose ffmpeg can't start yet (libraries still being set up) no longer leaves live
+  video off for good. Nothing is cached until ffmpeg runs; CamWall, the NVR and the AI try again after 2, 5 and 15
+  minutes, and Settings shows the reason. The NVR warns about ffmpeg older than 5.1.
+- **GPUs (CamWall AI)**: "auto" prefers a discrete GPU with the most free memory; GPUs can be excluded
+  (`"gpuExclude"` or the Hardware page); choices are saved by PCI location (`pci:04:00.0`), since the order differs
+  between a service and a desktop session; video decoding uses the same GPU. On Linux, AMD APUs (such as Strix Halo)
+  show as integrated with their shared memory, and an unreadable busy figure shows as unknown. New build options:
+  `-p:CamWallOnnxRuntime=openvino` (Intel), and on Linux OpenVINO or MIGraphX (AMD) with your own ONNX Runtime libraries
+  ([docs/ai.md](docs/ai.md)).
+- **CamWall AI**: models fetched after a build are found when running from the build folder; a video source gets 25 s to
+  recover before CamWall AI moves to another one, and a failed one isn't taken back for at least 3 minutes; a camera
+  whose hardware decoding fails moves to software decoding.
+- **Search**: near colours (teal, navy, maroon, beige...) only prefer the nearest colours instead of filtering; the best
+  text matches are never filtered out; "backpack" and other bags rank by appearance; a red top no longer leaks into
+  "red lower" for newly indexed people.
+- **NVR**: the recording bitrate cap now holds with software AV1 (SVT-AV1's low-delay mode ignored it), and software
+  recordings are limited to 15 fps (sub) and 30 fps (main); playback opened at "now" shows the newest finished segment;
+  an old recorder error shows as "Last error (time)" and clears once recording is healthy; snapshot-only cameras can't
+  be set to record (CamWall refuses too); RTSP-only cameras get no clock checks ("no clock interface").
+- **Pairing**: `CamWallNVR --pair-code` and `CamWallAI --pair-code` print the running service's pairing code (also through
+  `docker exec`). An add-on whose viewer address browsers can't reach is flagged, with an Edit link. After pairing an
+  NVR, CamWall offers to record all cameras. Introductions are retried while an add-on restarts.
+- **CamWall**: the mesh-node banner appears only after a mesh node has answered once; "time isn't confirmed" names the
+  cause (for example the Windows Time service not running) and recognises time set by a hypervisor;
+  `/api/open/<add-on id>` opens that add-on; the firewall settings are applied once, not at every start.
+- **Docker**: images on Debian trixie with Intel/AMD VA-API drivers, tzdata and NVIDIA video capabilities; new
+  `Dockerfile*.src` build from source with no .NET on the host; the compose files build 2.2 from source until it is
+  released; the MemryX device is optional in the AI compose file.
+- **Build and docs**: `get-models` checks for curl and unzip and cleans up partial downloads; Debian/Ubuntu
+  prerequisites via apt (pip is blocked there); ffmpeg 5.1 or later for the NVR everywhere; executable names, firewall
+  rules left by development builds, headless `--reset-admin`, time zones in containers, and the viewer address are
+  documented. New `tools/sim-cameras` publishes simulated RTSP cameras for testing without hardware.
+
 - **CamWall AI: search** ([docs/search.md](docs/search.md)), on the AI's new Search page (also opened from the NVR with
   `/search.html?deployment=<id>&camera=<id>`), for users with *view recordings*:
   - 2-3 JPEG crops per tracked person or vehicle (at most 8 a frame and camera, fewer when the detector is overloaded),
