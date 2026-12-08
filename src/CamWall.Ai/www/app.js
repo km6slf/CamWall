@@ -107,7 +107,7 @@ async function refresh() {
 const profileName = k => (catalog.find(p => p.key === k) || {}).name || k || "-";
 const camName = id => ((overview && overview.cameras.find(c => c.id === id)) || {}).name || id;
 const sev = s => el("span", { class: "sev " + s }, s);
-const aiText = e => { try { return e.ai_json ? JSON.parse(e.ai_json).description || "" : ""; } catch (x) { return ""; } };   // the language model's description (llm.js)
+const aiText = e => { try { const a = e.ai_json ? JSON.parse(e.ai_json) : {}; return (a.description || "") + (a.check && a.check.answer ? (a.description ? " · " : "") + "AI double check: " + a.check.answer : ""); } catch (x) { return ""; } };   // the language model's description (llm.js)
 const eventLine = e => el("li", {}, sev(e.severity), " ", time(e.start_utc), " ", el("strong", {}, e.label), " on ", camName(e.camera_id), e.zone ? " [" + e.zone + "]" : "",
   aiText(e) ? el("div", { class: "hint" }, "AI: " + aiText(e)) : "");
 
@@ -118,7 +118,7 @@ async function loadEvents() {
   $("#eventTable tbody").replaceChildren(...r.events.map(e => {
     const s = el("select", { onchange: async ev => { await api("/api/events/review", { id: e.id, state: ev.target.value }); } },
       ...["new", "reviewed", "escalated", "dismissed"].map(v => el("option", v === e.review_state ? { value: v, selected: "" } : { value: v }, v)));
-    return el("tr", {}, el("td", {}, time(e.start_utc) + (e.end_utc > e.start_utc + 1000 ? " - " + time(e.end_utc) : "")), el("td", {}, camName(e.camera_id)),
+    return el("tr", { "data-id": e.id }, el("td", {}, time(e.start_utc) + (e.end_utc > e.start_utc + 1000 ? " - " + time(e.end_utc) : "")), el("td", {}, camName(e.camera_id)),
       el("td", {}, e.label, aiText(e) ? el("div", { class: "hint" }, "AI: " + aiText(e)) : ""), el("td", {}, sev(e.severity)), el("td", {}, e.zone || ""), el("td", {}, e.score), el("td", {}, SOURCE[e.source] || e.source || ""), el("td", {}, s));
   }));
 }
@@ -238,7 +238,7 @@ $("#pSave").onclick = async () => {
   prof.profile = $("#pProfile").value; prof.fps = Number($("#pFps").value) || 5; prof.enabled = $("#pEnabled").checked;
   prof.settings = Object.assign({}, prof.settings || {}, { detectStream: $("#pStream").value });
   const r = await api("/api/profile?cam=" + encodeURIComponent($("#pCam").value), {
-    profile: prof.profile, fps: prof.fps, enabled: prof.enabled, sensitivity: prof.sensitivity, settings: prof.settings,
+    profile: prof.profile, fps: prof.fps, enabled: prof.enabled, sensitivity: prof.sensitivity, settings: prof.settings, sceneText: prof.sceneText || "",
     zones: prof.zones.map(z => ({ name: z.name, kind: z.kind, points: z.points })) });
   $("#pMsg").textContent = r.ok ? "Saved." : r.error; $("#pMsg").className = r.ok ? "ok" : "err";
   if (r.ok) { prof = r.profile; renderZones(); }

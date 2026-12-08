@@ -606,7 +606,8 @@ namespace CamWall.Ai
                     f.Tier = tier; f.Note = c0.Spec.Origin;
                     f.Src = new FrameSource(id + "-face", c0.Spec, 1920, 1080, FeedFps) {
                         Log = host.Log, NoUpscale = true, OnForbidden = host.RelaysStale,
-                        OnFrame = (bgr, w, h, utc) => { lock (feeds) { feed.Pending = bgr; feed.W = w; feed.H = h; feed.Utc = utc; feed.Frames++; } work.Set(); },
+                        OnFrame = (bgr, w, h, utc) => { var mp = host.PipeOf(id); if (mp != null) mp.ApplyMasksOther(bgr, w, h);   // privacy masks (Masks.cs)
+                            lock (feeds) { feed.Pending = bgr; feed.W = w; feed.H = h; feed.Utc = utc; feed.Frames++; } work.Set(); },
                         Refresh = () => { var c = host.MainCandidates(id).Find(x => x.Tier == tier); return c == null ? null : c.Spec; } };
                     host.Log("face watch: " + id + " main stream from " + tier + " (" + c0.Spec.Origin + ")" + (stalled ? " - the previous source stalled" : cur > pick ? " - a better source is listed" : ""));
                     f.Src.Start();

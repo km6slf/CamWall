@@ -49,6 +49,8 @@ namespace CamWall.Ai
         public WatchService Watch;
         public BoxHistory Boxes;
         public Narrator Llm;
+        public EventMedia Media;   // pictures for AI event descriptions (EventMedia.cs)
+        public Assist Assist;      // scene description, questions, summaries on request (Assist.cs)
         public readonly DetectionBus Bus = new DetectionBus();
         public IPoseSource Pose = new NoPose();
         public PoseService Poses;   // body pose (Pose.cs); config "pose": auto | memryx | onnx | onnx-cpu | off
@@ -104,6 +106,8 @@ namespace CamWall.Ai
             a.Pose = a.Poses;
             a.Events = new EventHub(a.Db, a.S) { Log = a.Log };
             a.Llm = new Narrator(a);
+            a.Media = new EventMedia { Wanted = () => a.Llm.WantsMedia };
+            a.Assist = new Assist(a);
             a.Events.OnPublished = a.Llm.OnEvent;
             a.Llm.Start();
             a.Watch = new WatchService(a);
@@ -406,6 +410,7 @@ namespace CamWall.Ai
             {
                 case "detections": Bus.Serve(ctx, ctx.Request.QueryString["cams"]); return true;
                 case "health": S.Json200(ctx, Health()); return true;
+                case "shift-summary": case "ask": return Llm.Service(ctx, body, caller, name);   // NarratorSummaries.cs
                 case "boxes":
                     {
                         var q = ctx.Request.QueryString;
@@ -425,8 +430,9 @@ namespace CamWall.Ai
                         {
                             var poly = new List<object>();
                             foreach (var pt in z.Points) poly.Add(new List<object> { Math.Round(pt.X, 4), Math.Round(pt.Y, 4) });
-                            // CamWall draws zone, line and door; an out-of-sight zone is a zone with role "outofsight"
-                            zl.Add(new Dictionary<string, object> { { "id", z.Id }, { "name", z.Name }, { "kind", z.Kind == "outofsight" ? "zone" : z.Kind }, { "role", z.Kind }, { "points", poly } });
+                            // CamWall draws zone, line and door; the other kinds (outofsight, route, restricted, unit and the privacy
+                            // mask) are zones with that role
+                            zl.Add(new Dictionary<string, object> { { "id", z.Id }, { "name", z.Name }, { "kind", z.Kind == "line" || z.Kind == "door" ? z.Kind : "zone" }, { "role", z.Kind }, { "points", poly } });
                         }
                         S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "cameraId", cam }, { "profile", p.Profile }, { "zones", zl } });
                         return true;
@@ -448,6 +454,7 @@ namespace CamWall.Ai
             if (path == "/app.js") { SendFile(ctx, "app.js", "text/javascript; charset=utf-8"); return true; }
             if (path == "/style.css") { SendFile(ctx, "style.css", "text/css; charset=utf-8"); return true; }
             if (path == "/llm.js") { SendFile(ctx, "llm.js", "text/javascript; charset=utf-8"); return true; }
+            if (path == "/behaviour.js") { SendFile(ctx, "behaviour.js", "text/javascript; charset=utf-8"); return true; }
             if (path == "/api/status") { S.Json200(ctx, PublicStatus()); return true; }
             if (!path.StartsWith("/api/")) return false;
             var s = Who(ctx);
@@ -455,6 +462,7 @@ namespace CamWall.Ai
             string cam = ctx.Request.QueryString["cam"];
             bool post = ctx.Request.HttpMethod == "POST";
             if (path == "/api/llm" || path.StartsWith("/api/llm/")) return Llm.Route(ctx, s, path, post);
+            if (path.StartsWith("/api/assist/")) return Assist.Route(ctx, s, path, post);
             switch (path)
             {
                 case "/api/whoami": S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "user", s.User }, { "role", s.Role }, { "canEdit", s.Can("manage_analysis") }, { "admin", s.Admin } }); return true;
@@ -539,7 +547,7 @@ namespace CamWall.Ai
                 {
                     var z = o as Dictionary<string, object>;
                     string kind = AddonServer.Str(z, "kind") ?? "zone";
-                    if (kind != "zone" && kind != "line" && kind != "door" && kind != "outofsight") continue;
+                    if (!PrivacyMask.ZoneKinds.Contains(kind)) continue;   // zone, line, door, outofsight, route, restricted, unit, mask
                     var zr = new ZoneRow { Name = AddonServer.Str(z, "name"), Kind = kind };
                     if (z.TryGetValue("points", out var pts) && pts is List<object>)
                     {
@@ -589,6 +597,7 @@ namespace CamWall.Ai
             d["queueLatencyMs"] = Queue == null ? 0 : Math.Round(Queue.LatencyMs);
             d["schedulerLevel"] = Scheduler == null ? 0 : Scheduler.Level;
             if (Poses != null) d["pose"] = Poses.Health();
+            d["llm"] = Llm.HealthInfo();   // the language model chosen for this deployment (NVR preflight)
             return d;
         }
 

@@ -92,7 +92,9 @@ namespace CamWall
     {
         public const string HPeer = "X-CamWall-Peer", HTime = "X-CamWall-Time", HSig = "X-CamWall-Sig";
         public const int WindowMs = 10 * 60 * 1000;
-        static readonly HttpClient Client = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2), UseProxy = false }) { Timeout = TimeSpan.FromSeconds(30) };
+        // no client-wide timeout: each call's timeoutMs (default 30 s) decides, so a long call such as the shift summary
+        // (up to 5 minutes) can wait for its answer
+        static readonly HttpClient Client = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2), UseProxy = false }) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         static readonly JsonCompat Json = new JsonCompat();
 
         static string Canonical(string method, string pathAndQuery, long ms, byte[] body)

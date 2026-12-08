@@ -23,7 +23,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CamWall.Ai
 {
-    public class AiDb : IDisposable
+    public partial class AiDb : IDisposable
     {
         readonly SqliteConnection conn;
         readonly object gate = new object();
@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS box_history (camera_id TEXT NOT NULL, start_utc INTEG
 CREATE INDEX IF NOT EXISTS box_history_end ON box_history(end_utc);
 ");
             MigrateLlm();
+            InitBehaviour();   // DbBehaviour.cs
         }
 
         public void Dispose() { lock (gate) conn.Dispose(); }
@@ -379,10 +380,16 @@ CREATE INDEX IF NOT EXISTS ai_summaries_end ON ai_summaries(end_utc);");
             lock (gate)
                 using (var tx = conn.BeginTransaction())
                 {
-                    using (var c = Cmd("DELETE FROM ai_models WHERE endpoint=$e", new object[] { "$e", endpoint })) { c.Transaction = tx; c.ExecuteNonQuery(); }
+                    // models gone from the server are dropped; the others keep their capability check (accepts_video,
+                    // max_images, avg_sec, overrides: DbBehaviour.cs)
+                    var keep = new List<string>(); foreach (var m in models) keep.Add(m.Id);
+                    using (var c = Cmd("DELETE FROM ai_models WHERE endpoint=$e AND model NOT IN (SELECT value FROM json_each($l))", new object[] { "$e", endpoint, "$l", Json.Serialize(keep) })) { c.Transaction = tx; c.ExecuteNonQuery(); }
                     foreach (var m in models)
-                        using (var c = Cmd(@"INSERT OR REPLACE INTO ai_models(endpoint,model,accepts_video,max_images,context_len,probed_utc,kind,vision,vision_known,loaded,cloud,cloud_reason)
-                                             VALUES($e,$m,0,$mi,$cl,$u,$k,$v,$vk,$l,$c,$cr)",
+                        using (var c = Cmd(@"INSERT INTO ai_models(endpoint,model,accepts_video,max_images,context_len,probed_utc,kind,vision,vision_known,loaded,cloud,cloud_reason)
+                                             VALUES($e,$m,0,$mi,$cl,$u,$k,$v,$vk,$l,$c,$cr)
+                                             ON CONFLICT(endpoint,model) DO UPDATE SET context_len=CASE WHEN $cl > 0 THEN $cl ELSE context_len END, probed_utc=$u, kind=$k,
+                                                 vision=$v, vision_known=$vk, loaded=$l, cloud=$c, cloud_reason=$cr,
+                                                 max_images=CASE WHEN caps_utc IS NULL THEN $mi ELSE max_images END",
                             new object[] { "$e", endpoint, "$m", m.Id, "$mi", m.Vision ? 1 : 0, "$cl", m.ContextLen, "$u", now, "$k", kind, "$v", m.Vision ? 1 : 0,
                                            "$vk", m.VisionKnown ? 1 : 0, "$l", m.Loaded, "$c", m.Cloud ? 1 : 0, "$cr", m.CloudReason }))
                         { c.Transaction = tx; c.ExecuteNonQuery(); }

@@ -1,6 +1,8 @@
 // CamWall AI - entry point.
 //
 //   CamWallAI [--home <dir>] [--backend auto|memryx|onnx-cpu|onnx] [--port <n>]   run (as a service, or in a terminal)
+//   CamWallAI --selftest [--selftest-out <dir>]      deterministic test of the event rules and helpers (SelfTest.cs)
+//   CamWallAI --llm-metadata <kind> <url> <model>    what a language model server says about a model
 //   CamWallAI --version
 //
 // Home directory, first match wins: --home, CAMWALL_AI_HOME, the program's folder if config.json is there,
@@ -40,6 +42,10 @@ namespace CamWall.Ai
         {
             var a = new System.Collections.Generic.List<string>(args);
             if (a.Contains("--version")) { Console.WriteLine("CamWall AI " + VersionText); return 0; }
+            // diagnostics: what a model server says about a model (LlmCaps.cs): --llm-metadata <kind> <url> <model>
+            int mi = a.IndexOf("--llm-metadata");
+            if (mi >= 0 && mi + 3 < a.Count) { Console.WriteLine(new JsonCompat().Serialize(Narrator.Metadata(a[mi + 1], a[mi + 2], null, a[mi + 3]))); return 0; }
+            if (a.Contains("--selftest")) { int oi = a.IndexOf("--selftest-out"); return SelfTest.Run(oi >= 0 && oi + 1 < a.Count ? a[oi + 1] : null); }   // SelfTest.cs
             string appDir = AppContext.BaseDirectory;
             string home = ResolveHome(a, appDir);
             try { Directory.CreateDirectory(home); }
