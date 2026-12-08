@@ -38,6 +38,10 @@ Runs on **Windows 10/11, Linux (x64 and ARM64, including Raspberry Pi) and macOS
 
 ## Download
 
+> **2.2 is in development** on the [`camwall-2.2-addons`](https://github.com/km6slf/CamWall/tree/camwall-2.2-addons)
+> branch and isn't released yet: the latest release is 2.1. The files below are what the 2.2 release will contain.
+> To try 2.2 now, build it from source: see [Developing and testing 2.2](#developing-and-testing-22).
+
 **New in 2.2:** add-ons. CamWall can pair with **CamWall NVR**, which records and plays back, and **CamWall AI**,
 which raises events, draws overlays and searches. You pair them in Settings > Add-ons, and CamWall stays the hub
 for cameras and accounts. Live video now uses the best codec your hardware encodes (AV1 where possible) and has a
@@ -109,14 +113,59 @@ More in [docs/install-docker.md](docs/install-docker.md).
 CamWall 2.2 pairs with two optional add-ons. Each is a separate install, on the same computer or another one:
 
 - **[CamWall NVR](docs/nvr.md)** records cameras, AV1 in hardware where it can, and plays them back on a
-  timeline. It exports clips, runs deployments, and keeps the camera clocks while it is paired.
+  timeline. It exports clips with burned-in stamps, keeps the camera clocks while it is paired, and runs
+  **deployments**: preflight, recording plans (Sub stream on the NVR, main stream on the camera's SD card), SD-card
+  import with time correction, close-out with an evidence package and an **ICS 214** draft, and **Export to USB**
+  then delete, so volunteer groups can hand data to the served agency.
 - **[CamWall AI](docs/ai.md)** detects and tracks people with a MemryX MX3 or ONNX Runtime. It raises events
   (fallen person, group running, someone behind the units, ...) and draws live overlays on CamWall's tiles. With
   [face watch](docs/face-watch.md), users with *face search* can watch entrance cameras for one person, such as a
-  missing child at an event, and confirm each possible match.
+  missing child at an event, and confirm each possible match. [Search](docs/search.md) finds people in recordings
+  by description ("red top"), by appearance across cameras, or by face from admin-supplied photos, with face
+  search governed by a per-deployment jurisdiction setting. An optional self-hosted language model (Ollama,
+  LM Studio, vLLM) describes events, double-checks High alerts and writes hourly and shift summaries. It runs on a
+  MemryX MX3, a GPU (DirectML on Windows, CUDA build on Linux) or the CPU; see [GPU sizing](docs/ai.md).
 
 CamWall stays the hub for cameras and accounts. Pair the add-ons in **Settings > Add-ons**. See
 [Add-ons](docs/addons.md) for pairing, permissions, relays and what crosses a radio link.
+
+## Developing and testing 2.2
+
+Until 2.2 is released, build it from the development branch. You need the
+[.NET 10 SDK](https://dotnet.microsoft.com/download), [ffmpeg](https://ffmpeg.org/) on the PATH, and git.
+
+```sh
+git clone -b camwall-2.2-addons https://github.com/km6slf/CamWall.git
+cd CamWall
+git pull                                        # later, to update
+```
+
+CamWall AI needs its model files (not kept in git). Fetch them once; the re-identification model also needs
+`python3 -m pip install numpy onnx` for its conversion:
+
+```sh
+src/CamWall.Ai/tools/get-models.sh              # Linux, macOS
+powershell -File src\CamWall.Ai	ools\get-models.ps1   # Windows
+```
+
+Run each program with its own home folder (settings, accounts and keys live there, outside the repository):
+
+```sh
+dotnet run -c Release --project src/CamWall     -- --home ./devhome         # http://localhost:8088/
+dotnet run -c Release --project src/CamWall.Nvr -- --home ./devhome-nvr     # http://localhost:8089/
+dotnet run -c Release --project src/CamWall.Ai  -- --home ./devhome-ai      # http://localhost:8090/
+```
+
+Then create the admin in CamWall, pair the NVR and CamWall AI in **Settings > Add-ons**, and add cameras. The add-ons
+can run on other computers: give CamWall their address when pairing. Notes for test hosts:
+
+- **GPU:** Windows builds use DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel Arc). Linux builds use the CPU by
+  default; `-p:CamWallOnnxRuntime=cuda` builds for NVIDIA with CUDA. CamWall AI's Hardware page shows what it found
+  and lets an admin choose. The CPU alone keeps up with a few cameras.
+- **Language model:** optional. Point CamWall AI at an Ollama, LM Studio or vLLM server on the LAN and run its
+  capability check. See [docs/ai.md](docs/ai.md) for measured models and how much GPU memory each needs.
+- **USB export without a USB drive:** add `"usbDrives": ["<folder>"]` to the NVR's `config.json` to use a folder.
+- Packaging (installers, .deb, Docker) is described in [Building from source](docs/building.md).
 
 ## Documentation
 
@@ -125,7 +174,8 @@ CamWall stays the hub for cameras and accounts. Pair the add-ons in **Settings >
 - [Using CamWall on an AREDN mesh](docs/aredn.md): placement, bandwidth, advertised services, Part 97
 - [Time and camera clocks](docs/time.md): clock sync, time server, offline time, the offset log
 - [Add-ons: CamWall NVR and CamWall AI](docs/addons.md): pairing, permissions, recordings, relays, AI overlays
-- [CamWall NVR](docs/nvr.md) and [CamWall AI](docs/ai.md): install, requirements, ports, permissions
+- [CamWall NVR](docs/nvr.md) and [CamWall AI](docs/ai.md): install, requirements, ports, permissions, GPU sizing
+- [Search](docs/search.md): description, appearance and face search in recordings
 - [Face watch](docs/face-watch.md): watching for a missing person with CamWall AI, its limits, and the legal notes
 - [Configuration reference](docs/configuration.md)
 - [Security](docs/security.md)
