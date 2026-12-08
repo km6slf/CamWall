@@ -38,7 +38,9 @@ namespace CamWall.Ai
             for (int i = 0; i < Math.Max(1, b.Workers); i++)
             {
                 int w = i;
-                new Thread(() => Worker(w)) { IsBackground = true, Name = "detect-" + i }.Start();
+                var t = new Thread(() => Worker(w)) { IsBackground = true, Name = "detect-" + i };
+                threads.Add(t);
+                t.Start();
             }
         }
 
@@ -62,7 +64,16 @@ namespace CamWall.Ai
             }
         }
 
-        public void Stop() { running = false; lock (gate) Monitor.PulseAll(gate); }
+        readonly List<Thread> threads = new List<Thread>();
+
+        // Waits (up to 5 s) for a detection in progress: disposing the backend under a running session hung OpenVINO.
+        public void Stop()
+        {
+            running = false;
+            lock (gate) Monitor.PulseAll(gate);
+            var until = DateTime.UtcNow.AddSeconds(5);
+            foreach (var t in threads) { var left = until - DateTime.UtcNow; if (left > TimeSpan.Zero) t.Join(left); }
+        }
 
         void Worker(int w)
         {

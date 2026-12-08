@@ -360,10 +360,17 @@ namespace CamWall.Ai
                 foreach (var kv in Pdh.AdapterMemory()) { var g = all.FirstOrDefault(x => x.Luid == kv.Key); if (g != null) g.Used = kv.Value; }
             }
             else if (OperatingSystem.IsLinux())
+            {
                 foreach (var g in all.Where(x => x.VendorId == Gpus.Amd && x.Pci != ""))
                 {
                     long v; if (long.TryParse(ReadSys(Path.Combine("/sys/bus/pci/devices", g.Pci, "mem_info_vram_used")), out v)) g.Used = v;
                 }
+                // xe reports the VRAM in use only to privileged programs (root, CAP_PERFMON); 0 means unknown
+                foreach (var g in all.Where(x => x.KernelDriver == "xe" && x.Node != "" && x.Memory > 0))
+                {
+                    long used; if (XeQuery.Vram(g.Node, out used) > 0 && used > 0) g.Used = used;
+                }
+            }
         }
 
         // Windows performance counters through PDH: GPU Engine utilisation (every program, and this process), and the

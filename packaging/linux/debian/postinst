@@ -7,10 +7,21 @@ if [ "$1" = "configure" ]; then
   # GPU video encoding (VA-API / NVENC) needs the device groups
   for g in video render; do getent group "$g" >/dev/null && adduser --quiet camwall "$g" || true; done
   visudo -cf /etc/sudoers.d/camwall >/dev/null 2>&1 || echo "warning: /etc/sudoers.d/camwall was rejected by visudo; CamWall can't update the firewall itself"
+  # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
+  # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
+  first=""
+  if [ -z "$2" ] || [ -e /var/lib/camwall/.removed ]; then first=1; fi
+  rm -f /var/lib/camwall/.removed
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    systemctl enable camwall >/dev/null
-    systemctl restart camwall
+    if [ -n "$first" ]; then
+      systemctl enable camwall >/dev/null
+      systemctl restart camwall
+    elif systemctl is-enabled --quiet camwall 2>/dev/null; then
+      systemctl restart camwall
+    else
+      echo "camwall is disabled, so it was left stopped ('sudo systemctl enable --now camwall' starts it)."
+    fi
   fi
   # The web port: Settings > Network (data/settings.json), else config.json, else 8088
   port=$(cat "/var/lib/camwall/data/settings.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"network":{[^}]*' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)

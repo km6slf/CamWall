@@ -11,8 +11,9 @@
 //             architecture.input_modalities contains "image" (vision). GET /health answers service "strata".
 //   lmstudio  GET /api/v0/models: type llm | vlm (vision) | embeddings (left out), state loaded | not-loaded,
 //             max_context_length
-//   ollama    GET /api/version and /api/tags, GET /api/ps (loaded models), POST /api/show {model} per model (at most 40):
-//             capabilities contains "vision", model_info "<arch>.context_length", remote_host (a cloud model)
+//   ollama    GET /api/version and /api/tags, GET /api/ps (loaded models and the context they run with: Ollama's
+//             num_ctx), POST /api/show {model} per model (at most 40): capabilities contains "vision", model_info
+//             "<arch>.context_length" (the model's maximum, shown only while it isn't loaded), remote_host (a cloud model)
 //   openai    GET /v1/models (ids only), plus llama.cpp's GET /props when it answers (modalities.vision, n_ctx)
 //   auto      tries Ollama (/api/version), then LM Studio (/api/v0/models), then /v1/models (Strata when owned_by or
 //             /health say so, else a generic OpenAI-compatible server)
@@ -244,8 +245,15 @@ namespace CamWall.Ai
             if (tags == null || !tags.ContainsKey("models")) { if (!must) return null; return new LlmServer { Kind = "ollama", Name = "Ollama", Error = err ?? "no model list (GET /api/tags)" }; }
             var s = new LlmServer { Kind = "ollama", Name = "Ollama", Version = AddonServer.Str(v, "version") };
             var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var loadedCtx = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var ps = Get(b + "/api/ps", key, t);
-            foreach (var m in Items(ps, "models")) { string n = AddonServer.Str(m, "name") ?? AddonServer.Str(m, "model"); if (n != null) loaded.Add(n); }
+            foreach (var m in Items(ps, "models"))
+            {
+                string n = AddonServer.Str(m, "name") ?? AddonServer.Str(m, "model");
+                if (n == null) continue;
+                loaded.Add(n);
+                int c = Int(m, "context_length"); if (c > 0) loadedCtx[n] = c;
+            }
             int shown = 0;
             foreach (var m in Items(tags, "models"))
             {
@@ -269,6 +277,8 @@ namespace CamWall.Ai
                         remote = remote ?? AddonServer.Str(show, "remote_host");
                     }
                 }
+                // a loaded model runs with Ollama's num_ctx, usually far below the model's maximum from /api/show
+                int lc; if (loadedCtx.TryGetValue(id, out lc)) lm.ContextLen = lc;
                 lm.CloudReason = LlmPrivacy.ModelCloudReason(id, remote);
                 lm.Cloud = lm.CloudReason != null;
                 if (lm.Cloud && lm.Loaded == "not loaded") lm.Loaded = "";
@@ -378,6 +388,25 @@ namespace CamWall.Ai
             var s = Probe("auto", url, null, Math.Max(timeoutMs, 3000));
             if (!s.Ok && s.Kind == "openai") s.Name = "something answers on port " + u.Port + ", but not as a model server";
             return s;
+        }
+
+        // Ollama: the context the model is loaded with now (GET /api/ps "context_length", what "ollama ps" shows), or 0
+        // when it isn't loaded or this Ollama doesn't say.
+        public static int OllamaLoadedContext(string baseUrl, string key, string model)
+        {
+            try
+            {
+                int st; string err;
+                var ps = Call(HttpMethod.Get, baseUrl + "/api/ps", key, null, 4000, out st, out err);
+                foreach (var m in Items(ps, "models"))
+                {
+                    string n = AddonServer.Str(m, "name") ?? AddonServer.Str(m, "model");
+                    if (n != null && (string.Equals(n, model, StringComparison.OrdinalIgnoreCase) || string.Equals(n, model + ":latest", StringComparison.OrdinalIgnoreCase)))
+                        return Int(m, "context_length");
+                }
+            }
+            catch { }
+            return 0;
         }
 
         // Is the server there? GET /v1/models (lists, loads nothing).

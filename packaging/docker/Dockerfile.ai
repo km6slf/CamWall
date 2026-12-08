@@ -16,7 +16,7 @@ ARG TARGETARCH
 RUN set -eu \
  && apt-get update \
  && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
- && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 pciutils \
       tzdata curl \
  && arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
  && curl -fsSL "https://github.com/km6slf/CamWall/releases/download/ai-v${VERSION}/camwall-ai-${VERSION}-linux-${arch}.tar.gz" | tar -xz -C /tmp \
@@ -25,6 +25,7 @@ RUN set -eu \
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home-dir /var/lib/camwall-ai --shell /usr/sbin/nologin camwall-ai \
  && mkdir -p /var/lib/camwall-ai && chown camwall-ai:camwall-ai /var/lib/camwall-ai
+# pciutils (lspci, with pci.ids): the Hardware page and log name GPUs by model, not "Intel GPU (device e211)".
 # The MemryX runtime (libmemx-accl) is not in Debian: mount it from the host, or extend this image with MemryX's
 # packages from https://developer.memryx.com. Without it CamWall AI uses ONNX Runtime on the CPU.
 ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-ai/.net \

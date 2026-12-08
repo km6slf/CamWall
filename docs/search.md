@@ -47,6 +47,13 @@ Each crop is analysed on one worker thread, in batches of up to 8:
 Rows go to the `crops` table in `ai.db` (created by the search code itself), and the track row gets its deployment
 and majority attributes.
 
+**Parked vehicles** aren't stored again and again: after a restart of CamWall AI (or when the tracker loses a car
+behind a passer-by) a parked car gets a new track. A new vehicle track whose first crop shows the same thing (SigLIP
+cosine 0.9 or more) in the same place (box overlap, IoU, 0.7 or more) on the same camera as a track seen within the
+last 24 hours is linked to that track instead: it stores no crops, and the earlier track's end time moves on to when
+the car was last seen. `searchStationaryHours` in `config.json` sets the window (0 turns this off). People are never
+linked this way. The search status counts the links (`stationaryLinked`).
+
 ### Vector search: brute force, not sqlite-vec
 
 The embeddings are also held in memory (float16) and a query is a brute-force cosine scan after the filters (time,

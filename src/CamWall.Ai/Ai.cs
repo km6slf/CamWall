@@ -105,6 +105,7 @@ namespace CamWall.Ai
             string poseChoice = Environment.GetEnvironmentVariable("CAMWALL_AI_POSE") ?? Cfg(a.config, "pose") ?? "auto";
             Gpus.UsageProbe = GpuStatus.FillUsed;
             object gpuEx; a.config.TryGetValue("gpuExclude", out gpuEx);
+            OrtNative.Check(a.Log);   // ONNX Runtime's providers, or a clear error when it can't load
             Gpus.Configure(Cfg(a.config, "gpu"), a.Log, Gpus.ParseExclude(gpuEx));   // before any ONNX session: they all use the chosen GPU
             Ffmpeg.UseChosenGpu(a.Log);   // hardware decoding on the same GPU
             a.Backend = Backends.Create(backendChoice ?? Cfg(a.config, "backend"), a.Log, a.backendNotes, poseChoice);

@@ -205,16 +205,19 @@ docker build -f packaging/docker/Dockerfile.src     -t camwall     "$B"
 docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr "$B"
 docker build -f packaging/docker/Dockerfile.ai.src  -t camwall-ai  "$B"
 R=$(getent group render | cut -d: -f3); V=$(getent group video | cut -d: -f3)   # for Intel/AMD GPUs
-docker run -d --name camwall     --network host --device /dev/dri --group-add $R --group-add $V \
-  -v /etc/localtime:/etc/localtime:ro -v camwall-data:/var/lib/camwall camwall
-docker run -d --name camwall-nvr --network host --device /dev/dri --group-add $R --group-add $V \
-  -v /etc/localtime:/etc/localtime:ro -v camwall-nvr-data:/var/lib/camwall-nvr camwall-nvr
-docker run -d --name camwall-ai  --network host \
-  -v /etc/localtime:/etc/localtime:ro -v camwall-ai-data:/var/lib/camwall-ai camwall-ai
+TZ=America/Los_Angeles   # your time zone (a mounted /etc/localtime doesn't reach .NET in these images)
+docker run -d --name camwall     --network host -e TZ=$TZ --device /dev/dri --group-add $R --group-add $V \
+  -v camwall-data:/var/lib/camwall camwall
+docker run -d --name camwall-nvr --network host -e TZ=$TZ --device /dev/dri --group-add $R --group-add $V \
+  -v camwall-nvr-data:/var/lib/camwall-nvr camwall-nvr
+docker run -d --name camwall-ai  --network host -e TZ=$TZ --device /dev/dri --group-add $R --group-add $V \
+  -v camwall-ai-data:/var/lib/camwall-ai camwall-ai
 docker exec -it camwall /opt/camwall/CamWall --reset-admin admin && docker restart camwall
 ```
 
-Leave out `--device` and `--group-add` on a host without an Intel/AMD GPU. From a clone, use `.` instead of `"$B"`.
+Leave out `--device` and `--group-add` on a host without an Intel/AMD GPU. The AI uses the GPU to decode video (its
+models run on the CPU in this image). The NVR's volume gets a `config.json` (from `config.example.json`) on its first
+start, as the .deb does. From a clone, use `.` instead of `"$B"`.
 The add-ons' compose files (`packaging/docker/docker-compose.nvr.yml`, `docker-compose.ai.yml`) build the same way.
 See [docs/install-docker.md](docs/install-docker.md) for NVIDIA, time zones and ports.
 

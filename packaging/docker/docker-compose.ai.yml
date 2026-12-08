@@ -13,15 +13,17 @@ services:
     restart: unless-stopped
     volumes:
       - camwall-ai-data:/var/lib/camwall-ai
-      # times in the AI's pages follow the host's time zone
-      - /etc/localtime:/etc/localtime:ro
       # MemryX MX3 (the host runs MemryX's driver and mxa_manager): uncomment this line and the devices below
       # - /run/mxa_manager:/run/mxa_manager
-    # environment:
-    #   TZ: America/Los_Angeles      # or set the time zone by name
+    # Your time zone, by name: times in the pages, stamps and logs follow it. (Mounting /etc/localtime doesn't work:
+    # in these Debian trixie images it is a link to Etc/UTC, and .NET takes the zone's name from the link.)
+    environment:
+      TZ: America/Los_Angeles
+    # Hardware video decoding on Intel/AMD (VA-API): uncomment devices and group_add, with the host's render and video
+    # group IDs. Without it the AI decodes in software (its models run on the CPU in this image either way).
     # devices:
-    #   - /dev/memx0:/dev/memx0      # MemryX MX3
     #   - /dev/dri:/dev/dri          # VA-API decoding on Intel/AMD (with group_add below)
+    #   - /dev/memx0:/dev/memx0      # MemryX MX3
     # group_add:                     # the host's render and video group IDs (getent group render video)
     #   - "993"
     #   - "44"

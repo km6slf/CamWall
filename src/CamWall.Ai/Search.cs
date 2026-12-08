@@ -5,6 +5,7 @@
 // Web API (session; the page is /search.html, also reached from the NVR's header link with ?deployment=&camera=):
 //   GET  /api/search/meta                   cameras, zones, deployments, models, the user's permissions, limits
 //   POST /api/search {q, camera?, deployment?, from?, to?, attrs?:{upper, lower, hat, bag, label}, limit?}
+//   GET  /api/search?q=&camera=&...&upper=&lower=&label=&hat=&bag=   the same as query parameters (405 without any)
 //                                           [view_recordings] -> {parsed, results:[track, best crop, camera, time, clip]}
 //   GET  /api/search/track?id=              a track's crops and attributes [view_recordings]
 //   GET  /api/search/crop?id=               a crop's JPEG [view_recordings]
@@ -179,6 +180,10 @@ namespace CamWall.Ai
             string dep = Selector.TrackDone(cam, t.Id);
             Faces.TrackDone(key);
             if (!Ready) return;
+            // a parked vehicle's later track: the earlier one was seen until now
+            string twin; lock (twinOf) { if (twinOf.TryGetValue(key, out twin)) twinOf.Remove(key); }
+            if (!string.IsNullOrEmpty(twin) && t.LastSeenUtc > 0)
+                try { Db.TouchTrack(twin, cam, dep, t.Label, t.StartUtc, t.LastSeenUtc, null); } catch (Exception e) { host.Log("search: track " + twin + ": " + e.Message); }
             // Pipeline.TrackDone has just written the track row (deployment and attributes empty): put them back
             var crops = Index.OfTrack(key);
             if (crops.Count == 0 && dep == null) return;
@@ -247,6 +252,12 @@ namespace CamWall.Ai
                 var j = batch[i];
                 var e = embs[i];
                 bool person = j.Label == "person";
+                // a parked vehicle seen again (a new track after a restart, or after the tracker lost it): no new crops
+                if (!person)
+                {
+                    string prior = StationaryTwin(j, e);
+                    if (prior != null) { Db.TouchTrack(prior, j.Cam, j.Deployment, j.Label, j.TrackStart, j.Utc, j.Zones); Linked++; continue; }
+                }
                 var hist = Attributes.Histograms(j.Px, j.W, j.H, j.Kp, person);
                 string upper, lower = null; double hat = 0, bag = 0;
                 double share;
@@ -278,13 +289,52 @@ namespace CamWall.Ai
                 Db.InsertCrop(row);
                 Db.TouchTrack(j.Track, j.Cam, j.Deployment, j.Label, j.TrackStart, j.Utc, j.Zones);
                 Index.Add(new VecIndex.Entry { Id = j.Id, Track = j.Track, Camera = j.Cam, Deployment = j.Deployment, Label = j.Label, Utc = j.Utc, Upper = upper, Lower = lower,
-                    Hat = hat, Bag = bag, Emb = HalfOf(e), ReId = reids == null || reids[i] == null ? null : HalfOf(reids[i]), Hist = hist });
+                    Hat = hat, Bag = bag, Emb = HalfOf(e), ReId = reids == null || reids[i] == null ? null : HalfOf(reids[i]), Hist = hist, Box = j.Box, HasBox = true });
                 if (j.ReplaceId != null) DeleteCrop(j.ReplaceId);
                 Stored++; Bytes += jpg.Length;
                 lock (storedTimes) { storedTimes.Enqueue(j.Utc); while (storedTimes.Count > 0 && j.Utc - storedTimes.Peek() > 60000) storedTimes.Dequeue(); }
                 var crops = Index.OfTrack(j.Track);
                 Db.SetTrackExtras(j.Track, j.Deployment, TrackAttrs(crops));
             }
+        }
+
+        // Stationary vehicles: a new vehicle track whose first crop shows the same thing (SigLIP cosine >= 0.9) in the same
+        // place (box IoU >= 0.7) on the same camera as a track seen within the last searchStationaryHours (default 24;
+        // 0 turns this off) is that track again: it is linked (the earlier track's end moves on) and stores no crops.
+        // Decided once per track, on its first crop; a track that already has crops of its own stays itself.
+        public long Linked;
+        readonly Dictionary<string, string> twinOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        internal const double TwinSim = 0.9, TwinIou = 0.7;
+
+        string StationaryTwin(CropJob j, float[] e)
+        {
+            lock (twinOf) { string known; if (twinOf.TryGetValue(j.Track, out known)) return known == "" ? null : known; }
+            string twin = null;
+            double hours = 24; double hv;
+            if (double.TryParse(Cfg("searchStationaryHours"), NumberStyles.Float, CultureInfo.InvariantCulture, out hv) && hv >= 0) hours = hv;
+            if (hours > 0 && Index.OfTrack(j.Track).Count == 0)
+            {
+                long since = j.Utc - (long)(hours * 3600000);
+                var best = new Dictionary<string, double>(StringComparer.Ordinal);   // earlier track -> best cosine
+                foreach (var x in Index.All())
+                {
+                    if (!x.HasBox || x.Camera != j.Cam || x.Label != j.Label || x.Track == j.Track || x.Track == null) continue;
+                    if (Box.IoU(x.Box, j.Box) < TwinIou) continue;
+                    double sim = VecIndex.Dot(x.Emb, e);
+                    double had; if (sim >= TwinSim && (!best.TryGetValue(x.Track, out had) || sim > had)) best[x.Track] = sim;
+                }
+                foreach (var kv in best.OrderByDescending(kv => kv.Value))
+                {
+                    long end = Db.TrackEnd(kv.Key);
+                    if (end >= since) { twin = kv.Key; break; }
+                }
+            }
+            lock (twinOf)
+            {
+                if (twinOf.Count > 20000) twinOf.Clear();
+                twinOf[j.Track] = twin ?? "";
+            }
+            return twin;
         }
 
         // The colour of a region: 60% its histogram, 40% SigLIP's opinion among the colours. SigLIP sees the whole crop,
@@ -583,7 +633,26 @@ namespace CamWall.Ai
             if (!Ready) { host.S.WriteJson(ctx, 503, AddonServer.Err("Search is not available: " + Note)); return true; }
             switch (path)
             {
-                case "/api/search": host.S.Json200(ctx, TextSearch(s, host.S.Parse(host.S.ReadBody(ctx)))); return true;
+                case "/api/search":
+                    {
+                        if (post) { host.S.Json200(ctx, TextSearch(s, host.S.Parse(host.S.ReadBody(ctx)))); return true; }
+                        // GET ?q=...&camera=&deployment=&from=&to=&limit=&upper=&lower=&label=&hat=&bag= (the same search)
+                        var qs = ctx.Request.QueryString;
+                        if (string.IsNullOrEmpty(qs["q"]) && string.IsNullOrEmpty(qs["camera"]) && string.IsNullOrEmpty(qs["label"]) && string.IsNullOrEmpty(qs["upper"]) && string.IsNullOrEmpty(qs["lower"]))
+                        {
+                            ctx.Response.SetHeader("Allow", "GET, POST");
+                            host.S.WriteJson(ctx, 405, AddonServer.Err("Search with POST /api/search {\"q\": \"...\"} or GET /api/search?q=..."));
+                            return true;
+                        }
+                        var b = new Dictionary<string, object>();
+                        foreach (var k in new[] { "q", "camera", "deployment", "from", "to", "limit" }) if (!string.IsNullOrEmpty(qs[k])) b[k] = qs[k];
+                        var at = new Dictionary<string, object>();
+                        foreach (var k in new[] { "upper", "lower", "label" }) if (!string.IsNullOrEmpty(qs[k])) at[k] = qs[k];
+                        foreach (var k in new[] { "hat", "bag" }) if (!string.IsNullOrEmpty(qs[k])) at[k] = qs[k] == "true" || qs[k] == "1";
+                        if (at.Count > 0) b["attrs"] = at;
+                        host.S.Json200(ctx, TextSearch(s, b));
+                        return true;
+                    }
                 case "/api/search/reid": { var r = ReIdSearch(s, host.S.Parse(host.S.ReadBody(ctx))); host.S.WriteJson(ctx, r.ContainsKey("ok") && (bool)r["ok"] ? 200 : 400, r); return true; }
                 case "/api/search/track": host.S.Json200(ctx, TrackDetail(ctx.Request.QueryString["id"])); return true;
                 case "/api/search/crop":
@@ -630,7 +699,7 @@ namespace CamWall.Ai
                 d["load"] = Math.Round(load * 100, 1);
             }
             int q; lock (jobs) q = jobs.Count;
-            d["queued"] = q; d["stored"] = Stored; d["replacedDeleted"] = Deleted; d["errors"] = Errors; d["lastError"] = LastError; d["bytesWritten"] = Bytes;
+            d["queued"] = q; d["stored"] = Stored; d["stationaryLinked"] = Linked; d["replacedDeleted"] = Deleted; d["errors"] = Errors; d["lastError"] = LastError; d["bytesWritten"] = Bytes;
             d["offered"] = Selector.Offered; d["accepted"] = Selector.Accepted; d["skippedMaskOrDoor"] = Selector.SkippedMask; d["skippedSmall"] = Selector.SkippedSmall;
             d["pausedOverload"] = Selector.Paused; d["queueFull"] = Selector.QueueFull; d["capPerFrame"] = Selector.CapPerFrame;
             if (Faces != null) d["faces"] = Faces.Status();
