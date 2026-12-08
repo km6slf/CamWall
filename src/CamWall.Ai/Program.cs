@@ -4,6 +4,7 @@
 //   CamWallAI --selftest [--selftest-out <dir>]      deterministic test of the event rules and helpers (SelfTest.cs)
 //   CamWallAI --llm-metadata <kind> <url> <model>    what a language model server says about a model
 //   CamWallAI --version
+//   CamWallAI [--home <dir>] --pair-code    print the running service's pairing code (asks it on 127.0.0.1) and exit
 //
 // Home directory, first match wins: --home, CAMWALL_AI_HOME, the program's folder if config.json is there,
 // else %ProgramData%\CamWallAI (Windows), /var/lib/camwall-ai (Linux), /Library/Application Support/CamWallAI.
@@ -48,6 +49,7 @@ namespace CamWall.Ai
             if (a.Contains("--selftest")) { int oi = a.IndexOf("--selftest-out"); return SelfTest.Run(oi >= 0 && oi + 1 < a.Count ? a[oi + 1] : null); }   // SelfTest.cs
             string appDir = AppContext.BaseDirectory;
             string home = ResolveHome(a, appDir);
+            if (a.Contains("--pair-code")) return CamWall.PairCodeCli.Run(home, "CamWall AI", DefaultPort);
             try { Directory.CreateDirectory(home); }
             catch (Exception e) { Console.Error.WriteLine("CamWall AI: can't use " + home + " (" + e.Message + "). Use --home <folder>."); return 2; }
             int bi = a.IndexOf("--backend");

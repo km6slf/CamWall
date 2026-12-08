@@ -26,14 +26,30 @@ namespace CamWall.Ai
         // actually decodes on this computer. A short H.264 clip is made with whatever encoder exists, then decoded with
         // each candidate; ffmpeg errors out on a broken one. Every ffmpeg goes through Core's ChildProcesses, so none
         // outlives the service.
-        public static void Init(string configured, string appDir, string workDir, Action<string> log)
+        public static void Init(string configured, string appDir, string workDir, Action<string> log) { Init(configured, appDir, workDir, log, 0); }
+
+        static void Init(string configured, string appDir, string workDir, Action<string> log, int attempt)
         {
             Path = FfmpegLocator.Find(appDir, configured);
             if (Path == null) { Status = "ffmpeg not found: install ffmpeg 6 or later, or set \"ffmpeg\" in config.json"; log("decode: " + Status); return; }
             ProbePath = FfmpegLocator.ProbeNextTo(Path);
+            // ffmpeg there but unable to run (a fresh install whose libraries aren't set up yet): nothing is tested
+            // now; try again after 2, 5 and 15 minutes, then every 15 minutes
+            string startErr = StartError();
+            if (startErr != null)
+            {
+                Status = "ffmpeg can't start: " + startErr + " (checking again in a few minutes)";
+                log("decode: ffmpeg at " + Path + " - " + Status);
+                int[] waits = { 2, 5, 15 };
+                int wait = waits[Math.Min(attempt, waits.Length - 1)];
+                new Thread(() => { Thread.Sleep(TimeSpan.FromMinutes(wait)); Init(configured, appDir, workDir, log, attempt + 1); }) { IsBackground = true, Name = "ffmpeg-retry" }.Start();
+                return;
+            }
+            HwTested.Clear(); HwAccel = null;
             string sample = System.IO.Path.Combine(workDir, "hwtest.mp4");
             try
             {
+                if (File.Exists(sample) && new FileInfo(sample).Length < 1000) File.Delete(sample);   // a broken sample from an earlier failure
                 if (!File.Exists(sample))
                     Run("-hide_banner -loglevel error -nostdin -y -f lavfi -i testsrc2=size=640x360:rate=10 -frames:v 20 -c:v libx264 -pix_fmt yuv420p \"" + sample + "\"", 30000);
                 if (!File.Exists(sample))
@@ -54,6 +70,21 @@ namespace CamWall.Ai
             }
             Status = "ready, " + (HwAccel != null ? "hardware decoding with " + HwAccel : "software decoding");
             log("decode: ffmpeg at " + Path + " - " + Status + (HwTested.Count > 0 ? " (tested: " + string.Join(", ", HwTested) + ")" : ""));
+        }
+
+        // null when "ffmpeg -version" works, else the first line of what it printed
+        static string StartError()
+        {
+            try
+            {
+                var p = ChildProcesses.Start(new ProcessStartInfo { FileName = Path, Arguments = "-hide_banner -version", UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true });
+                var o = p.StandardOutput.ReadToEndAsync(); var e = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } return "ffmpeg -version didn't finish in 15 s"; }
+                if (p.ExitCode == 0 && o.Result.Contains("ffmpeg version")) return null;
+                foreach (var l in (e.Result + "\n" + o.Result).Replace("\r", "").Split('\n')) if (l.Trim().Length > 0) return l.Trim();
+                return "exit code " + p.ExitCode;
+            }
+            catch (Exception ex) { return ex.Message; }
         }
 
         static bool TestHw(string hw, string sample)

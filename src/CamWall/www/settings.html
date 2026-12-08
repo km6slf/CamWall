@@ -273,6 +273,7 @@
           <option value="h264">H.264</option><option value="original">Original (no re-encode)</option></select></label>
         <button class="btn primary">Save</button>
         <button class="btn" type="button" id="reprobe" title="Run the encoder speed and delay test again (takes up to a minute)">Test encoders again</button>
+        <span id="probeWarn" class="msg err" style="display:none;margin:0"></span>
       </form>
       <div class="msg" id="codecMsg"></div>
       <dl class="kv" id="videoInfo"></dl>
@@ -517,7 +518,8 @@ function renderCameras() {
         '</div></details>' +
       (S.nvrPaired ? '<details style="width:100%" open><summary class="muted" style="cursor:pointer">CamWall NVR</summary>' +
         '<div class="form" style="margin-top:8px">' +
-        '<label class="check"><input type="checkbox" name="record"' + (c.record ? ' checked' : '') + '> Record with NVR</label>' +
+        '<label class="check"><input type="checkbox" name="record"' + (c.record ? ' checked' : '') + (c.snapshotOnly && !c.record ? ' disabled' : '') + '> Record with NVR' +
+          (c.snapshotOnly ? ' <span class="muted">(snapshot-only cameras can\'t be recorded: no video stream)</span>' : '') + '</label>' +
         '<label>Stream <select name="recordStream">' + [['Sub', 'Sub-stream (default; main stays on the SD card)'], ['Main', 'Main stream'], ['Both', 'Main and sub'], ['SD', 'SD card only']]
           .map(o => '<option value="' + o[0] + '"' + (c.recordStream === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></label>' +
         '<label title="The main stream is recorded throughout and kept only around motion or alerts (10 s before to 30 s after); the sub-stream, if recorded, is always kept">Keep main stream <select name="recordMainWhen">' +
@@ -1087,6 +1089,11 @@ function renderVideo() {
     '</td><td>' + esc(p.family) + '</td><td>' + (p.fps1080 > 0 ? Math.round(p.fps1080) + ' fps' : '-') + '</td><td>' + (p.latencyMs >= 0 ? Math.round(p.latencyMs) + ' ms' : '-') +
     '</td><td>' + (p.usable ? 'yes' + (p.simple ? ' <span class="muted">(without low-latency extras)</span>' : '') : '<span class="muted">' + esc(p.error || 'no') + '</span>') + '</td></tr>').join('') ||
     '<tr><td colspan="6" class="empty">' + (v.probing ? 'Testing encoders...' : 'No encoder test results yet.') + '</td></tr>';
+  // ffmpeg can't start (missing library after a fresh install, for example): say why, next to the button
+  const pw = $('probeWarn');
+  pw.style.display = v.ffmpegError || (v.retryInSec > 0 && !(v.probes || []).some(p => p.usable)) ? '' : 'none';
+  pw.textContent = (v.ffmpegError ? 'ffmpeg can\'t start: ' + v.ffmpegError + '. ' : 'Video isn\'t available yet. ') +
+    (v.retryInSec > 0 ? 'CamWall checks again in about ' + Math.max(1, Math.round(v.retryInSec / 60)) + ' min, or press Test encoders again.' : 'Press Test encoders again once it is fixed.');
   $('videoInfo').innerHTML = '<dt>Status</dt><dd>' + esc(v.status) + '</dd>' + (v.av1Note ? '<dt>AV1 delay</dt><dd>' + esc(v.av1Note) + '</dd>' : '') + (v.ffmpeg ? '<dt>ffmpeg</dt><dd class="mono">' + esc(v.ffmpeg) + '</dd>' : '') +
     Object.keys(v.encoders || {}).map(k => '<dt>' + esc(k) + '</dt><dd>' + (v.encoders[k].length ? esc(v.encoders[k].join(', ')) : '<span class="muted">none</span>') + '</dd>').join('');
   $('videoRows').innerHTML = (v.sessions || []).map(s => '<tr><td>' + esc(s.camera) + '</td><td>' + esc(s.quality) + '</td><td>' + esc(s.codec) + '</td><td>' +
@@ -1158,7 +1165,7 @@ function setTime(t) {
     banner.style.display = '';
     banner.innerHTML = '<b>Is this time correct?</b> CamWall shows <b class="mono" data-livetime></b>' +
       (Math.abs(diff) >= 3 ? '; this device shows <b class="mono">' + esc(new Date(dev).toLocaleString()) + '</b> (' + esc(fmtSpan(diff * 1000)) + (diff > 0 ? ' later' : ' earlier') + ')' : '') +
-      '. This computer\'s clock isn\'t synced, so CamWall can\'t confirm it, and sets camera clocks only once the time is confirmed. ' +
+      '. CamWall can\'t confirm this computer\'s clock: ' + esc((t.detail || 'it isn\'t synced').replace(/\.$/, '')) + '. It sets camera clocks only once the time is confirmed. ' +
       '<button class="btn small primary" data-timeyes>Yes, it\'s correct</button> <button class="btn small" data-timeset>Use this device\'s time</button>';
   } else banner.style.display = 'none';
   $('tStatus').innerHTML = '<dt>Source</dt><dd>' + esc(SOURCE[t.source] || t.source) + (t.trusted ? '' : ' <span class="pill unstable">CHECK</span>') + '</dd>' +
@@ -1270,6 +1277,38 @@ $('fwForm').addEventListener('submit', async e => {
 // ---------------------------------------------------------------- add-ons
 const KIND = { nvr: 'CamWall NVR', ai: 'CamWall AI' };
 let addonEdit = null;
+// A viewer address a browser on another device can't resolve: a container or short host name (no dots, not an IP,
+// not localhost), e.g. http://camwall-nvr:8089 from a Docker network.
+function viewerSuspect(url) {
+  let h = '';
+  try { h = new URL(url).hostname; } catch (e) { return false; }
+  return !!h && h !== 'localhost' && !h.includes('.') && !h.includes(':') && !h.startsWith('[');
+}
+// After pairing: ask for a viewer address browsers can open, and (for the NVR) which cameras to record.
+function afterPair(peer, msgId) {
+  if (!peer) return;
+  const notes = [];
+  if (viewerSuspect(peer.viewerUrl)) {
+    addonEdit = peer.id; renderAddons();
+    notes.push('Browsers probably can\'t open <span class="mono">' + esc(peer.viewerUrl) + '</span> (a container or short host name). ' +
+      'Set <b>Viewers open</b> above to the address browsers use (for example <span class="mono">http://' + esc(location.hostname) + ':' + esc(new URL(peer.viewerUrl).port || '80') + '</span>) and Save.');
+  }
+  if (peer.kind === 'nvr') {
+    const todo = (S.cameras || []).filter(c => !c.record && !c.snapshotOnly);
+    if (todo.length) notes.push('The NVR records only cameras set to <b>Record with NVR</b>. <button class="btn small primary" type="button" data-recall>Record all ' + todo.length +
+      ' camera' + (todo.length > 1 ? 's' : '') + ' (sub-stream)</button> or choose per camera under <a href="#cameras">Cameras</a> (Edit).');
+  }
+  if (notes.length) { const m = $(msgId); m.className = 'msg ok'; m.innerHTML += (m.textContent ? '<br>' : '') + notes.join('<br>'); }
+}
+document.addEventListener('click', async e => {
+  if (e.target.dataset.recall === undefined) return;
+  const b = e.target, m = b.closest('.msg'), todo = (S.cameras || []).filter(c => !c.record && !c.snapshotOnly);
+  b.disabled = true;
+  let ok = 0, bad = [];
+  for (const c of todo) { try { await api('camera-update', { id: c.id, record: true, recordStream: 'Sub' }); ok++; } catch (err) { bad.push(c.name + ': ' + err.message); } }
+  await load();
+  if (m) { m.className = bad.length ? 'msg err' : 'msg ok'; m.textContent = 'The NVR records ' + ok + ' more camera' + (ok === 1 ? '' : 's') + '.' + (bad.length ? ' Not changed: ' + bad.join('; ') : ''); }
+});
 function renderAddons() {
   const list = S.addons || [];
   if ($('fwCard').style.display === 'none') loadFaceWatch();
@@ -1277,7 +1316,8 @@ function renderAddons() {
   $('addonRows').innerHTML = list.map(a => {
     let h = '<tr><td><b>' + esc(a.name) + '</b><div class="muted" style="font-size:12px">' + esc(KIND[a.kind] || a.kind) + '</div></td>' +
       '<td class="mono">' + esc(a.serviceUrl) + (a.localLan ? '' : ' <span class="tag" title="Across a routed link: no account copy, and camera logins only if allowed">routed</span>') + '</td>' +
-      '<td class="mono">' + esc(a.viewerUrl) + '</td><td>' + esc(ago(a.lastSeenSec)) + '</td><td>' +
+      '<td class="mono">' + esc(a.viewerUrl) + (viewerSuspect(a.viewerUrl) ? '<div class="muted" style="font-size:11px;color:var(--warn);font-family:inherit">Browsers probably can\'t open this name (a container or short host name). ' +
+        '<a href="#addons" data-aedit="' + esc(a.id) + '">Edit</a> it to the address browsers use.</div>' : '') + '</td><td>' + esc(ago(a.lastSeenSec)) + '</td><td>' +
       '<span class="pill ' + (a.reachable ? 'live' : 'offline') + '">' + (a.reachable ? 'REACHABLE' : 'UNREACHABLE') + '</span>' +
       (a.clockKeeper ? ' <span class="tag">clock keeper</span>' : '') + (a.kind === 'nvr' && a.relays ? ' <span class="tag">' + a.relays + ' relays</span>' : '') +
       (a.error ? '<div class="muted" style="font-size:11px">' + esc(a.error) + '</div>' : '') + (a.introNote ? '<div class="muted" style="font-size:11px">' + esc(a.introNote) + '</div>' : '') +
@@ -1356,9 +1396,10 @@ async function pairLocal(port, btn) {
   if (btn) btn.disabled = true;
   location.hash = '#addons';
   say('discMsg', 'Pairing...', true);
-  const ok = await act('discMsg', () => api('pair-local', { port: +port }), 'Paired. CamWall is introducing it to the other add-ons and sending it the cameras.');
+  let peer = null;
+  const ok = await act('discMsg', async () => { peer = (await api('pair-local', { port: +port })).data; }, 'Paired. CamWall is introducing it to the other add-ons and sending it the cameras.');
   if (btn) btn.disabled = false;
-  if (ok) findAddons(true);
+  if (ok) { afterPair(peer, 'discMsg'); findAddons(true); }
 }
 function pickRemote(url) {
   location.hash = '#addons';
@@ -1375,8 +1416,9 @@ $('discover').addEventListener('click', () => findAddons(true));
 $('pairForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('pGo').disabled = true; say('pairMsg', 'Pairing...', true);
-  const ok = await act('pairMsg', () => api('pair', { url: $('pUrl').value, code: $('pCode').value }), 'Paired. CamWall is introducing it to the other add-ons.');
-  if (ok) { $('pairForm').reset(); findAddons(true); }
+  let peer = null;
+  const ok = await act('pairMsg', async () => { peer = (await api('pair', { url: $('pUrl').value, code: $('pCode').value })).data; }, 'Paired. CamWall is introducing it to the other add-ons.');
+  if (ok) { $('pairForm').reset(); afterPair(peer, 'pairMsg'); findAddons(true); }
   $('pGo').disabled = false;
 });
 

@@ -160,6 +160,7 @@ namespace CamWall.Nvr
         long anchor = long.MinValue;
         public long LastEndUtc;
         public string State = "starting", LastError = "";
+        public long LastErrorMs;   // when LastError happened
         DateTime nextStart = DateTime.MinValue, runStarted;
         int fails, encFails;
         DateTime encFallbackUntil = DateTime.MinValue;
@@ -183,7 +184,8 @@ namespace CamWall.Nvr
             return new Dictionary<string, object> {
                 { "camera", Spec.CamId }, { "name", Spec.CamName }, { "stream", Spec.Stream }, { "state", State }, { "encoder", Encoder },
                 { "codec", ProbedCodec }, { "width", ProbedW }, { "height", ProbedH }, { "segments", Segments },
-                { "lastEndUtc", LastEndUtc }, { "error", LastError }, { "relayViewers", Encoded.Viewers + (Source != null ? Source.Viewers : 0) },
+                // an old error is dropped once two minutes have been recorded since
+                { "lastEndUtc", LastEndUtc }, { "error", LastErrorMs > 0 && LastEndUtc > LastErrorMs + 120000 ? "" : LastError }, { "errorUtc", LastErrorMs }, { "relayViewers", Encoded.Viewers + (Source != null ? Source.Viewers : 0) },
                 { "copyFallbackUntil", encFallbackUntil > DateTime.UtcNow ? (object)new DateTimeOffset(encFallbackUntil).ToUnixTimeMilliseconds() : null } };
         }
 
@@ -250,6 +252,9 @@ namespace CamWall.Nvr
                 a.Append("-map 0:v:0 ");
                 if (audio) a.Append("-map 0:a:0? ").Append(Ff.AudioArgs).Append(' '); else a.Append("-an ");
                 a.Append("-sn -dn ");
+                // frame rate limit for encoded recordings (sub 15, main 30 fps): a 60 fps camera would otherwise need
+                // about twice the bits for the same picture and run past its cap
+                if (encode && !Spec.Mjpeg) a.Append("-fpsmax ").Append(Spec.Stream == "Sub" ? 15 : 30).Append(' ');
                 if (encode) a.Append(N.Encoders.Args(Encoder, Spec.Quality, cap)).Append(" -flags +global_header ").Append(Spec.Dev && Spec.DevBreakEncoder ? "-no_such_encoder_option 1 " : "");
                 else a.Append("-c:v copy ");
                 if (Spec.Mjpeg) a.Append("-r 5 ");
@@ -279,7 +284,7 @@ namespace CamWall.Nvr
             }
             catch (Exception e)
             {
-                LastError = "could not start ffmpeg: " + e.Message;
+                LastError = "could not start ffmpeg: " + e.Message; LastErrorMs = Crypto.NowMs();
                 N.Log("recorder " + Spec.Key + ": " + LastError);
                 p = null; State = "error";
                 N.Encoders.Release(Encoder, Spec.Load);
@@ -300,7 +305,7 @@ namespace CamWall.Nvr
             N.Encoders.Release(Encoder, Spec.Load);
             try { if (srcListener != null) srcListener.Stop(); } catch { }
             string why = LastErr();
-            LastError = "ffmpeg exited (" + code + ")" + (why.Length > 0 ? ": " + why : "");
+            LastError = "ffmpeg exited (" + code + ")" + (why.Length > 0 ? ": " + why : ""); LastErrorMs = Crypto.NowMs();
             State = "restarting";
             if (!stopping) N.OpenGap(Spec.CamId, Spec.Stream, LastEndUtc > 0 ? LastEndUtc : new DateTimeOffset(runStarted).ToUnixTimeMilliseconds(), LastError);
             if (gotSegment) { fails = 0; encFails = 0; }

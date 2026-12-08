@@ -71,6 +71,7 @@ namespace CamWall.Nvr
                         {
                             var b = S.Parse(S.ReadBody(ctx));
                             var body = new Dictionary<string, object> { { "camera", U.S(b, "camera") }, { "user", s.User ?? "" } };
+                            if (U.B(b, "record") && !HasVideo(Camera(U.S(b, "camera")))) { Reply(ctx, SnapshotOnlyNote); return true; }
                             foreach (var k in new[] { "record", "recordStream", "recordMainWhen", "recordAudio" }) if (b.ContainsKey(k)) body[k] = b[k];
                             var r = S.CamWall.PostCameraRecord(body);
                             var d = Svc.JsonOf(r);
@@ -181,6 +182,7 @@ namespace CamWall.Nvr
         {
             return new Dictionary<string, object> {
                 { "ok", true }, { "ffmpeg", Ff.Ffmpeg }, { "ffmpegVersion", Ff.Version }, { "ffprobe", Ff.Ffprobe },
+                { "ffmpegWarning", Ff.StartError.Length > 0 ? "ffmpeg can't start: " + Ff.StartError + " (checking again every few minutes)" : Ff.VersionWarning },
                 { "encodersProbedUtc", Encoders.Probed ? new DateTimeOffset(Encoders.ProbedUtc).ToUnixTimeMilliseconds() : 0 },
                 { "encoders", Encoders.Snapshot() }, { "sessionLimits", Encoders.SessionLimit },
                 { "recorders", Recorders().Select(r => (object)r.Info()).ToList() }, { "archive", TranscodeStatus },
@@ -246,7 +248,7 @@ namespace CamWall.Nvr
                 var c = Camera(id);
                 list.Add(new Dictionary<string, object> {
                     { "id", id }, { "name", CamName(id) }, { "recordMode", c == null ? null : RecordModeOf(c) }, { "tz", c == null ? null : U.S(c, "tz") },
-                    { "mainWhen", MainWhen(id) },
+                    { "mainWhen", MainWhen(id) }, { "noVideo", c != null && !HasVideo(c) },
                     // CamWall's own recording settings for the camera, and the running deployment whose kit overrides them
                     { "record", c == null ? null : (object)U.B(c, "record") }, { "recordStream", c == null ? null : U.S(c, "recordStream", "Sub") },
                     { "recordMainWhen", c == null ? null : MainWhenOf(U.S(c, "recordMainWhen")) }, { "recordAudio", c == null ? null : (object)U.B(c, "recordAudio") },

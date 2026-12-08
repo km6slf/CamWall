@@ -21,16 +21,38 @@ namespace CamWall.Nvr
             var lim = U.O(Cfg, "encoderSessions");
             if (lim != null) foreach (var kv in lim) Encoders.SessionLimit[kv.Key] = (int)U.L(lim, kv.Key, 8);
             if (Ff.Ffmpeg == null) return;
-            Encoders.Load(EncodersFile, Ff.Version);
-            bool cached = Encoders.Probed;
-            var probe = new Thread(() =>
+            if (Ff.StartError.Length > 0)
             {
-                // re-probe each start (drivers change), in the background when a recent result is already cached
-                Encoders.Probe(EncodersFile);
-                if (!cached) Reconcile();
-            }) { IsBackground = true, Name = "encoder-probe" };
-            probe.Start();
-            if (cached) Reconcile();
+                // ffmpeg is there but can't run yet (a fresh install whose libraries aren't set up): nothing is
+                // probed or cached; check again after 2, 5 and 15 minutes, then every 15 minutes
+                new Thread(() =>
+                {
+                    int[] waits = { 2, 5, 15 };
+                    for (int i = 0; running && Ff.StartError.Length > 0; i++)
+                    {
+                        Thread.Sleep(TimeSpan.FromMinutes(waits[Math.Min(i, waits.Length - 1)]));
+                        Ff.Find(S.AppDir, U.S(Cfg, "ffmpeg"));
+                        if (Ff.Ffmpeg == null || Ff.StartError.Length > 0) { Log("ffmpeg still can't start: " + (Ff.StartError.Length > 0 ? Ff.StartError : "not found")); continue; }
+                        Log("ffmpeg: " + Ff.Ffmpeg + " (" + Ff.Version + ") runs now");
+                        if (Ff.VersionWarning != null) Log("WARNING: " + Ff.VersionWarning);
+                        Encoders.Probe(EncodersFile);
+                        Reconcile();
+                    }
+                }) { IsBackground = true, Name = "ffmpeg-retry" }.Start();
+            }
+            else
+            {
+                Encoders.Load(EncodersFile, Ff.Version);
+                bool cached = Encoders.Probed;
+                var probe = new Thread(() =>
+                {
+                    // re-probe each start (drivers change), in the background when a recent result is already cached
+                    Encoders.Probe(EncodersFile);
+                    if (!cached) Reconcile();
+                }) { IsBackground = true, Name = "encoder-probe" };
+                probe.Start();
+                if (cached) Reconcile();
+            }
             new Thread(Supervisor) { IsBackground = true, Name = "recorder-supervisor" }.Start();
             new Thread(MotionLoop) { IsBackground = true, Name = "motion" }.Start();
             new Thread(TranscodeLoop) { IsBackground = true, Name = "av1-archive" }.Start();
@@ -120,6 +142,18 @@ namespace CamWall.Nvr
                 }
             }
             return StorageFilter(specs);   // deployment storage limits and the nearly-full drive (StorageLimit.cs)
+        }
+
+        // false for a camera with only snapshot (JPEG) addresses: no video stream, so no recorder. A camera whose ONVIF
+        // streams aren't known yet counts as having video.
+        public const string SnapshotOnlyNote = "Snapshot-only cameras can't be recorded (no video stream).";
+        public bool HasVideo(Dictionary<string, object> c)
+        {
+            if (c == null) return true;
+            if (U.B(c, "dev") && DevMode) return true;
+            var streams = U.A(c, "streams").OfType<Dictionary<string, object>>().ToList();
+            if (streams.Any(s => !string.IsNullOrEmpty(U.S(s, "rtsp")) || !string.IsNullOrEmpty(U.S(s, "mjpeg")))) return true;
+            return streams.Count == 0 && !string.IsNullOrEmpty(U.S(c, "onvif"));
         }
 
         RecSpec SpecFor(Dictionary<string, object> c, string want, string mode)

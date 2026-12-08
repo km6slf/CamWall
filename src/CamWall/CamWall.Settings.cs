@@ -25,6 +25,7 @@ namespace CamWall
         static readonly List<Cred> Creds = new List<Cred>();
         static readonly HashSet<string> Ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         static volatile bool MeshEnabled = true;
+        static volatile bool MeshNodeSeen;   // a mesh node has answered at least once (data/settings.json); the wall shows the node line only then
         static byte[] HmacKey;
         static readonly UserAcct OpenAccess = new UserAcct { Name = "", Role = "admin", Ptz = true };
         const string CookieName = "camwall_session";
@@ -52,6 +53,7 @@ namespace CamWall
                 {
                     var d = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(SettingsFile));
                     MeshEnabled = B(d, "meshEnabled", MeshEnabled);
+                    MeshNodeSeen = B(d, "meshNodeSeen", false);
                     NodeUrls = L(d, "nodeUrls", NodeUrls.ToArray());
                     ExcludePattern = S(d, "excludeHostPattern", ExcludePattern);
                     NoPtzPattern = S(d, "noPtzPattern", NoPtzPattern);
@@ -102,6 +104,7 @@ namespace CamWall
                 foreach (var u in Users)
                     users.Add(new Dictionary<string, object> { { "name", u.Name }, { "role", u.Role }, { "ptz", u.Ptz }, { "salt", u.Salt }, { "hash", u.Hash }, { "stamp", u.Stamp }, { "perms", u.Perms ?? new System.Collections.Generic.List<string>() } });
                 d["meshEnabled"] = MeshEnabled;
+                d["meshNodeSeen"] = MeshNodeSeen;
                 d["nodeUrls"] = NodeUrls;
                 d["excludeHostPattern"] = ExcludePattern;
                 d["noPtzPattern"] = NoPtzPattern;

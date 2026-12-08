@@ -46,14 +46,20 @@ namespace CamWall
             TimeServerOn = B(src, "timeServer", false);
             InternetTimeCheck = B(src, "internetTimeCheck", false);
             TimeCheckServers = L(src, "timeCheckServers", TimeCheckServers.ToArray());
+            HypervisorConfirmed = t == null ? "" : S(t, "hypervisorConfirmed", "");
         }
 
         static Dictionary<string, object> TimeDict()
         {
             return new Dictionary<string, object> {
                 { "clockAutoSync", ClockAutoSync }, { "timeServer", TimeServerOn }, { "internetTimeCheck", InternetTimeCheck },
-                { "timeCheckServers", TimeCheckServers } };
+                { "timeCheckServers", TimeCheckServers }, { "hypervisorConfirmed", HypervisorConfirmed } };
         }
+
+        // A virtual machine whose clock the hypervisor sets: the operating system often reports no time sync of its own.
+        // An operator confirms the time once; after that, while the same hypervisor time sync is present, CamWall
+        // trusts it. "<provider>|<who>|<utc>", or "".
+        static string HypervisorConfirmed = "";
 
         // ------------------------------------------------------------ CamWall's clock
         static long HostCorrectionMs;                 // added to this computer's clock
@@ -97,35 +103,94 @@ namespace CamWall
                 }
             }
             if (HostSource == "operator" || (HostSource == "internet" && (NowUtc - HostVerifiedUtc).TotalHours < 24)) return;
-            string os = OsTimeSync();
+            string why;
+            string os = OsTimeSync(out why);
+            string hv = os == null ? HypervisorTimeSync() : null;
+            string[] conf = (HypervisorConfirmed ?? "").Split('|');
             if (os != null) SetHostTime("system", 0, os);
+            else if (hv != null && conf.Length >= 2 && conf[0] == hv)
+                SetHostTime("system", 0, "set by the hypervisor (" + hv + "); confirmed once by " + conf[1] + (conf.Length >= 3 ? " on " + conf[2] : ""));
             else if (HostSource != "unverified" && HostSource != "system") return;
-            else SetHostTime("unverified", 0, InternetTimeCheck ? "no internet time and the operating system isn't synced: confirm the time in Settings > Time"
-                                                                : "internet time check is off and the operating system isn't synced: confirm the time in Settings > Time");
+            else if (hv != null)
+                SetHostTime("unverified", 0, "this computer is a virtual machine whose clock is set by the hypervisor (" + hv + "), which CamWall can't check" +
+                                             (why != null ? " (" + why + ")" : "") + ". Confirm the time once in Settings > Time; CamWall then trusts the hypervisor's clock" +
+                                             (InternetTimeCheck ? "" : ", or turn on the internet time check"));
+            else SetHostTime("unverified", 0, (why ?? "the operating system's clock isn't synced") + (InternetTimeCheck ? " and internet time didn't answer" : "") +
+                                              ". Confirm the time in Settings > Time" + (OperatingSystem.IsWindows() ? ", or start Windows Time (w32time)" :
+                                              OperatingSystem.IsLinux() ? ", or turn on time sync (timedatectl set-ntp true)" : "") +
+                                              (InternetTimeCheck ? "" : ", or turn on the internet time check"));
         }
 
-        // null unless the operating system says its clock is synced.
-        static string OsTimeSync()
+        // null unless the operating system says its clock is synced; why: the reason it isn't, in plain words.
+        static string OsTimeSync(out string why)
         {
+            why = null;
             int exit;
             if (OperatingSystem.IsWindows())
             {
                 string o = RunQuiet("w32tm", "/query /status", 10000, out exit);
-                if (exit != 0) return null;
+                if (exit != 0)
+                {
+                    // 0x80070426: "The service has not been started"
+                    string first = null;
+                    foreach (var l in (o ?? "").Replace("\r", "").Split('\n')) if (l.Trim().Length > 0) { first = l.Trim(); break; }
+                    why = o.Contains("0x80070426") || o.IndexOf("not been started", StringComparison.OrdinalIgnoreCase) >= 0
+                        ? "the Windows Time service (w32time) isn't running" : "w32tm says: " + (first ?? "exit code " + exit);
+                    return null;
+                }
                 string source = Rx(o, @"(?m)^Source:\s*(.+)$") ?? "";
                 string last = Rx(o, @"(?m)^Last Successful Sync Time:\s*(.+)$") ?? "";
                 DateTime t;
-                if (source.Length == 0 || source.Contains("Local CMOS") || source.Contains("Free-running")) return null;
-                if (!DateTime.TryParse(last, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out t)) return null;
+                if (source.Length == 0 || source.Contains("Local CMOS") || source.Contains("Free-running")) { why = "Windows Time isn't synced with a time server (source: " + (source.Trim().Length > 0 ? source.Trim() : "none") + ")"; return null; }
+                if (source.Contains("VM IC Time Synchronization Provider")) { why = "Windows Time takes its time from the Hyper-V host"; return null; }
+                if (!DateTime.TryParse(last, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out t)) { why = "Windows Time hasn't synced yet"; return null; }
                 double h = (DateTime.Now - t).TotalHours;
-                return h >= -1 && h < 48 ? "Windows Time synced with " + source.Trim().Split(',')[0] + " " + Ago(DateTime.Now - t) : null;
+                if (h >= -1 && h < 48) return "Windows Time synced with " + source.Trim().Split(',')[0] + " " + Ago(DateTime.Now - t);
+                why = "Windows Time last synced " + Ago(DateTime.Now - t);
+                return null;
             }
             if (OperatingSystem.IsLinux())
             {
-                string o = RunQuiet("timedatectl", "show -p NTPSynchronized --value", 10000, out exit);
-                return exit == 0 && o.Trim() == "yes" ? "the system clock is synced (timedatectl)" : null;
+                string o = RunQuiet("timedatectl", "show -p NTPSynchronized -p NTP", 10000, out exit);
+                if (exit == 0 && o.Contains("NTPSynchronized=yes")) return "the system clock is synced (timedatectl)";
+                // chrony without the kernel's sync flag (in a container, for example)
+                int ce;
+                string c = RunQuiet("chronyc", "-n tracking", 5000, out ce);
+                if (ce == 0 && Regex.IsMatch(c, @"(?m)^Leap status\s*:\s*Normal")) return "the system clock is synced (chrony)";
+                why = exit != 0 ? "the system's time sync status can't be read (no timedatectl)" :
+                      o.Contains("NTP=no") ? "no time sync service is on (timedatectl: NTP=no)" : "the time sync service hasn't synced yet";
+                return null;
             }
             return null;   // macOS: the internet check covers it
+        }
+
+        // The hypervisor's time sync, when this is a virtual machine that has one; else null.
+        static string HypervisorTimeSync()
+        {
+            try
+            {
+                int exit;
+                if (OperatingSystem.IsWindows())
+                {
+                    foreach (var svc in new[] { new[] { "vmictimesync", "Hyper-V time sync" }, new[] { "QEMU-GA", "QEMU guest agent" }, new[] { "VMTools", "VMware Tools" } })
+                    {
+                        string o = RunQuiet("sc", "query " + svc[0], 5000, out exit);
+                        if (exit == 0 && o.Contains("RUNNING")) return svc[1];
+                    }
+                    return null;
+                }
+                if (OperatingSystem.IsLinux())
+                {
+                    string cs = "";
+                    try { cs = File.ReadAllText("/sys/devices/system/clocksource/clocksource0/current_clocksource").Trim(); } catch { }
+                    if (File.Exists("/dev/ptp_kvm") || Directory.Exists("/sys/module/ptp_kvm")) return "KVM PTP clock";
+                    if (cs == "kvm-clock") return "kvm-clock";
+                    if (cs.StartsWith("hyperv")) return "Hyper-V clock";
+                    if (cs == "xen") return "Xen clock";
+                }
+            }
+            catch { }
+            return null;
         }
 
         static string Ago(TimeSpan t)
@@ -487,7 +552,7 @@ namespace CamWall
                 if (r.Ok) return r;
                 Note(log, c.Name + ": ONVIF clock: " + r.Error);
             }
-            else
+            else if (c.Source != "url")   // a camera added by its RTSP address only has no HTTP clock API to try: RTCP alone
             {
                 if (c.ClockApi == null || c.ClockApi == "hikvision")
                 {
@@ -987,6 +1052,18 @@ namespace CamWall
                             (Math.Abs(corr) >= 500 ? " (this computer's clock is " + Span(corr) + (corr > 0 ? " behind" : " ahead") + "; CamWall corrects for it)" : ""));
             }
             else SetHostTime("operator", Interlocked.Read(ref HostCorrectionMs), "confirmed by " + who);
+            // a virtual machine without its own time sync: remember the confirmation for this hypervisor's time sync
+            string why;
+            if (OsTimeSync(out why) == null)
+            {
+                string hv = HypervisorTimeSync();
+                if (hv != null && Interlocked.Read(ref HostCorrectionMs) == 0)
+                {
+                    HypervisorConfirmed = hv + "|" + who.Replace("|", "") + "|" + DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    SaveSettings();
+                    Log("time: " + who + " confirmed the clock set by the hypervisor (" + hv + "); trusted from now on while that time sync is present");
+                }
+            }
             return null;
         }
 

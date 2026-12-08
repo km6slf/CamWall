@@ -162,7 +162,7 @@
 <div id="alert"></div>
 <div id="fwalert"></div>
 <div id="menu"></div>
-<div id="timeNote"><b>CamWall's time isn't confirmed</b>, so it isn't setting camera clocks. <a href="/settings#time">Check it in Settings &gt; Time</a></div>
+<div id="timeNote"><b>CamWall's time isn't confirmed</b>, so it isn't setting camera clocks<span id="timeWhy"></span>. <a href="/settings#time">Check it in Settings &gt; Time</a> and click "Yes, it's correct" if it is.</div>
 <main id="grid"><div class="empty">Connecting to camera server...</div></main>
 
 <button id="ahandle" title="Alerts from CamWall AI and the NVR">Alerts <span id="aunread"></span></button>
@@ -464,7 +464,8 @@ function render(d) {
   const cams = d.cameras;
   const live = cams.filter(c => c.status === 'live').length;
   $('sCount').innerHTML = '<b>' + live + '</b> of <b>' + cams.length + '</b> cameras live';
-  $('sNode').textContent = d.meshEnabled ? 'Mesh node: ' + d.node + (d.discoveryAgeSec >= 0 ? ' · scanned ' + fmtAge(d.discoveryAgeSec) : '') : '';
+  // on a plain LAN (no mesh node has ever answered) the node line stays hidden; Settings > Network still shows it
+  $('sNode').textContent = d.meshEnabled && d.meshNodeSeen ? 'Mesh node: ' + d.node + (d.discoveryAgeSec >= 0 ? ' · scanned ' + fmtAge(d.discoveryAgeSec) : '') : '';
 
   if (!cams.length) {
     const add = me && me.admin ? ' <a href="/settings#find">Open Settings to find and add cameras.</a>' : '';
@@ -712,7 +713,7 @@ async function loadMe() {
 }
 // Admins see a note while CamWall can't confirm its time (no internet time, operating system not synced).
 async function checkTime() {
-  try { const t = await (await fetch('/api/time', { cache: 'no-store' })).json(); $('timeNote').style.display = t.ok && !t.trusted ? 'block' : 'none'; } catch (e) { }
+  try { const t = await (await fetch('/api/time', { cache: 'no-store' })).json(); $('timeNote').style.display = t.ok && !t.trusted ? 'block' : 'none'; $('timeWhy').textContent = t.detail ? ' (' + t.detail.split('. ')[0] + ')' : ''; } catch (e) { }
   setTimeout(checkTime, 60000);
 }
 $('logout').addEventListener('click', async () => {

@@ -311,6 +311,13 @@ class Player {
       $('mutebtn').classList.toggle('hidden', !snd); $('mutebtn').textContent = this.v.muted ? 'Sound off' : 'Sound on';
     }
     const segs = (list.segments || []).filter(s => s.end_utc > utc);
+    // "now" while recording: the piece being written isn't finished yet, so open the newest finished one instead
+    if (!segs.length && !this.fellBack && Math.abs(Date.now() - utc) < 120000) {
+      const back = await api('/api/segments?camera=' + encodeURIComponent(cam) + '&stream=' + encodeURIComponent(this.stream) + '&from=' + (utc - 900000) + '&to=' + utc);
+      if (gen !== this.gen) return;
+      const last = (back.segments || []).reduce((a, s) => !a || s.end_utc > a.end_utc ? s : a, null);
+      if (last) { this.fellBack = true; try { return await this.open(cam, stream, Math.max(last.start_utc, last.end_utc - 10000), play); } finally { this.fellBack = false; } }
+    }
     if (!segs.length) { this.msg('Nothing recorded at ' + fmtTime(utc) + '.'); this.v.removeAttribute('src'); this.v.load(); return; }
     this.segs = segs; this.next = 0; this.base = segs[0].start_utc; this.target = Math.max(utc, segs[0].start_utc);
     this.loadedUntil = segs[segs.length - 1].end_utc;
@@ -953,7 +960,8 @@ async function loadHardware() {
   const enc = (h.encoders || []).map(e => '<tr><td>' + esc(e.name) + '</td><td>' + esc(e.codec) + '</td><td>' + esc(e.family) + '</td><td class="' + (e.ok ? 'pf-ok' : 'pf-na') + '">' + (e.ok ? 'works' : 'no') +
     '</td><td>' + (e.ok ? e.speed + 'x' : '') + '</td><td>' + (e.ok ? e.probeKbps + ' kbit/s' : '') + '</td><td>' + e.inUse + '</td><td class="dim small">' + esc(e.error) + '</td></tr>').join('');
   const rec = (h.recorders || []).map(r => '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.stream) + '</td><td>' + esc(r.state) + '</td><td>' + esc(r.encoder) + (r.copyFallbackUntil ? ' (copy fallback)' : '') +
-    '</td><td>' + esc(r.codec || '') + ' ' + (r.width ? r.width + 'x' + r.height : '') + '</td><td>' + r.segments + '</td><td>' + (r.lastEndUtc ? fmtTime(r.lastEndUtc) : '') + '</td><td class="dim small">' + esc(r.error) + '</td></tr>').join('');
+    '</td><td>' + esc(r.codec || '') + ' ' + (r.width ? r.width + 'x' + r.height : '') + '</td><td>' + r.segments + '</td><td>' + (r.lastEndUtc ? fmtTime(r.lastEndUtc) : '') + '</td><td class="dim small">' +
+    (r.error && r.state === 'recording' && r.errorUtc ? 'Last error (' + new Date(r.errorUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '): ' : '') + esc(r.error) + '</td></tr>').join('');
   const off = (clock.offsets || []).map(o => '<tr><td>' + esc(o.camera_id) + '</td><td>' + o.offset_ms + ' ms</td><td>' + esc(o.method) + '</td><td>' + esc(o.keeper) + '</td><td>' + fmtTime(o.measured_utc) + '</td></tr>').join('');
   const sg = h.storage || {}, usedPct = sg.totalGb ? Math.round(100 * (sg.totalGb - sg.freeGb) / sg.totalGb) : 0;
   const storage = '<h3 style="margin-top:0">Storage</h3>' + (sg.warning ? '<p class="pf-warn small">' + esc(sg.warning) + '</p>' : '') +
@@ -975,7 +983,8 @@ async function loadHardware() {
   const RS = [['off', 'Not recorded'], ['Sub', 'Sub-stream'], ['Main', 'Main stream'], ['Both', 'Main and sub'], ['SD', 'SD card only']];
   const KW = [['always', 'Always'], ['motion', 'Around motion'], ['alerts', 'Around alerts'], ['either', 'Motion or alerts']];
   const sel = (attr, id, opts, v) => '<select ' + attr + '="' + esc(id) + '"' + (adm ? '' : ' disabled') + '>' + opts.map(o => '<option value="' + o[0] + '"' + (o[0] === v ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
-  const recRows = (cl.cameras || []).filter(c => c.record != null).map(c => '<tr><td>' + esc(c.name) + '</td><td>' + sel('data-rs', c.id, RS, c.record ? c.recordStream : 'off') + '</td><td>' +
+  const recRows = (cl.cameras || []).filter(c => c.record != null).map(c => c.noVideo ? '<tr><td>' + esc(c.name) + '</td><td colspan="4" class="small dim">Snapshot-only cameras can\'t be recorded (no video stream)' +
+      (c.record ? '; it is set to record in CamWall, but nothing is recorded' : '') + '.</td></tr>' : '<tr><td>' + esc(c.name) + '</td><td>' + sel('data-rs', c.id, RS, c.record ? c.recordStream : 'off') + '</td><td>' +
     sel('data-rw', c.id, KW, c.recordMainWhen || 'always') + '</td><td><input type="checkbox" data-ra="' + esc(c.id) + '"' + (c.recordAudio ? ' checked' : '') + (adm ? '' : ' disabled') +
       ' title="Record the camera\'s sound (Opus) with the video"></td><td class="small dim">' + (c.kitOverride ? 'Deployment "' + esc(c.kitOverride.name) + '" overrides this while it runs: ' + esc(c.kitOverride.record_mode || 'Sub') +
       (c.kitOverride.main_when && c.kitOverride.main_when !== 'always' ? ', main kept around ' + esc(c.kitOverride.main_when) : '') : '') + '</td></tr>').join('');
@@ -984,7 +993,7 @@ async function loadHardware() {
     'Record sound only where it is allowed, post a notice at the camera, and follow the sponsoring agency\'s policy.</p>' +
     '<table><tr><th>Camera</th><th>Record</th><th>Keep main stream</th><th>Sound</th><th></th></tr>' + (recRows || '<tr><td class="dim" colspan="5">no cameras from CamWall yet</td></tr>') +
     '</table><div class="small" id="recmsg"></div>';
-  $('statusbox').innerHTML = storage + recording + '<h3>Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
+  $('statusbox').innerHTML = (h.ffmpegWarning ? '<p class="pf-warn">' + esc(h.ffmpegWarning) + '</p>' : '') + storage + recording + '<h3>Recorders</h3><table><tr><th>Camera</th><th>Stream</th><th>State</th><th>Encoder</th><th>Codec</th><th>Segments</th><th>Last</th><th>Error</th></tr>' + rec + '</table>' +
     '<h3>Encoders</h3><p class="dim small">Probed ' + (h.encodersProbedUtc ? fmtTime(h.encodersProbedUtc) : 'not yet') + ' with 2 s of 1080p30 test video. Order: AV1 hardware, HEVC hardware, H.264 hardware, SVT-AV1 (CPU), then copy. ' +
     'NVENC session limit ' + ((h.sessionLimits || {}).nvenc || 8) + '.</p><table><tr><th>Encoder</th><th>Codec</th><th>Family</th><th>Status</th><th>Speed</th><th>Probe bitrate</th><th>In use</th><th></th></tr>' + enc + '</table>' +
     '<p class="small">Background AV1 archive: ' + esc(h.archive) + ' · copied segments waiting: ' + h.copySegmentsWaiting + '</p>' +

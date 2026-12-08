@@ -98,7 +98,11 @@ namespace CamWall.Nvr
                     return "-vf format=nv12,hwupload -c:v " + enc + " -rc_mode QVBR -global_quality " + (codec == "av1" ? new[] { 160, 128, 96 }[qi] : new[] { 32, 28, 24 }[qi]) +
                            " -b:v " + (capKbps * 7 / 10) + "k" + cap + " -bf 0" + gop;
                 case "svt":
-                    return "-c:v libsvtav1 -preset 10 -crf " + new[] { 44, 38, 32 }[qi] + " -svtav1-params mbr=" + capKbps + ":pred-struct=1" + gop;
+                    // capped CRF: SVT-AV1 enforces mbr only with its temporal filter (TPL), which low-delay
+                    // (pred-struct=1) turns off, so the cap was ignored there. Random access with no lookahead and
+                    // mini-GOPs of 8 keeps the cap and adds well under a second. Capped CRF overshoots mbr by up to
+                    // about 35% with keyframes every 2 s, so it is asked for 70% of the cap.
+                    return "-c:v libsvtav1 -preset 10 -crf " + new[] { 44, 38, 32 }[qi] + " -svtav1-params mbr=" + (capKbps * 7 / 10) + ":lookahead=0:hierarchical-levels=3" + gop;
                 case "x264":
                     return "-c:v libx264 -preset veryfast -tune zerolatency -crf " + new[] { 30, 26, 22 }[qi] + cap + " -bf 0" + gop;
             }
@@ -130,6 +134,7 @@ namespace CamWall.Nvr
                     list.Add(new EncoderInfo { Name = name, Codec = CodecOf(name), Family = FamilyOf(name), Hardware = FamilyOf(name) != "svt",
                         Ok = U.B(e, "ok"), Speed = U.D(e, "speed"), ProbeKbps = U.L(e, "probeKbps"), Error = U.S(e, "error", "") });
                 }
+                if (!list.Any(x => x.Ok)) return;   // a result where nothing worked isn't trusted (ffmpeg may not have been able to run)
                 lock (gate) { All = list; Probed = true; ProbedUtc = DateTimeOffset.FromUnixTimeMilliseconds(U.L(d, "probedUtc")).UtcDateTime; }
             }
             catch { }
@@ -161,7 +166,8 @@ namespace CamWall.Nvr
             lock (gate) { All = list; Probed = true; ProbedUtc = DateTime.UtcNow; }
             Log("encoders: " + string.Join(", ", list.Where(x => x.Ok).Select(x => x.Name + " " + x.Speed.ToString("0.0") + "x")) +
                 (list.Any(x => x.Ok) ? "" : "none work: recording copies the camera stream"));
-            try
+            // nothing worked (or ffmpeg couldn't run): not cached, so the next start tests again
+            if (list.Any(x => x.Ok) && Ff.StartError.Length == 0) try
             {
                 File.WriteAllText(file, U.Json.Serialize(new Dictionary<string, object> {
                     { "ffmpeg", Ff.Version }, { "probedUtc", Crypto.NowMs() }, { "encoders", list.Select(x => (object)x.ToDict()).ToList() } }));
