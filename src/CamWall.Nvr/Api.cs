@@ -50,6 +50,20 @@ namespace CamWall.Nvr
                 {
                     case "cameras": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, CamerasApi()); return true;
                     case "hardware": if (Need(ctx, s, "view_recordings")) S.Json200(ctx, Hardware()); return true;
+                    case "search-link":
+                        // the header's Search link: CamWall AI's search page with a 5-minute, one-use sign-on token for this
+                        // user, so it works where a password sign-in is refused (across a radio link)
+                        if (Need(ctx, s, "view_recordings"))
+                        {
+                            var ai = S.Peers.OfKind("ai");
+                            if (ai == null) { S.WriteJson(ctx, 404, AddonServer.Err("CamWall AI is not paired.")); return true; }
+                            var perms = s.Admin ? new List<string> { "view_recordings", "export_clips", "manage_deployments" } : new List<string>(s.Perms);
+                            string token = SignOn.Issue(ai, s.User, s.Role, perms, 300);
+                            var q = new List<string> { "t=" + Uri.EscapeDataString(token) };
+                            foreach (var k in new[] { "deployment", "camera" }) { string v = ctx.Request.QueryString[k]; if (!string.IsNullOrEmpty(v)) q.Add(k + "=" + Uri.EscapeDataString(v)); }
+                            S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "url", (ai.ViewerUrl ?? ai.ServiceUrl).TrimEnd('/') + "/search.html?" + string.Join("&", q) } });
+                        }
+                        return true;
                     case "camera-record":
                         // what a camera records, changed here but kept in CamWall's camera list (CamWall re-checks the admin)
                         if (method != "POST") { S.WriteJson(ctx, 405, AddonServer.Err("POST required")); return true; }

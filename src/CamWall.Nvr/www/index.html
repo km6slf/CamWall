@@ -245,6 +245,17 @@ function updateSearchLink() {
   a.href = s.aiViewerUrl.replace(/\/$/, '') + '/search.html' + (q.length ? '?' + q.join('&') : '');
 }
 $('searchlink').addEventListener('mousedown', updateSearchLink);
+// on click, swap in a signed link (a 5-minute token for this user) so the search page opens signed in, even across a radio link
+$('searchlink').addEventListener('click', async ev => {
+  ev.preventDefault();
+  updateSearchLink();
+  const w = window.open('about:blank', '_blank');
+  const qs = $('searchlink').href.split('?')[1] || '';
+  try {
+    const r = await fetch('/api/search-link' + (qs ? '?' + qs : '')).then(r => r.json());
+    if (w) w.location = r.ok ? r.url : $('searchlink').href;
+  } catch (e) { if (w) w.location = $('searchlink').href; }
+});
 function showLogin() {
   for (const v of ['play', 'sync', 'deps', 'status']) $('v-' + v).classList.add('hidden');
   $('v-login').classList.remove('hidden');
