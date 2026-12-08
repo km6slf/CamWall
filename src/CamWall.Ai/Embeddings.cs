@@ -70,7 +70,9 @@ namespace CamWall.Ai
             if (choice == "off") { note = "off (config.json \"search\": \"off\")"; return null; }
             string v = Models.Find(VisionFile), t = Models.Find(TextFile), k = Models.Find(TokenizerFile);
             if (v == null || t == null || k == null) { note = "search models missing (models/" + VisionFile + ", " + TextFile + ", " + TokenizerFile + "): run tools/get-models"; return null; }
-            try { var s = new SigLip(v, t, k, choice != "onnx-cpu", log); note = s.Note; return s; }
+            // CPU unless "search": "gpu": the int8 SigLIP model crashes the whole process (access violation, not an
+            // exception) when DirectML 1.24 loads it, so a GPU is opt-in, for a float model or another runtime
+            try { var s = new SigLip(v, t, k, choice == "gpu", log); note = s.Note; return s; }
             catch (Exception e) { note = "search models failed to load: " + e.Message; return null; }
         }
 

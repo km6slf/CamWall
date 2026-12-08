@@ -184,6 +184,11 @@ about 5 seconds and retried (at least once: after a timeout a row may arrive twi
 `tools/get-models` downloads them with SHA-256 checks; the re-identification model is converted by
 `tools/omz-reid-to-onnx.py` (Python 3 with numpy and onnx). Details and hashes: `src/CamWall.Ai/models/README.md`.
 
+**Where they run**: the SigLIP image and text encoders run on the CPU. The shipped SigLIP file is quantized to 8-bit
+integers, and DirectML (ONNX Runtime 1.24) crashes the whole program loading it, so `config.json` `"search": "gpu"`
+is opt-in, for a float SigLIP export or a CUDA build. `"search": "off"` turns search off. The re-identification
+model runs on the GPU CamWall AI chose (see the Hardware page), or on the CPU with `"reid": "onnx-cpu"`.
+
 **Re-identification is pluggable**: `config.json` `"reidModel"` names another ONNX file in `models/` (see `ReId.cs`
 for the input conventions and the optional `<model>.json` sidecar), `"reid": "off"` turns it off. Do not use weights
 trained on research-only or withdrawn datasets (Market-1501, DukeMTMC-reID, MSMT17, CUHK03), which rules out the
