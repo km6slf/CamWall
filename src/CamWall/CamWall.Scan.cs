@@ -154,6 +154,14 @@ namespace CamWall
                 }
                 foreach (var kv in info) result[kv.Key] = kv.Value;
                 var known = CameraAt(host) ?? CameraAt(ip.ToString());
+                // NVR or hub: each channel is its own camera (CamWall.Channels.cs)
+                var channels = ok ? ChannelList(c, host, ip.ToString()) : null;
+                if (channels != null)
+                {
+                    result["channels"] = channels;
+                    result["streams"] = ChannelStreams(c);   // roles within each channel
+                    known = WholeDeviceAt(host) ?? WholeDeviceAt(ip.ToString());
+                }
                 result["knownAs"] = known == null ? null : known.Name;
                 if (!ok)
                 {

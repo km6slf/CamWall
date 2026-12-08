@@ -13,6 +13,7 @@ namespace CamWall
     public class StreamInfo
     {
         public string Key, Name, Role, Encoding, Snapshot, Mjpeg, Rtsp;
+        public string Source;      // ONVIF video source token: one physical camera (channel) of the device
         public string HttpVideo;   // runtime only: an NVR relay served over HTTP (fMP4 / MPEG-TS), read by ffmpeg as is
         public bool Relay;         // runtime only: an NVR relay, which needs no camera login
         public int Width, Height, SnapKB;
@@ -22,7 +23,7 @@ namespace CamWall
         {
             return new Dictionary<string, object> {
                 { "key", Key }, { "name", Name }, { "role", Role }, { "encoding", Encoding }, { "width", Width }, { "height", Height },
-                { "snapshot", Snapshot }, { "mjpeg", Mjpeg }, { "rtsp", Rtsp }, { "snapKB", SnapKB }, { "label", Label() } };
+                { "snapshot", Snapshot }, { "mjpeg", Mjpeg }, { "rtsp", Rtsp }, { "snapKB", SnapKB }, { "source", Source }, { "label", Label() } };
         }
 
         public static StreamInfo FromDict(Dictionary<string, object> d)
@@ -30,7 +31,7 @@ namespace CamWall
             Func<string, string> g = delegate(string k) { object v; return d.TryGetValue(k, out v) && v != null ? Convert.ToString(v) : null; };
             Func<string, int> n = delegate(string k) { object v; int r; return d.TryGetValue(k, out v) && v != null && int.TryParse(Convert.ToString(v), out r) ? r : 0; };
             return new StreamInfo { Key = g("key"), Name = g("name"), Role = g("role"), Encoding = g("encoding"), Snapshot = g("snapshot"),
-                                    Mjpeg = g("mjpeg"), Rtsp = g("rtsp"), Width = n("width"), Height = n("height"), SnapKB = n("snapKB") };
+                                    Mjpeg = g("mjpeg"), Rtsp = g("rtsp"), Width = n("width"), Height = n("height"), SnapKB = n("snapKB"), Source = g("source") };
         }
 
         // e.g. "Sub · 640×360 · H.264 · live"
@@ -186,15 +187,28 @@ namespace CamWall
             return null;
         }
 
+        // Role of a stream from another channel of a multi-channel device kept as one camera (not Main or Sub).
+        const string OtherChannelRole = "Other channel";
+
         // Largest resolution = Main, next = Sub, next = Third. Names decide only when sizes are missing or equal.
+        // Multi-channel devices (NVRs, hubs): roles are ranked within one channel (ONVIF video source) only; the
+        // camera's channel is the first stream's, and streams of other channels get OtherChannelRole.
         static void AssignRoles(List<StreamInfo> streams)
         {
+            string primary = null;
+            foreach (var s in streams) if (s.Source != null) { primary = s.Source; break; }
+            var mine = new List<StreamInfo>();
+            foreach (var s in streams)
+            {
+                if (s.Source == null || s.Source == primary) mine.Add(s);
+                else s.Role = OtherChannelRole;
+            }
             var sizes = new List<long>();
-            foreach (var s in streams) if (s.Pixels > 0 && !sizes.Contains(s.Pixels)) sizes.Add(s.Pixels);
+            foreach (var s in mine) if (s.Pixels > 0 && !sizes.Contains(s.Pixels)) sizes.Add(s.Pixels);
             sizes.Sort(); sizes.Reverse();
             string[] names = { "Main", "Sub", "Third" };
             int n = 0;
-            foreach (var s in streams)
+            foreach (var s in mine)
             {
                 n++;
                 if (s.Pixels > 0 && sizes.Count > 1)
@@ -202,7 +216,7 @@ namespace CamWall
                     int rank = sizes.IndexOf(s.Pixels);
                     s.Role = rank < names.Length ? names[rank] : "Stream " + (rank + 1);
                 }
-                else s.Role = RoleFromName(s.Name + " " + s.Key + " " + s.Mjpeg + " " + s.Snapshot) ?? (streams.Count == 1 || sizes.Count == 1 ? "Main" : "Stream " + n);
+                else s.Role = RoleFromName(s.Name + " " + s.Key + " " + s.Mjpeg + " " + s.Snapshot) ?? (mine.Count == 1 || sizes.Count == 1 ? "Main" : "Stream " + n);
             }
         }
 
@@ -210,8 +224,8 @@ namespace CamWall
         static void ChooseDefaultStreams(Camera c)
         {
             var usable = new List<StreamInfo>();
-            foreach (var s in c.Streams) if (s.Snapshot != null || s.Mjpeg != null) usable.Add(s);
-            if (usable.Count == 0) foreach (var s in c.Streams) if (s.Rtsp != null) usable.Add(s);   // RTSP-only camera: pictures through ffmpeg
+            foreach (var s in c.Streams) if ((s.Snapshot != null || s.Mjpeg != null) && s.Role != OtherChannelRole) usable.Add(s);
+            if (usable.Count == 0) foreach (var s in c.Streams) if (s.Rtsp != null && s.Role != OtherChannelRole) usable.Add(s);   // RTSP-only camera: pictures through ffmpeg
             if (usable.Count == 0) return;
             bool live = c.Speed == "live";
             Comparison<StreamInfo> cmp = delegate(StreamInfo a, StreamInfo b)

@@ -54,6 +54,16 @@ namespace CamWall
             return string.IsNullOrEmpty(v) ? null : WebUtility.HtmlDecode(v);
         }
 
+        // The video source token of one media profile (GetProfiles, Media1 or Media2): profiles with the same source are
+        // one physical camera. A multi-channel device (NVR, hub) has one source per channel.
+        public static string VideoSourceToken(string profileXml)
+        {
+            string vsc = Rx(profileXml, @"(<(?:\w+:)?VideoSource(?:Configuration)?\b.*?</(?:\w+:)?VideoSource(?:Configuration)?>)");
+            if (vsc == null) return null;
+            string t = Rx(vsc, @"<(?:\w+:)?SourceToken>([^<]+)<");
+            return string.IsNullOrEmpty(t) ? null : WebUtility.HtmlDecode(t);
+        }
+
         // WS-Security UsernameToken with a password digest, timestamped createdUtc (the camera's time).
         public static string Wsse(string user, string pass, DateTime createdUtc)
         {

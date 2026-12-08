@@ -43,6 +43,8 @@ namespace CamWall
         public string GridRtsp, HiRtsp;             // RTSP for the wall / full screen when that stream has no snapshot or MJPEG (pictures via ffmpeg)
         public string WallStream, FocusStream;      // StreamInfo keys chosen for the wall / full screen
         public List<StreamInfo> Streams = new List<StreamInfo>();
+        public string Channel, ChannelName;         // one channel of a multi-channel device: its ONVIF video source token, "Channel 2"
+        public Dictionary<string, string> ChannelPtz;   // runtime (inspect): each video source's PTZ profile token
         public string Speed = "mesh";               // "mesh" (gentle snapshots), "fast" (snapshots back to back), "live" (MJPEG)
         public bool Ptz;
         public bool ClockSync = true;              // keep the camera's clock right (when automatic sync is on)
@@ -525,7 +527,7 @@ namespace CamWall
         {
             // Cameras often list the same video several times (with/without audio, per codec): keep one of each.
             foreach (var x in c.Streams)
-                if (x.Width == s.Width && x.Height == s.Height && x.Encoding == s.Encoding && x.Snapshot == s.Snapshot) return;
+                if (x.Width == s.Width && x.Height == s.Height && x.Encoding == s.Encoding && x.Snapshot == s.Snapshot && x.Source == s.Source) return;
             if (s.Key == null) s.Key = "s" + (c.Streams.Count + 1);
             c.Streams.Add(s);
         }
@@ -613,16 +615,23 @@ namespace CamWall
                 const string mns = "http://www.onvif.org/ver10/media/wsdl";
                 var prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", 25000);
                 var ms = Regex.Matches(prof.Text, @"<(?:\w+:)?Profiles\b[^>]*\btoken=""([^""]+)""");
+                var ptzBySource = new Dictionary<string, string>();
+                var firstBySource = new Dictionary<string, string>();
                 for (int i = 0; i < ms.Count; i++)
                 {
                     string token = ms[i].Groups[1].Value;
                     int end = i + 1 < ms.Count ? ms[i + 1].Index : prof.Text.Length;
                     string seg = prof.Text.Substring(ms[i].Index, end - ms[i].Index);
                     if (c.PtzToken == null && seg.Contains("PTZConfiguration")) c.PtzToken = token;
+                    // the video source: one per physical camera (channel) of an NVR or hub
+                    string source = Onvif.VideoSourceToken(seg) ?? "";
+                    if (!firstBySource.ContainsKey(source)) firstBySource[source] = token;
+                    if (!ptzBySource.ContainsKey(source) && seg.Contains("PTZConfiguration")) ptzBySource[source] = token;
                     // the video encoder section holds the stream's real size and codec
                     string venc = Rx(seg, @"(<(?:\w+:)?VideoEncoderConfiguration\b.*?</(?:\w+:)?VideoEncoderConfiguration>)") ?? "";
                     if (venc.Length == 0) { Note(log, "Profile '" + token + "' has no video (audio only); skipped."); continue; }
-                    var si = new StreamInfo { Key = token, Name = XmlText(seg, "Name") ?? token, Encoding = NormEncoding(XmlText(venc, "Encoding")) };
+                    var si = new StreamInfo { Key = token, Name = XmlText(seg, "Name") ?? token, Encoding = NormEncoding(XmlText(venc, "Encoding")),
+                                              Source = source.Length > 0 ? source : null };
                     int.TryParse(Rx(venc, @"<(?:\w+:)?Width>(\d+)<") ?? "0", out si.Width);
                     int.TryParse(Rx(venc, @"<(?:\w+:)?Height>(\d+)<") ?? "0", out si.Height);
                     var pi = new Dictionary<string, object> { { "token", token } };
@@ -661,6 +670,7 @@ namespace CamWall
                     AddStream(c, si);
                 }
                 if (c.PtzToken == null && ms.Count > 0) c.PtzToken = ms[0].Groups[1].Value;
+                if (firstBySource.Count > 1) PtzPerChannel(c, firstBySource, ptzBySource, log);
             }
             if (info != null) info["profiles"] = profiles;
             if (snaps.Count == 0)
@@ -865,7 +875,7 @@ namespace CamWall
                             {"origin",c.Origin},{"meshName",c.MeshName},{"speed",c.Speed},
                             {"deviceUrl",c.DeviceUrl},{"mediaUrl",c.MediaUrl},{"ptzUrl",c.PtzUrl},{"ptzToken",c.PtzToken},
                             {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},{"gridRtsp",c.GridRtsp},{"hiRtsp",c.HiRtsp},
-                            {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},
+                            {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},{"channel",c.Channel},{"channelName",c.ChannelName},
                             {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup},
                             {"record",c.Record},{"recordStream",c.RecordStream},{"recordMainWhen",c.RecordMainWhen},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays},
                             {"recordAudio",c.RecordAudio},{"overlayDelayMs",c.OverlayDelayMs} });
@@ -894,7 +904,8 @@ namespace CamWall
                         DeviceUrl = S(d, "deviceUrl", null), MediaUrl = S(d, "mediaUrl", null), PtzUrl = S(d, "ptzUrl", null), PtzToken = S(d, "ptzToken", null),
                         GridSnap = S(d, "gridSnap", null), HiSnap = S(d, "hiSnap", null),
                         GridMjpeg = S(d, "gridMjpeg", null), HiMjpeg = S(d, "hiMjpeg", null), GridRtsp = S(d, "gridRtsp", null), HiRtsp = S(d, "hiRtsp", null),
-                        WallStream = S(d, "wallStream", null), FocusStream = S(d, "focusStream", null) };
+                        WallStream = S(d, "wallStream", null), FocusStream = S(d, "focusStream", null),
+                        Channel = S(d, "channel", null), ChannelName = S(d, "channelName", null) };
                     c.MeshName = S(d, "meshName", c.Origin == "mesh" ? c.Name : null);
                     c.Speed = S(d, "speed", c.Origin == "mesh" ? "mesh" : "fast");
                     c.ClockSync = B(d, "clockSync", true); c.HideOsd = B(d, "hideOsd", false); c.OsdBackup = S(d, "osdBackup", null);
@@ -910,6 +921,8 @@ namespace CamWall
                     // mesh cameras: re-apply the no-PTZ name rule in case it was changed
                     c.Ptz = saved && c.PtzAvailable && !(c.Origin == "mesh" && NoPtzPattern.Length > 0 && Regex.IsMatch(c.Name, NoPtzPattern));
                     if (c.Id != null && (c.GridSnap != null || c.GridMjpeg != null || c.GridRtsp != null)) AddCamera(c);
+                    string chw = c.Id != null ? ChannelWarning(c) : null;
+                    if (chw != null) Log("camera '" + c.Name + "': " + chw);
                 }
                 Log("restored " + list.Count + " camera(s) from " + f);
                 BumpCameras();   // an add-on that asked before the restore must see the list change

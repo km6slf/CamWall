@@ -476,7 +476,7 @@ namespace CamWall
                 if (!NvrIsClockKeeper) lock (CamsLock) cams.AddRange(Cams.Values);   // the NVR keeps camera clocks while reachable
                 foreach (var c in cams)
                 {
-                    if (c.Removed || c.ClockBusy || c.Failures >= 3 || c.LastOk == DateTime.MinValue) continue;
+                    if (c.Removed || c.ClockBusy || c.Failures >= 3 || c.LastOk == DateTime.MinValue || ClockSiblingBusy(c)) continue;
                     bool due = c.ClockDue || (DateTime.UtcNow - c.ClockCheckedUtc).TotalMinutes >= ClockCheckMinutes ||
                                (c.ClockWaitingForHost && HostTimeTrusted);
                     if (!due) continue;
@@ -485,7 +485,7 @@ namespace CamWall
                     StartThread(delegate
                     {
                         ClockSem.WaitOne();
-                        try { ClockWork(cam, ClockAutoSync && cam.ClockSync, null); }
+                        try { ClockWork(cam, ClockAutoSync && DeviceClockSync(cam), null); ShareClock(cam); }   // channels of one device: once
                         catch (Exception e) { Log("clock check of " + cam.Name + " failed: " + e.Message); }
                         finally { ClockSem.Release(); cam.ClockBusy = false; }
                     }, "clock-" + c.Id);
@@ -1074,6 +1074,7 @@ namespace CamWall
             var cams = new List<Camera>();
             lock (CamsLock) { if (id.Length > 0) { Camera c; if (Cams.TryGetValue(id, out c)) cams.Add(c); } else cams.AddRange(Cams.Values); }
             if (cams.Count == 0) return id.Length > 0 ? "No such camera." : "No cameras yet.";
+            cams = OnePerDevice(cams);   // channels of one device share its clock
             if (NvrIsClockKeeper) return "The paired NVR keeps camera clocks while it is reachable (its clock stamps the recordings). Check or sync clocks on the NVR.";
             if (sync && !HostTimeTrusted) return "First confirm this computer's time (Settings > Time): CamWall only sets cameras from a confirmed clock.";
             var j = NewJob(sync ? "clock-sync" : "clock-check");
@@ -1096,6 +1097,7 @@ namespace CamWall
                                 c.ClockBusy = true;
                                 // "Sync" is an explicit request: it sets the camera even if its automatic sync is off.
                                 string line = c.Removed ? null : ClockWork(c, sync, j.Log);
+                                if (line != null) ShareClock(c);
                                 if (line != null) { j.Log(line); lock (lines) lines.Add(line); }
                             }
                             catch (Exception e) { j.Log(c.Name + ": " + e.Message); }
