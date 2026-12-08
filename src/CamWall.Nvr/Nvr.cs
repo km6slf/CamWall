@@ -99,8 +99,8 @@ namespace CamWall.Nvr
 
         // config.json in the home folder (all optional):
         //   port, viewerUrl, ffmpeg, recordings, segmentSeconds (4-60, default 10), encoder ("auto" | name | "copy"),
-        //   quality (Low/Normal/High), encoderSessions {nvenc, qsv, amf, vaapi}, motion ("auto" | true | false),
-        //   motionFraction, retention {days, maxGb, eventDays, diskGuardPercent}, cameras {<id>: {quality, maxKbps,
+        //   quality (Low/Normal/High), encoderSessions {nvenc, qsv, amf, vaapi}, vaapiDevice, motion ("auto" | true | false),
+        //   motionFraction, retention {days, maxGb, totalGb, eventDays, diskGuardPercent}, cameras {<id>: {quality, maxKbps,
         //   encoder, days, maxGb, clockSync}}, clockSync (default true), meshNetworks (["10.0.0.0/8"]),
         //   mdns (default true: announce _camwall-nvr._tcp on the LAN), mdnsName
         void LoadConfig()

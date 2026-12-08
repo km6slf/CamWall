@@ -37,6 +37,7 @@ namespace CamWall
     public class VideoSession
     {
         public string Key, CamId, Codec, Encoder, CodecString, Quality, Source;
+        public string HwDecode = "";          // hardware decoder this session uses ("" = software decoding)
         public Process Proc;
         public byte[] Init;
         public readonly List<byte[]> Frags = new List<byte[]>();
@@ -59,12 +60,14 @@ namespace CamWall
         public string Encoder, Codec, Error = "";
         public bool Works, Usable, Simple;     // Simple: works only without the low-latency extras
         public double Fps1080 = -1, LatencyMs = -1;
+        public string HwDecode = "", DecodeTests = "";   // hardware decoder that works with this encoder ("" = software), what was tried
 
         public Dictionary<string, object> ToDict()
         {
             return new Dictionary<string, object> {
                 { "encoder", Encoder }, { "codec", Codec }, { "works", Works }, { "usable", Usable }, { "simple", Simple },
-                { "fps1080", Math.Round(Fps1080, 1) }, { "latencyMs", Math.Round(LatencyMs) }, { "error", Error } };
+                { "fps1080", Math.Round(Fps1080, 1) }, { "latencyMs", Math.Round(LatencyMs) }, { "error", Error },
+                { "hwDecode", HwDecode }, { "decodeTests", DecodeTests } };
         }
 
         public static EncoderProbe FromDict(Dictionary<string, object> d)
@@ -73,7 +76,8 @@ namespace CamWall
             Func<string, double> n = k => { try { return Convert.ToDouble(g(k) ?? -1, CultureInfo.InvariantCulture); } catch { return -1; } };
             return new EncoderProbe { Encoder = Convert.ToString(g("encoder")), Codec = Convert.ToString(g("codec")), Error = Convert.ToString(g("error") ?? ""),
                                       Works = g("works") is bool && (bool)g("works"), Usable = g("usable") is bool && (bool)g("usable"),
-                                      Simple = g("simple") is bool && (bool)g("simple"), Fps1080 = n("fps1080"), LatencyMs = n("latencyMs") };
+                                      Simple = g("simple") is bool && (bool)g("simple"), Fps1080 = n("fps1080"), LatencyMs = n("latencyMs"),
+                                      HwDecode = Convert.ToString(g("hwDecode") ?? ""), DecodeTests = Convert.ToString(g("decodeTests") ?? "") };
         }
     }
 
@@ -86,6 +90,7 @@ namespace CamWall
         static readonly Dictionary<string, EncoderProbe> Probes = new Dictionary<string, EncoderProbe>();
         static readonly Dictionary<string, VideoSession> Sessions = new Dictionary<string, VideoSession>();
         static readonly Dictionary<string, DateTime> SessionRetry = new Dictionary<string, DateTime>();
+        static readonly HashSet<string> SoftDecodeKeys = new HashSet<string>();   // sessions whose hardware decoding gave no picture
         static readonly object VideoLock = new object();
         static readonly string[] CodecOrder = { "av1", "hevc", "h264" };
         static string LiveCodec = "auto";            // settings: auto, av1, hevc, h264, original
@@ -94,7 +99,7 @@ namespace CamWall
         static string Av1Note = "";
         static volatile bool VideoProbing;
         static List<string> MeshViewerRanges = new List<string> { "10.0.0.0/8" };
-        const string ProbeVersion = "3";
+        const string ProbeVersion = "4";   // 4: hardware decoding test, delay measured without ffmpeg's read-ahead burst
         static string FfmpegStartError = "";             // why ffmpeg couldn't run, while it can't
         static DateTime VideoRetryAt = DateTime.MinValue; // next automatic check while video is unavailable
         static int VideoRetryStep;
@@ -152,14 +157,42 @@ namespace CamWall
             }
         }
 
-        // Options that must come before -i (hardware device setup).
-        static string EncoderInputArgs(string enc)
+        // Options that must come before -i: the encoder's device (VA-API) and, with hw, a hardware decoder.
+        static string EncoderInputArgs(string enc, string hw = "")
         {
-            return Family(enc) == "vaapi" ? "-vaapi_device " + VaapiDevice + " " : "";
+            // VA-API: one named device for the decoder and the filters (hwupload), like -vaapi_device
+            string dev = Family(enc) == "vaapi" ? "-init_hw_device vaapi=va:" + VaapiDevice + " -filter_hw_device va " : "";
+            if (string.IsNullOrEmpty(hw)) return dev;
+            // VA-API decoding into a VA-API encoder: frames stay on the GPU; other decoders hand frames back to memory
+            if (Family(enc) == "vaapi" && hw == "vaapi") return dev + "-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi ";
+            return dev + "-hwaccel " + hw + " ";
         }
 
-        // Filter steps after scaling, and encoder options, for a bitrate target (kbit/s).
-        static string EncoderFilterTail(string enc) { return Family(enc) == "vaapi" ? ",format=nv12,hwupload" : ""; }
+        // The one filter chain of a live encode: frame rate, then scaling to at most maxW wide (0: no scaling), then
+        // what the encoder needs. VA-API: "format=nv12|vaapi,hwupload" uploads software frames and passes frames the
+        // VA-API decoder left on the GPU (also when ffmpeg fell back to software decoding), and scales there.
+        static string EncoderFilter(string enc, int maxW, int fps)
+        {
+            string rate = fps > 0 ? "fps=" + fps : "";
+            if (Family(enc) == "vaapi")
+                return (rate.Length > 0 ? rate + "," : "") + "format=nv12|vaapi,hwupload" + (maxW > 0 ? ",scale_vaapi=w='min(" + maxW + ",iw)':h=-2:format=nv12" : "");
+            string sc = maxW > 0 ? "scale='min(" + maxW + ",iw)':-2" : "";
+            return sc + (sc.Length > 0 && rate.Length > 0 ? "," : "") + rate;
+        }
+
+        static string HwDecodeFor(string enc) { lock (VideoLock) { EncoderProbe p; return Probes.TryGetValue(enc, out p) ? p.HwDecode ?? "" : ""; } }
+
+        // hardware decoders worth trying with an encoder family, best first (the NVR tries the same ones)
+        static string[] DecoderCandidates(string enc)
+        {
+            string fam = Family(enc);
+            if (OperatingSystem.IsWindows())
+                return fam == "nvenc" ? new[] { "cuda", "d3d11va" } : fam == "qsv" ? new[] { "qsv", "d3d11va" } : fam == "amf" ? new[] { "d3d11va", "dxva2" } : new string[0];
+            if (OperatingSystem.IsLinux())
+                return fam == "nvenc" ? new[] { "cuda" } : fam == "qsv" ? new[] { "qsv", "vaapi" } : fam == "vaapi" ? new[] { "vaapi" } : new string[0];
+            if (OperatingSystem.IsMacOS()) return fam == "videotoolbox" ? new[] { "videotoolbox" } : new string[0];
+            return new string[0];
+        }
 
         static bool SimpleArgs(string enc) { lock (VideoLock) { EncoderProbe p; return Probes.TryGetValue(enc, out p) && p.Simple; } }
 
@@ -305,15 +338,26 @@ namespace CamWall
                 VideoStatus = "testing encoders (speed and delay)...";
                 Log("video: ffmpeg at " + FfmpegPath + " - testing encoders");
                 var found = new Dictionary<string, EncoderProbe>();
-                foreach (var codec in CodecOrder)
-                    foreach (var enc in EncoderCandidates[codec])
-                    {
-                        var p = ProbeEncoder(enc, codec);
-                        found[enc] = p;
-                        if (p.Works) Log("video: " + enc + " (" + FamilyName(enc) + "): " + (p.Fps1080 > 0 ? Math.Round(p.Fps1080) + " fps at 1080p" : "speed unknown") +
-                                         ", adds " + (p.LatencyMs >= 0 ? Math.Round(p.LatencyMs) + " ms" : "? ms") + (p.Usable ? "" : " - not used: " + p.Error) +
-                                         (p.Simple ? " (without low-latency extras)" : ""));
-                    }
+                ProbeSample = MakeProbeSample();
+                try
+                {
+                    foreach (var codec in CodecOrder)
+                        foreach (var enc in EncoderCandidates[codec])
+                        {
+                            var p = ProbeEncoder(enc, codec);
+                            found[enc] = p;
+                            if (p.Works) Log("video: " + enc + " (" + FamilyName(enc) + "): " + (p.Fps1080 > 0 ? Math.Round(p.Fps1080) + " fps at 1080p" : "speed unknown") +
+                                             ", adds " + (p.LatencyMs >= 0 ? Math.Round(p.LatencyMs) + " ms" : "? ms") + (p.Usable ? "" : " - not used: " + p.Error) +
+                                             (p.Simple ? " (without low-latency extras)" : "") +
+                                             (Family(enc) == "software" ? "" : p.HwDecode.Length > 0 ? ", decoding: " + p.HwDecode : ", decoding: software" + (p.DecodeTests.Length > 0 ? " (" + p.DecodeTests + ")" : "")));
+                            else Log("video: " + enc + " (" + FamilyName(enc) + "): not available: " + p.Error);
+                        }
+                }
+                finally
+                {
+                    if (ProbeSample != null) try { File.Delete(ProbeSample); } catch { }
+                    ProbeSample = null;
+                }
                 // every encoder failing with one and the same error: ffmpeg itself can't run (a missing library)
                 var errs = new HashSet<string>();
                 bool any = false;
@@ -378,7 +422,7 @@ namespace CamWall
             return p;
         }
 
-        static string ProbeVf(string enc) { return Family(enc) == "vaapi" ? "-vf format=nv12,hwupload " : ""; }
+        static string ProbeVf(string enc) { string f = EncoderFilter(enc, 0, 0); return f.Length > 0 ? "-vf \"" + f + "\" " : ""; }
 
         static bool TestEncoder(string enc, bool simple, out string error)
         {
@@ -391,9 +435,7 @@ namespace CamWall
                 var err = p.StandardError.ReadToEndAsync();
                 if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } error = "timed out"; return false; }
                 if (p.ExitCode == 0) return true;
-                string e = (err.Result ?? "").Trim();
-                int nl = e.LastIndexOf('\n');
-                error = nl >= 0 ? e.Substring(nl + 1) : e;
+                error = FfmpegError(err.Result, enc);
                 if (error.Length > 160) error = error.Substring(0, 160);
                 if (error.Length == 0) error = "exit code " + p.ExitCode;
                 return false;
@@ -414,11 +456,69 @@ namespace CamWall
             r.Works = true;
             r.Fps1080 = MeasureSpeed(enc, r.Simple);
             r.LatencyMs = MeasureLatency(enc, r.Simple);
+            ProbeDecoders(r);
             bool soft = Family(enc) == "software";
             if (!soft || enc == "libx264") r.Usable = true;
             else if (r.Fps1080 >= 30) r.Usable = true;
             else r.Error = "too slow on this CPU (" + Math.Round(Math.Max(0, r.Fps1080)) + " fps at 1080p, needs 30)";
             return r;
+        }
+
+        // The line that says why ffmpeg failed: the first one naming the encoder ("[av1_vaapi] Driver does not support
+        // QVBR...") or an error, rather than the last, which is usually only the consequence.
+        static string FfmpegError(string text, string enc)
+        {
+            var lines = new List<string>();
+            foreach (var l in (text ?? "").Replace("\r", "").Split('\n')) if (l.Trim().Length > 0) lines.Add(l.Trim());
+            string hit = null;
+            if (!string.IsNullOrEmpty(enc)) hit = lines.Find(x => x.Contains("[" + enc));
+            if (hit == null) hit = lines.Find(x => x.IndexOf("not support", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                   x.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                   x.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0 || x.IndexOf("cannot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                   x.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0 || x.IndexOf("unable", StringComparison.OrdinalIgnoreCase) >= 0 || x.Contains("[AVHWDeviceContext"));
+            if (hit == null) hit = lines.Count > 0 ? lines[lines.Count - 1] : "";
+            return hit;
+        }
+
+        static string ProbeSample;   // a short camera-like H.264 clip for the decoder test, while the probe runs
+
+        static string MakeProbeSample()
+        {
+            try
+            {
+                string f = Path.Combine(Path.GetTempPath(), "camwall-probe-" + Environment.ProcessId + ".mp4");
+                var p = StartFfmpeg("-hide_banner -loglevel error -nostdin -f lavfi -i testsrc2=s=1280x720:r=25 -frames:v 50 -an -c:v libx264 -preset ultrafast " +
+                                    "-pix_fmt yuv420p -g 25 -y \"" + f + "\"", false);
+                p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(30000)) { try { p.Kill(); } catch { } return null; }
+                return p.ExitCode == 0 && File.Exists(f) && new FileInfo(f).Length > 1000 ? f : null;
+            }
+            catch { return null; }
+        }
+
+        // Hardware decoding for a hardware encoder: each decoder that suits it decodes the sample into the real live
+        // filter chain and encoder; the first that works is used for live video (none: software decoding).
+        static void ProbeDecoders(EncoderProbe r)
+        {
+            if (ProbeSample == null || Family(r.Encoder) == "software") return;
+            var tests = new List<string>();
+            foreach (var hw in DecoderCandidates(r.Encoder))
+            {
+                string err;
+                try
+                {
+                    var p = StartFfmpeg("-hide_banner -loglevel error -nostdin " + EncoderInputArgs(r.Encoder, hw) + "-i \"" + ProbeSample + "\" -an " +
+                                        "-vf \"" + EncoderFilter(r.Encoder, 640, 15) + "\" " + EncoderArgs(r.Encoder, 500, r.Simple) + "-g 15 -bf 0 -f null -", false);
+                    var e = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(30000)) { try { p.Kill(); } catch { } err = "timed out"; }
+                    else err = p.ExitCode == 0 ? null : FfmpegError(e.Result, r.Encoder);
+                }
+                catch (Exception ex) { err = ex.Message; }
+                if (err != null && err.Length > 120) err = err.Substring(0, 120);
+                tests.Add(hw + (err == null ? " ok" : " failed (" + err + ")"));
+                if (err == null) { r.HwDecode = hw; break; }
+            }
+            r.DecodeTests = string.Join(", ", tests);
         }
 
         // Frames per second at 1080p, as fast as the encoder goes.
@@ -439,13 +539,19 @@ namespace CamWall
         }
 
         // Added delay: a real-time 720p25 source with a keyframe every second, written as fragmented MP4 like a live
-        // session. Fragment i can only close when frame 25*(i+1) has been encoded, i.e. (i+1) seconds after the
-        // start plus the encoder's delay; the smallest excess over three fragments is the delay (plus ffmpeg's own
-        // start-up, the same for every encoder, so encoders compare fairly).
+        // session. The muxer writes fragment i (moof) when the next keyframe, frame 25*(i+1), comes out of the encoder:
+        // (i+1) seconds after the start plus the encoder's delay; the smallest excess over three fragments is the delay
+        // (plus ffmpeg's own start-up, a few tens of ms and the same for every encoder, so encoders compare fairly).
+        // ffmpeg 7+ reads the first 0.5 s at once ("-re" initial burst), which made every fragment come 0.5 s early:
+        // the delay was always negative, shown as 0 ms. "-readrate_initial_burst 0" means "the default" (0.5 s), so a
+        // tiny burst is asked for instead; older ffmpeg (no such option, and no burst) runs without it.
         // Opening the encoder is not per-frame delay: a first NVENC session under a service account took over 4 s,
-        // while the input kept being read in real time. So only fragments that close at least a second after the
-        // header (written once the encoder is open) count, when the header comes late; and a result over the AV1
-        // limit is measured once more and the lower one kept.
+        // and QSV takes about 1 s. While it opens, ffmpeg 7.1+ stops reading and afterwards catches up at only 5%
+        // over real time, so the input itself lagged (QSV measured 650-770 ms, falling 50 ms a second, against
+        // about 60 ms with the input caught up): "-readrate_catchup" lets it catch up at once. And only fragments
+        // that close at least a second after the header (written once the encoder is open) count, when the header
+        // comes late; a result over the AV1 limit is measured once more and the lower one kept.
+        // The raw values go to the log.
         static double MeasureLatency(string enc, bool simple)
         {
             double r = MeasureLatencyOnce(enc, simple);
@@ -455,13 +561,15 @@ namespace CamWall
 
         static double MeasureLatencyOnce(string enc, bool simple)
         {
-            // ffmpeg 7+ reads the first 0.5 s at once ("-re" initial burst), which would hide the delay: turn that off
-            double r = MeasureLatency(enc, simple, "-readrate_initial_burst 0 ");
+            // ffmpeg 7.1+, 7.0 (no catch-up option), older (neither option): an unknown option fails at once
+            double r = MeasureLatency(enc, simple, "-readrate_initial_burst 0.001 -readrate_catchup 1000 ");
+            if (r < 0) r = MeasureLatency(enc, simple, "-readrate_initial_burst 0.001 ");
             return r >= 0 ? r : MeasureLatency(enc, simple, "");
         }
 
         static double MeasureLatency(string enc, bool simple, string extra)
         {
+            var raw = new List<string>();
             Process p = null;
             try
             {
@@ -485,7 +593,8 @@ namespace CamWall
                     if (type == "moov" && header < 0) header = t;
                     if (type == "moof")
                     {
-                        double due = (frag + 1) * 1000.0;   // when its last frame was read
+                        double due = (frag + 1) * 1000.0;   // when the next fragment's keyframe was read
+                        raw.Add(Math.Round(t - due).ToString(CultureInfo.InvariantCulture));
                         if (frag >= 1 && frag <= 3) early = Math.Min(early, t - due);
                         // counts once the encoder was open before the frame came (a late header: a second later)
                         if (frag >= 1 && (header < 1000 || due >= header + 1000)) { best = Math.Min(best, t - due); counted++; }
@@ -496,7 +605,13 @@ namespace CamWall
                     if (left < 0) break;
                 }
                 if (best == double.MaxValue) best = early;
-                return best == double.MaxValue ? -1 : Math.Max(0, best);
+                if (best == double.MaxValue) return -1;
+                // the raw values (ms after each fragment was due; header = when the encoder was open) go to the log;
+                // a clearly negative one means the input was still read ahead, and the result is not trusted
+                Log("video: " + enc + " delay test" + (extra.Length > 0 ? "" : " (no -readrate_initial_burst)") + ": header " + Math.Round(header) +
+                    " ms, fragments " + string.Join(" ", raw) + " ms -> " + Math.Round(best) + " ms");
+                if (best < -100) return -1;
+                return Math.Max(0, best);
             }
             catch { return -1; }
             finally { if (p != null) try { if (!p.HasExited) p.Kill(); } catch { } }
@@ -696,7 +811,11 @@ namespace CamWall
             if (src.Relay) { user = null; pass = null; }   // relays carry their own access in the URL
             // level-tagged info lines carry -debug_ts packet times (StreamClock); only errors are kept for the log
             var a = new StringBuilder("-hide_banner -loglevel level+info -debug_ts -nostdin -fflags nobuffer -flags low_delay ");
-            if (enc != "copy") a.Append(EncoderInputArgs(enc));
+            // hardware decoding (the probe's choice for this encoder) for camera video, unless it failed for this session
+            string hw = "";
+            if (enc != "copy" && (src.Rtsp != null || src.HttpVideo != null))
+                lock (VideoLock) if (!SoftDecodeKeys.Contains(key)) hw = HwDecodeFor(enc);
+            if (enc != "copy") a.Append(EncoderInputArgs(enc, hw));
             string input;
             // Short stream analysis = video starts sooner. Give up on a silent camera after 15 s (RTSP and HTTP name it differently).
             if (src.Rtsp != null) { a.Append("-probesize 500000 -analyzeduration 500000 -timeout 15000000 -rtsp_transport tcp "); input = WithLogin(src.Rtsp, user, pass); }
@@ -706,7 +825,7 @@ namespace CamWall
             if (enc == "copy") a.Append("-c:v copy ");
             else
             {
-                a.Append("-vf \"scale='min(" + maxW + ",iw)':-2,fps=" + fps + EncoderFilterTail(enc) + "\" ");
+                a.Append("-vf \"" + EncoderFilter(enc, maxW, fps) + "\" ");
                 a.Append(EncoderArgs(enc, kbps));
                 a.Append("-g " + fps + " -bf 0 ");   // a keyframe (and fragment) every second: viewers join within a second
             }
@@ -714,7 +833,7 @@ namespace CamWall
             a.Append("-f mp4 -movflags frag_keyframe+empty_moov+default_base_moof pipe:1");
 
             string from = src.Relay ? "NVR relay " + (src.Encoding ?? "") : src.Rtsp != null ? "RTSP " + (src.Encoding ?? "") : "MJPEG";
-            var s = new VideoSession { Key = key, CamId = c.Id, Codec = codec, Encoder = enc, Quality = quality, Source = from.Trim() };
+            var s = new VideoSession { Key = key, CamId = c.Id, Codec = codec, Encoder = enc, Quality = quality, Source = from.Trim(), HwDecode = hw };
             s.Clock.HttpInput = src.Rtsp == null && src.HttpVideo != null;
             try
             {
@@ -738,7 +857,7 @@ namespace CamWall
             s.Proc.BeginErrorReadLine();
             StartThread(delegate { ReadFragments(s, c); }, "video-" + c.Id);
             Log("video: " + c.Name + " " + quality + " -> " + CodecLabel(codec) + " via " + enc + " (" + FamilyName(enc) + "), from " + s.Source +
-                (enc == "copy" ? "" : ", " + outW + "x" + outH + "@" + fps + " max " + kbps + " kbit/s"));
+                (enc == "copy" ? "" : ", " + outW + "x" + outH + "@" + fps + " max " + kbps + " kbit/s, decoding: " + (hw.Length > 0 ? hw : "software")));
             return s;
         }
 
@@ -815,7 +934,18 @@ namespace CamWall
                     lock (s.ErrLines) why = s.ErrLines.Count > 0 ? string.Join(" | ", s.ErrLines.ToArray()) : (s.Error ?? "ffmpeg exited");
                     s.Error = why;
                     Log("video: " + c.Name + " " + CodecLabel(s.Codec) + " stopped: " + why);
-                    lock (VideoLock) SessionRetry[s.Key] = DateTime.UtcNow.AddSeconds(30);
+                    lock (VideoLock)
+                    {
+                        SessionRetry[s.Key] = DateTime.UtcNow.AddSeconds(30);
+                        if (s.Init == null && s.HwDecode.Length > 0)
+                        {
+                            // no picture with hardware decoding: the next try decodes in software, at once
+                            SoftDecodeKeys.Add(s.Key);
+                            SessionRetry[s.Key] = DateTime.UtcNow.AddSeconds(1);
+                            Log("video: " + c.Name + ": " + s.HwDecode + " decoding gave no picture; decoding in software for this stream");
+                        }
+                        else if (s.Init == null) SoftDecodeKeys.Remove(s.Key);   // software failed too: not the decoder, try hardware again next time
+                    }
                 }
                 lock (FrameSignal) { FrameCounter++; Monitor.PulseAll(FrameSignal); }
             }

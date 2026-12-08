@@ -964,7 +964,14 @@ async function loadHardware() {
     (r.error && r.state === 'recording' && r.errorUtc ? 'Last error (' + new Date(r.errorUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '): ' : '') + esc(r.error) + '</td></tr>').join('');
   const off = (clock.offsets || []).map(o => '<tr><td>' + esc(o.camera_id) + '</td><td>' + o.offset_ms + ' ms</td><td>' + esc(o.method) + '</td><td>' + esc(o.keeper) + '</td><td>' + fmtTime(o.measured_utc) + '</td></tr>').join('');
   const sg = h.storage || {}, usedPct = sg.totalGb ? Math.round(100 * (sg.totalGb - sg.freeGb) / sg.totalGb) : 0;
-  const storage = '<h3 style="margin-top:0">Storage</h3>' + (sg.warning ? '<p class="pf-warn small">' + esc(sg.warning) + '</p>' : '') +
+  // what the retention settings come to at the current rate, up front: a default install records to the system disk
+  const capTxt = sg.totalCapGb > 0 ? 'at most <b>' + sg.totalCapGb + ' GB</b> in total' + (sg.totalCapDefault ? ' (the default: half of this drive)' : '') : '<b>no total size limit</b>';
+  const short = sg.daysKept != null && sg.daysKept < sg.retentionDays - 0.05;
+  const retain = '<p class="' + (short || !(sg.totalCapGb > 0) ? 'pf-warn' : 'notice') + ' small">Footage is kept <b>' + sg.retentionDays + ' days</b>, ' + capTxt + '. ' +
+    (sg.estimateAtRetentionGb != null ? 'At the current rate, ' + sg.retentionDays + ' days of recordings come to about <b>' + sg.estimateAtRetentionGb + ' GB</b>' +
+      (short ? ': more than there is room for, so only about <b>' + fmtHours(sg.daysKept * 24) + '</b> will be kept (the oldest footage is deleted first).' : '.') : 'The estimate appears once cameras have recorded for a few minutes.') +
+    ' Change it in config.json: <code>"retention": {"days": …, "totalGb": …}</code> (then restart the NVR).</p>';
+  const storage = '<h3 style="margin-top:0">Storage</h3>' + (sg.warning ? '<p class="pf-warn small">' + esc(sg.warning) + '</p>' : '') + retain +
     '<p class="small">Recordings use <b>' + (sg.recordingsGb || 0) + ' GB</b> · drive ' + sg.freeGb + ' GB free of ' + sg.totalGb + ' GB (' + h.freePercent + '% free)' +
       (sg.rateGbPerHour > 0 ? '<br>Estimate: recording about <b>' + sg.rateGbPerHour + ' GB/h</b> across all cameras' +
         (sg.hoursUntilGuard != null ? '; at this rate the drive reaches its 10% reserve (where the oldest footage starts being deleted) in about <b>' + fmtHours(sg.hoursUntilGuard) + '</b>' : '') : '') + '</p>' +

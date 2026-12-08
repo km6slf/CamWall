@@ -93,7 +93,7 @@ namespace CamWall.Nvr
                 actualFrom = Math.Max(U.L(segs[0], "start_utc"), from);
             }
             try { File.Delete(listFile); } catch { }
-            if (r.Exit != 0 || !File.Exists(outFile)) return "Export failed: " + Ff.LastLine(r.Err);
+            if (r.Exit != 0 || !File.Exists(outFile)) return "Export failed: " + Ff.FirstError(r.Err, null);
 
             string sha = U.Sha256File(outFile);
             long bytes = new FileInfo(outFile).Length;
@@ -581,13 +581,54 @@ namespace CamWall.Nvr
             vf.Append(",trim=" + trim + ",setpts=PTS-STARTPTS");
             string enc = Encoders.BestFor("h264") ?? "libx264";
             int cap = EncoderPool.CapKbps("Main", (int)segs.Max(x => U.L(x, "width")), hgt, "High", "h264", 0);
-            r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin -f concat -safe 0 -i " + Ff.Q(listFile) + " -map 0:v:0 " + (audio ? "-map 0:a:0 " : "") +
-                       "-vf \"" + vf + "\" " + (audio ? "-af atrim=" + trim + ",asetpts=PTS-STARTPTS -c:a aac -b:a 64k " : "") +
-                       Encoders.Args(enc, "High", cap) + " -movflags +faststart -y " + Ff.Q(outFile), 1800000);
+            // one filter chain: the stamp and trim (software filters, so software decoding), then the encoder's
+            // upload step (VA-API); the encoder's device goes before -i
+            Func<string, ProcResult> run = e => Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(e, true) + "-f concat -safe 0 -i " + Ff.Q(listFile) + " -map 0:v:0 " + (audio ? "-map 0:a:0 " : "") +
+                       EncoderPool.Filter(e, vf.ToString()) + (audio ? "-af atrim=" + trim + ",asetpts=PTS-STARTPTS -c:a aac -b:a 64k " : "") +
+                       Encoders.Args(e, "High", cap) + " -movflags +faststart -y " + Ff.Q(outFile), 1800000);
+            r = run(enc);
+            if (r.Exit != 0 && enc != "libx264")
+            {
+                // the hardware encoder failed here: the export still gets made, in software
+                Log("export: stamped export with " + enc + " failed (" + Ff.FirstError(r.Err, enc) + "); trying libx264");
+                enc = "libx264";
+                r = run(enc);
+            }
+            // the stamp must really be in the picture (a second -vf once replaced the stamp's chain without an error)
+            double srcSec = Math.Max(0, (from - U.L(segs[0], "start_utc")) / 1000.0);
+            double diff = r.Exit == 0 && runs[0][0] <= cs + 0.05 ? StampDifference(outFile, files[0], srcSec, size) : -1;
+            if (diff >= 0 && diff < StampMinDifference && enc != "libx264")
+            {
+                Log("export: the stamp is missing from the " + enc + " export (difference " + diff.ToString("0.0") + "); trying libx264");
+                enc = "libx264";
+                r = run(enc);
+                diff = r.Exit == 0 ? StampDifference(outFile, files[0], srcSec, size) : -1;
+            }
             foreach (var f in temps) try { File.Delete(f); } catch { }
+            if (r.Exit == 0 && diff >= 0 && diff < StampMinDifference)
+            {
+                try { File.Delete(outFile); } catch { }
+                return "The stamp was not found in the exported picture, so the clip was not kept. Export it without the stamp, or see the NVR log.";
+            }
             info = new Dictionary<string, object> { { "burnedIn", true }, { "cameraName", CamName(cam) }, { "time", mode }, { "timeZone", mode == "utc" ? "UTC" : z.Id },
-                { "encoder", enc }, { "runs", runs.Count }, { "note", "camera name and NVR time burned in; the clip was re-encoded (H.264)" } };
+                { "encoder", enc }, { "runs", runs.Count }, { "stampCheck", diff >= 0 ? (object)Math.Round(diff, 1) : null },
+                { "note", "camera name and NVR time burned in; the clip was re-encoded (H.264)" } };
             return null;
+        }
+
+        // Mean brightness difference (0-255) between the export's first picture and the recording at the same moment,
+        // in the stamp's corner (the stamp darkens it with its box and writes white text on it: tens of levels).
+        // Re-encoding alone differs by about 1. -1 when it can't be measured.
+        const double StampMinDifference = 6;
+        public static double StampDifference(string exportFile, string srcFile, double srcSec, int fontSize)
+        {
+            string vf = "-vf \"crop='min(" + fontSize * 8 + ",iw-12)':'min(" + fontSize * 2 + ",ih-12)':12:12,scale=64:16,format=gray\" ";
+            var a = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin -i " + Ff.Q(exportFile) + " -frames:v 1 -an " + vf + "-f rawvideo pipe:1", 60000, true);
+            var b = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin -ss " + srcSec.ToString("0.###", U.Inv) + " -i " + Ff.Q(srcFile) + " -frames:v 1 -an " + vf + "-f rawvideo pipe:1", 60000, true);
+            if (a.Exit != 0 || b.Exit != 0 || a.OutBytes == null || b.OutBytes == null || a.OutBytes.Length != 64 * 16 || b.OutBytes.Length != 64 * 16) return -1;
+            double sum = 0;
+            for (int i = 0; i < a.OutBytes.Length; i++) sum += Math.Abs(a.OutBytes[i] - b.OutBytes[i]);
+            return sum / a.OutBytes.Length;
         }
 
         // a path inside a filter graph option: forward slashes, the drive colon escaped, quoted

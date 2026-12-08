@@ -4,6 +4,29 @@
 
 Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
+### Video encoding and decoding fixes (Intel Arc B60 test, Linux)
+
+- **NVR: hardware AV1 on Intel (VA-API)**: the NVR asked every VA-API encoder for QVBR, which Intel's driver doesn't
+  have for AV1, so it recorded H.265. The encoder test now tries QVBR and falls back to capped VBR per encoder (as
+  CamWall's live video does), and stores ffmpeg's first telling error line, not its last.
+- **NVR: burned-in stamp with VA-API** failed ("Invalid argument"), and would have dropped the stamp: the encoder's own
+  `-vf` replaced the stamp's, and the VA-API device was missing. Encoder arguments no longer carry a filter; each caller
+  (recorder, AV1 archive, playback transcodes, imports, exports) builds one chain ending in the encoder's upload step,
+  with the encoder's device before the input. A stamped export is checked for the stamp in its first picture and made
+  with `libx264` if the hardware encoder fails or loses it.
+- **Hardware decoding with VA-API**: the NVR tests and uses VA-API decoding for VA-API encoders (pictures stay on the
+  GPU, scaled there). CamWall's live video now tests hardware decoders too (VA-API, CUDA, Quick Sync, D3D11VA,
+  VideoToolbox) and uses the first that works with each encoder, falling back to software for a stream whose hardware
+  decoding gives no picture.
+- **CamWall's encoder delay test** showed 0 ms for every encoder: ffmpeg 7+ read the first 0.5 s at once
+  (`-readrate_initial_burst 0` means the default) and caught up slowly after a slow encoder start (Quick Sync). It now
+  measures the real delay (about 40-180 ms here) and logs the raw values.
+- **NVR storage**: all footage together is now limited to half of the recordings drive by default
+  (`retention.totalGb`, `0` = none); the Status page shows up front what the retention settings come to at the current
+  rate. The Linux install message names the port the NVR really runs on.
+- **NVR playback (HLS)**: segments of one recording run now play as one timeline (one `EXT-X-MAP`, no discontinuity),
+  so Safari doesn't reset its decoder every 10 s; a new run, a gap or a different encoder still starts over.
+
 ### Fixes from the first 2.2 test round
 
 Found by testing on a second Linux host (AMD, Docker), a Windows workstation with three NVIDIA GPUs (built from

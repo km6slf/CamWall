@@ -96,6 +96,13 @@ CREATE TABLE usb_exports(id INTEGER PRIMARY KEY AUTOINCREMENT, deployment_id INT
     files INTEGER DEFAULT 0, files_done INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0, bytes_done INTEGER DEFAULT 0, verified INTEGER DEFAULT 0,
     error TEXT, created_utc INTEGER, created_by TEXT, finished_utc INTEGER, manifest_sha256 TEXT);
 ",
+            // 5: which recorder run a segment came from, where it starts on that run's timeline (s), and a hash of its
+            // init part: HLS joins consecutive segments of one run without a discontinuity
+            @"
+ALTER TABLE segments ADD COLUMN run_id TEXT;
+ALTER TABLE segments ADD COLUMN media_start REAL;
+ALTER TABLE segments ADD COLUMN init_hash TEXT;
+",
         };
 
         public void Open(string path)

@@ -173,6 +173,7 @@ namespace CamWall.Nvr
         public long Segments;
         readonly Queue<string> errLines = new Queue<string>();
         public string Command = "";
+        public string RunId = "";   // this ffmpeg run: its segments share one timeline and init (HLS joins them)
 
         public Recorder(NvrServer n, RecSpec spec, long lastEndUtc)
         {
@@ -185,7 +186,7 @@ namespace CamWall.Nvr
         {
             get
             {
-                if (Spec.RawInput || EncoderPool.FamilyOf(Encoder) == "vaapi") return "software";
+                if (Spec.RawInput) return "software";
                 string hw = softDecode ? "" : N.Encoders.HwAccelFor(Encoder);
                 return hw.Length > 0 ? hw : "software";
             }
@@ -232,6 +233,7 @@ namespace CamWall.Nvr
                         N.OpenGap(Spec.CamId, Spec.Stream, LastEndUtc, "not recording (NVR stopped, or the camera was not set to record)");
                 }
                 listConsumed = 0; anchor = long.MinValue; gotSegment = false; runStarted = DateTime.UtcNow;
+                RunId = Spec.Key + "-" + runStarted.Ticks;
                 clock.Reset();
                 lock (errLines) errLines.Clear();
 
@@ -247,7 +249,7 @@ namespace CamWall.Nvr
                 var a = new StringBuilder("-hide_banner -loglevel level+info -debug_ts -nostats ");
                 bool encode = Encoder != "copy";
                 if (encode && !Spec.RawInput) a.Append(N.Encoders.InputArgs(Encoder, softDecode));
-                else if (encode && EncoderPool.FamilyOf(Encoder) == "vaapi") a.Append(N.Encoders.InputArgs(Encoder));
+                else if (encode) a.Append(N.Encoders.DeviceArgs(Encoder));
                 a.Append(Spec.InputArgs).Append(' ');
 
                 // the untouched camera stream for analysis (only when we encode; with copy the relay already is the source)
@@ -272,7 +274,7 @@ namespace CamWall.Nvr
                 // frame rate limit for encoded recordings (sub 15, main 30 fps): a 60 fps camera would otherwise need
                 // about twice the bits for the same picture and run past its cap
                 if (encode && !Spec.Mjpeg) a.Append("-fpsmax ").Append(Spec.Stream == "Sub" ? 15 : 30).Append(' ');
-                if (encode) a.Append(N.Encoders.Args(Encoder, Spec.Quality, cap)).Append(" -flags +global_header ").Append(Spec.Dev && Spec.DevBreakEncoder ? "-no_such_encoder_option 1 " : "");
+                if (encode) a.Append(EncoderPool.Filter(Encoder, "")).Append(N.Encoders.Args(Encoder, Spec.Quality, cap)).Append(" -flags +global_header ").Append(Spec.Dev && Spec.DevBreakEncoder ? "-no_such_encoder_option 1 " : "");
                 else a.Append("-c:v copy ");
                 if (Spec.Mjpeg) a.Append("-r 5 ");
                 int segSec = N.SegmentSeconds;
@@ -383,19 +385,24 @@ namespace CamWall.Nvr
                 if (anchor == long.MinValue || est < anchor || est > anchor + 3000 || clock.Known(now)) anchor = est;
                 long startUtc = anchor + (long)Math.Round(s * 1000), endUtc = anchor + (long)Math.Round(e * 1000);
                 if (LastEndUtc > 0 && startUtc < LastEndUtc && LastEndUtc - startUtc < 2000) startUtc = LastEndUtc;   // no overlaps from jitter
-                Finish(file, startUtc, endUtc);
+                Finish(file, startUtc, endUtc, e);
             }
         }
 
-        void Finish(string file, long startUtc, long endUtc)
+        // mediaEnd: where the segment ends on this run's timeline (s), NaN when unknown (salvaged)
+        void Finish(string file, long startUtc, long endUtc, double mediaEnd)
         {
             if (endUtc <= startUtc) { try { File.Delete(file); } catch { } return; }
+            // where it starts on the run's timeline: its end less the video it holds (the list's start time is 0 for
+            // a run's first segment, whose first packet can come later)
+            double dur = double.IsNaN(mediaEnd) ? -1 : Mp4.VideoSeconds(file);
+            double mediaStart = dur > 0 ? Math.Max(0, mediaEnd - dur) : double.NaN;
             if (ProbedCodec == null)
             {
                 double d; string c; int w, h; long fr;
                 if (Ff.Probe(file, false, out d, out c, out w, out h, out fr)) { ProbedCodec = c; ProbedW = w; ProbedH = h; }
             }
-            if (N.IndexSegment(this, file, startUtc, endUtc))
+            if (N.IndexSegment(this, file, startUtc, endUtc, mediaStart))
             {
                 gotSegment = true; Segments++;
                 LastEndUtc = endUtc;
@@ -420,7 +427,7 @@ namespace CamWall.Nvr
                     long start = end - (long)(dur * 1000);
                     if (LastEndUtc > 0 && start < LastEndUtc) start = LastEndUtc;
                     if (ProbedCodec == null) { ProbedCodec = c; ProbedW = w; ProbedH = h; }
-                    Finish(f, start, end);
+                    Finish(f, start, end, double.NaN);
                 }
             }
             catch (Exception e) { N.Log("recorder " + Spec.Key + ": salvage: " + e.Message); }

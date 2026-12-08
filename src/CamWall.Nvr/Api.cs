@@ -231,7 +231,15 @@ namespace CamWall.Nvr
             long free = FreeBytes(), total = TotalBytes(RecDir);
             double rate = RateGbPerHour(null);
             double usable = (free - total * U.D(U.O(Cfg, "retention"), "diskGuardPercent", 10) / 100.0) / 1e9;   // before the disk guard starts deleting
+            // what the retention settings mean at the current rate: the size of retention.days of footage, and how
+            // many days the total limit (or the drive) actually leaves room for
+            double days = U.D(U.O(Cfg, "retention"), "days", 30), cap = TotalCapGb();
+            double atLimit = rate * 24 * days;
+            double room = cap > 0 ? cap : Math.Max(0, usable + Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments") / 1e9);
             return new Dictionary<string, object> {
+                { "retentionDays", days }, { "totalCapGb", cap }, { "totalCapDefault", TotalCapIsDefault },
+                { "estimateAtRetentionGb", rate > 0.0001 ? (object)Math.Round(atLimit, 1) : null },
+                { "daysKept", rate > 0.0001 ? (object)Math.Round(Math.Min(days, room / (rate * 24)), 1) : null },
                 { "rateGbPerHour", Math.Round(rate, 3) }, { "hoursUntilGuard", rate > 0.0001 ? (object)Math.Round(Math.Max(0, usable) / rate, 1) : null },
                 { "recordingsGb", Math.Round(Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments") / 1e9, 2) }, { "freeGb", Math.Round(free / 1e9, 1) },
                 { "totalGb", Math.Round(total / 1e9, 1) }, { "cameras", cams }, { "running", deps }, { "warning", StorageWarning ?? DiskWarning } };
@@ -332,22 +340,33 @@ namespace CamWall.Nvr
             long utc = U.ParseUtc(seg[2].Substring(0, seg[2].Length - 5), Crypto.NowMs() - 60000);
             long dur = (long)Math.Min(4 * 3600, Math.Max(60, U.L(new Dictionary<string, object> { { "d", ctx.Request.QueryString["dur"] } }, "d", 1800))) * 1000;
             string stream = StreamFor(cam, ctx.Request.QueryString["stream"]);
-            var list = Db.Query("SELECT id, start_utc, end_utc FROM segments WHERE camera_id=@p0 AND stream=@p1 AND end_utc>@p2 AND start_utc<@p3 ORDER BY start_utc LIMIT 2000", cam, stream, utc, utc + dur);
+            var list = Db.Query("SELECT id, start_utc, end_utc, run_id, media_start, init_hash FROM segments WHERE camera_id=@p0 AND stream=@p1 AND end_utc>@p2 AND start_utc<@p3 ORDER BY start_utc LIMIT 2000", cam, stream, utc, utc + dur);
             string q = "";
             foreach (var k in new[] { "tc", "low", "full" }) if (!string.IsNullOrEmpty(ctx.Request.QueryString[k])) q += "&" + k + "=" + Uri.EscapeDataString(ctx.Request.QueryString[k]);
             var sb = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:7\n");
             double maxDur = 1;
             foreach (var r in list) maxDur = Math.Max(maxDur, (U.L(r, "end_utc") - U.L(r, "start_utc")) / 1000.0);
             sb.Append("#EXT-X-TARGETDURATION:" + (int)Math.Ceiling(maxDur) + "\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+            // Every segment file restarts its timestamps at 0. Consecutive segments of one recorder run with the same
+            // init part play as one timeline: one EXT-X-MAP, no discontinuity, and their media parts are served with
+            // the run's own decode times (hls=1). A new run, another init, a gap, or a transcode (tc/low: each one
+            // its own encode) starts over with a discontinuity and its own MAP, which makes players reset decoders.
+            bool low = ctx.Request.QueryString["full"] != "1" && (ctx.Request.QueryString["low"] == "1" || IsMeshViewer(ctx));   // as Segment() decides
+            bool join = string.IsNullOrEmpty(ctx.Request.QueryString["tc"]) && !low;
+            string prevRun = null, prevHash = null; long prevEnd = 0;
             bool first = true;
             foreach (var r in list)
             {
                 long id = U.L(r, "id"), a = U.L(r, "start_utc"), b = U.L(r, "end_utc");
-                if (!first) sb.Append("#EXT-X-DISCONTINUITY\n");   // every segment restarts its timestamps
+                string run = U.S(r, "run_id"), hash = U.S(r, "init_hash");
+                bool timed = join && run != null && hash != null && r.ContainsKey("media_start") && r["media_start"] != null;
+                bool cont = timed && !first && run == prevRun && hash == prevHash && Math.Abs(a - prevEnd) <= 1500;
+                if (!first && !cont) sb.Append("#EXT-X-DISCONTINUITY\n");
                 first = false;
                 sb.Append("#EXT-X-PROGRAM-DATE-TIME:" + U.Iso(a) + "\n");
-                sb.Append("#EXT-X-MAP:URI=\"/api/seg/" + id + ".mp4?part=init" + q + "\"\n");
-                sb.Append("#EXTINF:" + ((b - a) / 1000.0).ToString("0.000", U.Inv) + ",\n/api/seg/" + id + ".mp4?part=media" + q + "\n");
+                if (!cont) sb.Append("#EXT-X-MAP:URI=\"/api/seg/" + id + ".mp4?part=init" + q + "\"\n");
+                sb.Append("#EXTINF:" + ((b - a) / 1000.0).ToString("0.000", U.Inv) + ",\n/api/seg/" + id + ".mp4?part=media" + (timed ? "&hls=1" : "") + q + "\n");
+                prevRun = timed ? run : null; prevHash = hash; prevEnd = b;
             }
             sb.Append("#EXT-X-ENDLIST\n");
             ctx.Response.SetHeader("Cache-Control", "no-cache");
@@ -380,13 +399,18 @@ namespace CamWall.Nvr
                 if (file == null) { S.WriteJson(ctx, 500, AddonServer.Err(err)); return; }
                 long ib; int fr; Mp4.Inspect(file, out ib, out fr, out mime);
             }
-            ServeFile(ctx, file, part == "media" ? "video/iso.segment" : "video/mp4", part, mime);
+            // HLS media part of a recorder run (see Playlist): on the run's timeline, not from 0
+            double shift = 0;
+            if (part == "media" && ctx.Request.QueryString["hls"] == "1" && file == FullPath(U.S(r, "path")) && r["media_start"] != null && U.S(r, "run_id") != null)
+                shift = Math.Max(0, U.D(r, "media_start"));
+            ServeFile(ctx, file, part == "media" ? "video/iso.segment" : "video/mp4", part, mime, shift);
         }
 
         // Serve a file with HTTP range support. part=init|media splits a fragmented MP4 at its first moof (HLS).
-        void ServeFile(WebContext ctx, string file, string type, string part, string mime)
+        // shiftSec: the media part's decode times are moved that much later (HLS, one timeline per recorder run).
+        void ServeFile(WebContext ctx, string file, string type, string part, string mime, double shiftSec = 0)
         {
-            FileStream f;
+            Stream f;
             try { f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
             catch { NotFound(ctx); return; }
             using (f)
@@ -398,6 +422,18 @@ namespace CamWall.Nvr
                     Mp4.Inspect(file, out ib, out fr, out m);
                     if (ib <= 0) ib = len;
                     if (part == "init") len = ib; else { baseOff = ib; len -= ib; }
+                    if (part == "media" && shiftSec > 0 && ib < f.Length && len < 256L << 20)
+                    {
+                        // a segment is a few MB: patched in memory
+                        var all = new byte[f.Length];
+                        f.Position = 0; f.ReadAtLeast(all, all.Length, false);
+                        var init = new byte[ib]; Buffer.BlockCopy(all, 0, init, 0, (int)ib);
+                        var media = new byte[len]; Buffer.BlockCopy(all, (int)ib, media, 0, (int)len);
+                        Mp4.ShiftDecodeTimes(media, Mp4.Timescales(init), shiftSec);
+                        f.Dispose();
+                        f = new MemoryStream(media, false);
+                        baseOff = 0;
+                    }
                 }
                 long start = 0, end = len - 1;
                 string range = ctx.Request.Header("Range");
@@ -463,10 +499,10 @@ namespace CamWall.Nvr
                 {
                     string tmp = outFile + ".tmp";
                     Func<bool, ProcResult> run = soft => Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc, soft) + "-i " + Ff.Q(FullPath(U.S(r, "path"))) + " -map 0:v:0 -map 0:a? -c:a copy " +
-                                     (low ? "-vf scale=-2:" + MeshHeight + " " : "") + Encoders.Args(enc, "Normal", cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 60000);
+                                     EncoderPool.Filter(enc, "", low ? MeshHeight : 0) + Encoders.Args(enc, "Normal", cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 60000);
                     var res = run(false);
                     if (res.Exit != 0 && Encoders.InputArgs(enc).Contains("-hwaccel")) res = run(true);   // hardware decoding failed: software decoding
-                    if (res.Exit != 0 || !File.Exists(tmp)) { err = "transcode failed: " + Ff.LastLine(res.Err); try { File.Delete(tmp); } catch { } return null; }
+                    if (res.Exit != 0 || !File.Exists(tmp)) { err = "transcode failed: " + Ff.FirstError(res.Err, enc); try { File.Delete(tmp); } catch { } return null; }
                     File.Move(tmp, outFile, true);
                 }
                 finally { tcSem.Release(); }

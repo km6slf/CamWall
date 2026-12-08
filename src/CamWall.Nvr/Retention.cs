@@ -1,6 +1,8 @@
 // CamWall NVR - retention. Every 10 minutes:
 //   1. deployments closed more than retention_days ago (and not on hold): delete their recordings, keep the report
-//   2. per camera outside deployments: keep N days (retention.days, default 30) and at most X GB (retention.maxGb)
+//   2. per camera outside deployments: keep N days (retention.days, default 30) and at most X GB (retention.maxGb);
+//      and all recordings outside running deployments together at most retention.totalGb (default: half of the
+//      recordings drive, so a default install on the system disk can't fill it; 0 = no total limit)
 //   3. disk guard: below 10% free, delete the oldest footage outside events and running deployments, and warn
 // Footage that overlaps an event is kept for retention.eventDays (default 90). Every deletion is logged and audited,
 // and CamWall AI is told so it can delete the matching tracks and crops.
@@ -31,6 +33,15 @@ namespace CamWall.Nvr
         }
 
         class Win { public long From, To; public bool Running; }
+
+        // retention.totalGb: all recordings together, in GB (1e9 bytes). Not set: half of the recordings drive.
+        public bool TotalCapIsDefault { get { var ret = U.O(Cfg, "retention"); return ret == null || !ret.ContainsKey("totalGb") || ret["totalGb"] == null; } }
+        public double TotalCapGb()
+        {
+            if (!TotalCapIsDefault) return Math.Max(0, U.D(U.O(Cfg, "retention"), "totalGb", 0));
+            long total = TotalBytes(RecDir);
+            return total > 0 ? Math.Round(total * 0.5 / 1e9) : 0;
+        }
 
         public Dictionary<string, object> RetentionPass()
         {
@@ -85,6 +96,34 @@ namespace CamWall.Nvr
                         }
                 }
                 Db.Exec("DELETE FROM gaps WHERE camera_id=@p0 AND end_utc IS NOT NULL AND end_utc<@p1", cam, cutoff);
+            }
+
+            // 2b. total size: the oldest footage first (events and running deployments are kept)
+            double capGb = TotalCapGb();
+            if (capGb > 0)
+            {
+                long cap = (long)(capGb * 1e9);
+                long total = Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments");
+                if (total > cap)
+                {
+                    Log("retention: recordings " + (total / 1e9).ToString("0.##") + " GB, over the " + capGb.ToString("0.##") + " GB total limit (retention.totalGb" +
+                        (TotalCapIsDefault ? ", default: half of the drive" : "") + "): deleting the oldest footage");
+                    long after = 0;
+                    for (int round = 0; round < 50 && total > cap; round++)
+                    {
+                        var batch = Db.Query("SELECT id,camera_id,path,bytes,start_utc,end_utc FROM segments WHERE start_utc>=@p0 ORDER BY start_utc LIMIT 500", after);
+                        if (batch.Count == 0) break;
+                        foreach (var s in batch)
+                        {
+                            after = U.L(s, "start_utc") + 1;
+                            if (total <= cap) break;
+                            string cam = U.S(s, "camera_id");
+                            if (Protected(cam, s, win2, now, eventDays, false)) continue;
+                            DeleteSegment(cam, s, deleted);
+                            total -= U.L(s, "bytes");
+                        }
+                    }
+                }
             }
 
             // 3. disk guard
