@@ -33,13 +33,21 @@ access to that folder.
   not tested. The Windows installer can install it with winget. The .deb recommends the `ffmpeg`
   package. On other systems, install it yourself or set `"ffmpeg"` in `config.json`. The NVR also looks for an
   `ffmpeg` next to its program.
-- **A video encoder.** The NVR always compresses. At startup it tests every encoder (a short 1080p30 encode) and
-  shows the result on its Status page. Its order of preference:
+- **A video encoder.** The NVR always compresses. At startup it tests every encoder by re-encoding a short 1080p30
+  H.264 clip (and an H.265 one when ffmpeg can make it) with the real recording arguments, first decoding in
+  software, then with each hardware decoder that suits the encoder (NVENC: `cuda`, `d3d11va`; Quick Sync: `qsv`,
+  `d3d11va`; AMF: `d3d11va`, `dxva2`; Linux: `cuda`, `qsv`, `vaapi`). Recordings use the first hardware decoder
+  that passed (`-hwaccel cuda`, never `auto`, which crashed ffmpeg under a Windows service account), or software
+  decoding. A recorder whose hardware decoding fails twice in a row decodes in software, still encoding in
+  hardware, before it falls back to copying the camera stream. The Status page shows the encoders, the decoder
+  each uses and what was tried. Its order of preference:
   1. AV1 in hardware: NVIDIA RTX 40 series or later (`av1_nvenc`), Intel Arc or Core Ultra (`av1_qsv`), AMD
      RX 7000 or Ryzen 7040 or later (`av1_amf`), or VA-API on Linux (`av1_vaapi`).
   2. H.265, then H.264, in hardware.
   3. SVT-AV1 in software (`libsvtav1`), only while the CPU test says it keeps up.
-  4. Copy without re-encoding. The NVR re-encodes these segments to AV1 later, in the background.
+  4. Copy without re-encoding. The NVR re-encodes these segments to AV1 later, in the background. A segment that
+     fails is tried 3 times; when the same error comes 3 times in a row, the background job waits 1, 2, 4 ... up
+     to 30 minutes before trying again.
 
   Consumer NVIDIA cards allow about 8 encoder sessions at once. The NVR spreads cameras across the encoders it
   has (`encoderSessions` in `config.json`).

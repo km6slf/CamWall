@@ -462,8 +462,10 @@ namespace CamWall.Nvr
                 try
                 {
                     string tmp = outFile + ".tmp";
-                    var res = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc) + "-i " + Ff.Q(FullPath(U.S(r, "path"))) + " -map 0:v:0 -map 0:a? -c:a copy " +
+                    Func<bool, ProcResult> run = soft => Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc, soft) + "-i " + Ff.Q(FullPath(U.S(r, "path"))) + " -map 0:v:0 -map 0:a? -c:a copy " +
                                      (low ? "-vf scale=-2:" + MeshHeight + " " : "") + Encoders.Args(enc, "Normal", cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 60000);
+                    var res = run(false);
+                    if (res.Exit != 0 && Encoders.InputArgs(enc).Contains("-hwaccel")) res = run(true);   // hardware decoding failed: software decoding
                     if (res.Exit != 0 || !File.Exists(tmp)) { err = "transcode failed: " + Ff.LastLine(res.Err); try { File.Delete(tmp); } catch { } return null; }
                     File.Move(tmp, outFile, true);
                 }

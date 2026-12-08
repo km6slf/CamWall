@@ -365,13 +365,48 @@ namespace CamWall
                     m.IntroNote = "not introduced: it is across a routed link (introduce from a CamWall on its LAN)";
                     continue;
                 }
-                var r = Svc.Call(p, MyPeerId, "POST", "/api/svc/peers", new Dictionary<string, object> { { "peers", PeersFor(p) },
-                    { "camwallPort", RunPort }, { "camwallPorts", PortHistory } }, 10000);
-                m.Introduced = r.Ok;
-                m.IntroNote = r.Ok ? "" : "introduction failed: " + (r.Error ?? "HTTP " + r.Status);
-                if (r.Ok) Contact(p);
+                var r = Introduce(p);
+                if (r.Ok) continue;
+                // no answer at all (the add-on restarting, say): try again a few times over about 30 s before logging
+                if (r.Status == 0) RetryIntroduction(p);
                 else Log("could not introduce peers to '" + Clean(p.Name) + "': " + (r.Error ?? "HTTP " + r.Status));
             }
+        }
+
+        static SvcResult Introduce(Peer p)
+        {
+            var m = MetaOf(p.Id);
+            var r = Svc.Call(p, MyPeerId, "POST", "/api/svc/peers", new Dictionary<string, object> { { "peers", PeersFor(p) },
+                { "camwallPort", RunPort }, { "camwallPorts", PortHistory } }, 10000);
+            m.Introduced = r.Ok;
+            m.IntroNote = r.Ok ? "" : "introduction failed: " + (r.Error ?? "HTTP " + r.Status);
+            if (r.Ok) Contact(p);
+            return r;
+        }
+
+        static readonly HashSet<string> IntroRetrying = new HashSet<string>();
+
+        static void RetryIntroduction(Peer p)
+        {
+            lock (IntroRetrying) if (!IntroRetrying.Add(p.Id)) return;
+            StartThread(delegate
+            {
+                SvcResult r = null;
+                try
+                {
+                    foreach (int wait in new[] { 5, 10, 15 })
+                    {
+                        Thread.Sleep(wait * 1000);
+                        var now = AllPeers().Find(x => x.Id == p.Id);
+                        if (now == null) return;   // unpaired meanwhile
+                        r = Introduce(now);
+                        if (r.Ok) return;
+                        if (r.Status != 0) break;
+                    }
+                    if (r != null) Log("could not introduce peers to '" + Clean(p.Name) + "' (tried for 30 s): " + (r.Error ?? "HTTP " + r.Status));
+                }
+                finally { lock (IntroRetrying) IntroRetrying.Remove(p.Id); }
+            }, "introduce-retry");
         }
 
         static string InstanceName()

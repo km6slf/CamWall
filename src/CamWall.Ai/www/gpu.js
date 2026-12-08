@@ -18,7 +18,7 @@
     sum = sum || {};
     const cpu = (sum.cpuUses || []).map(u => u.name + (u.error ? " (GPU failed: " + u.error + ")" : ""));
     summary.textContent = "Setting: " + (sum.setting || "auto") + (sum.from && sum.from !== "default" ? " (" + sum.from + ")" : "") +
-      (sum.chosen >= 0 ? " - using #" + sum.chosen + " " + sum.chosenName : " - no GPU in use") + (sum.note ? " (" + sum.note + ")" : "") +
+      (sum.chosen >= 0 ? " - using #" + sum.chosen + " " + sum.chosenName + (sum.chosenPci ? " (PCI " + sum.chosenPci + ")" : "") : " - no GPU in use") + (sum.note ? " (" + sum.note + ")" : "") +
       ". ONNX Runtime build: " + (sum.onnxRuntime || "?") + ", providers: " + (sum.providers || []).join(", ") + "." +
       (cpu.length ? " On the CPU: " + cpu.join(", ") + "." : "") + (sum.detectNote ? " " + sum.detectNote : "");
     tbody.replaceChildren(...(gpus.length ? gpus.map(g => {
@@ -27,7 +27,7 @@
       const ai = (g.uses || []).length ? Math.round(g.aiMsPerSec) + " ms of runs a second" : "-";
       const counters = g.aiBusyPct !== undefined ? "GPU " + g.aiBusyPct + "% busy for CamWall AI" + (g.aiMemoryMB ? ", " + size(g.aiMemoryMB) + " memory" : "") : "";
       return el("tr", g.chosen ? { class: "on" } : {},
-        el("td", {}, g.index), el("td", {}, g.name, el("div", { class: "hint" }, g.vendor + (g.integrated ? ", integrated" : "") + (g.system ? ", " + g.system : "") + (g.excluded ? ", excluded from automatic choice" : ""))),
+        el("td", {}, g.index), el("td", {}, g.name, el("div", { class: "hint" }, g.vendor + (g.pci ? ", PCI " + g.pci : "") + (g.integrated ? ", integrated" : "") + (g.system ? ", " + g.system : "") + (g.excluded ? ", excluded from automatic choice" : ""))),
         el("td", {}, size(g.memoryMB), g.integrated && g.sharedMB ? el("div", { class: "hint" }, "+ " + size(g.sharedMB) + " shared") : "",
           g.memoryFreeMB !== undefined ? el("div", { class: "hint" }, size(g.memoryFreeMB) + " free") : ""), el("td", {}, g.driver || "-"), el("td", {}, g.usedFor || "-"),
         el("td", { title: load.join(", ") }, ai, counters ? el("div", { class: "hint" }, counters) : ""),
@@ -61,14 +61,14 @@
       note.textContent = "It did not come back. If it runs as a service it restarts by itself; otherwise start it again.";
     } }, "Restart now to use it") : "";
     // GPUs kept out of the automatic choice (numbers or parts of names), e.g. a card another program uses
-    const ex = el("input", { type: "text", size: 14, value: (r.exclude || []).join(", "), placeholder: "e.g. 1, RTX 4070" });
+    const ex = el("input", { type: "text", size: 14, value: (r.exclude || []).join(", "), placeholder: "e.g. 1, RTX 4070, pci:03:00.0" });
     const saveEx = el("button", { onclick: async () => {
       const x = await api("/api/gpu", { exclude: ex.value.split(",").map(v => v.trim()).filter(v => v) });
       if (!x.ok) { note.textContent = x.error || "Failed"; return; }
       loadSetting("Saved. It takes effect after a restart.");
     } }, "Save");
     setBox.replaceChildren(el("label", { title: "The GPU the ONNX models (detection when the MemryX MX3 doesn't run it, pose, face models) use. Automatic picks the discrete GPU with the most free memory." }, "GPU for the models ", sel),
-      " ", save, " ", el("label", { title: "GPU numbers or parts of names that Automatic never picks (a GPU chosen by number is still used)." }, " Leave out of automatic ", ex), " ", saveEx,
+      " ", save, " ", el("label", { title: "GPU numbers, PCI locations (pci:03:00.0) or parts of names that Automatic never picks (a GPU chosen by itself is still used). Numbers are saved as the GPU's PCI location, which stays the same when the numbering changes." }, " Leave out of automatic ", ex), " ", saveEx,
       " ", restart, " ", note,
       r.env ? el("span", { class: "hint" }, " CAMWALL_AI_GPU=" + r.env + " is set and wins over this setting.") : "",
       r.excludeEnv ? el("span", { class: "hint" }, " CAMWALL_AI_GPU_EXCLUDE=" + r.excludeEnv + " is set and wins over the list.") : "");

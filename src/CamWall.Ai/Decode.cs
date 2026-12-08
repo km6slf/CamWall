@@ -33,7 +33,7 @@ namespace CamWall.Ai
         static void Init(string configured, string appDir, string workDir, Action<string> log, int attempt)
         {
             Ffmpeg.workDir = workDir;
-            Path = FfmpegLocator.Find(appDir, configured);
+            Path = FfmpegLocator.Find(appDir, configured, m => log("decode: " + m));
             if (Path == null) { Status = "ffmpeg not found: install ffmpeg 6 or later, or set \"ffmpeg\" in config.json"; log("decode: " + Status); return; }
             ProbePath = FfmpegLocator.ProbeNextTo(Path);
             // ffmpeg there but unable to run (a fresh install whose libraries aren't set up yet): nothing is tested
@@ -289,11 +289,20 @@ namespace CamWall.Ai
                 if (Ffmpeg.Path == null) { State = "no ffmpeg"; Sleep(10); continue; }
                 long started = Crypto.NowMs();
                 if (Refresh != null) { var fresh = Refresh(); if (fresh != null && fresh.Place == Spec.Place) Spec = fresh; }
+                string startErr = null;
+                runError = null;
                 try { RunOnce(); }
-                catch (Exception e) { LastError = e.Message; }
+                catch (Exception e) { startErr = e.Message; }
                 if (!running) break;
-                string why;
-                lock (errLines) why = errLines.Count > 0 ? string.Join(" | ", errLines.ToArray()) : "ffmpeg exited";
+                // why: the start error, or what ffmpeg said last (its stderr tail), with its exit code
+                string why, tail;
+                lock (errLines) tail = string.Join(" | ", errLines.ToArray());
+                if (startErr != null) why = "could not start ffmpeg (" + Ffmpeg.Path + "): " + startErr;
+                else
+                {
+                    string code = ExitText();
+                    why = (runError ?? "ffmpeg exited" + (code != "" ? " (" + code + ")" : "")) + (tail.Length > 0 ? ": " + tail : "");
+                }
                 LastError = Ffmpeg.Redact(why);
                 State = "reconnecting";
                 if (why.Contains("403") || why.Contains("401")) { OnForbidden(); backoff = Math.Min(backoff, 3); }
@@ -321,6 +330,19 @@ namespace CamWall.Ai
         }
 
         long framesThisRun;
+        string runError;   // set by RunOnce when it ends the run itself
+
+        // "exit code 1", "exit code 0xC0000005" (a crash), or "" while it hasn't exited
+        string ExitText()
+        {
+            try
+            {
+                if (proc == null || !proc.HasExited) return "";
+                int c = proc.ExitCode;
+                return "exit code " + (c < -0xFFFF || c > 0xFFFF ? "0x" + c.ToString("X8") : c.ToString(CultureInfo.InvariantCulture));
+            }
+            catch { return ""; }
+        }
 
         void Sleep(int s) { for (int i = 0; i < s * 10 && running; i++) Thread.Sleep(100); }
 
@@ -370,7 +392,7 @@ namespace CamWall.Ai
             State = "opening";
             // frames are raw: their size comes from ffmpeg's description of its output (the scaler keeps the aspect)
             for (int i = 0; i < 60 && running && !proc.HasExited && !sizeKnown.IsSet; i++) sizeKnown.Wait(500);
-            if (!sizeKnown.IsSet) { if (running && !proc.HasExited) LastError = "no video from the source within 30 s"; try { proc.Kill(); } catch { } return; }
+            if (!sizeKnown.IsSet) { if (running && !proc.HasExited) runError = "no video from the source within 30 s"; try { proc.Kill(); } catch { } try { proc.WaitForExit(2000); } catch { } return; }
             State = "running";
             var st = proc.StandardOutput.BaseStream;
             int size = OutW * OutH * 3;

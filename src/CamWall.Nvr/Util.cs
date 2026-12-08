@@ -67,11 +67,13 @@ namespace CamWall.Nvr
         public static string Ffmpeg, Ffprobe, Version = "";
         public static string StartError = "";    // why ffmpeg can't run at all (a missing library), else ""
         public static string VersionWarning;     // set when ffmpeg is older than the NVR needs
+        public static Action<string> Log;        // the locator's notes (a configured ffmpeg it can't use, say)
 
-        // CamWall.Core's FfmpegLocator: config "ffmpeg" > next to the program > PATH > winget package folders > common folders.
+        // CamWall.Core's FfmpegLocator: config "ffmpeg" > next to the program > the installers' shared copy > PATH >
+        // winget package folders > common folders; only one this account can open and start.
         public static void Find(string appDir, string configured)
         {
-            Ffmpeg = FfmpegLocator.Find(appDir, configured);
+            Ffmpeg = FfmpegLocator.Find(appDir, configured, Log);
             Ffprobe = FfmpegLocator.ProbeNextTo(Ffmpeg);
             Version = ""; StartError = ""; VersionWarning = null;
             if (Ffmpeg == null) return;
@@ -151,6 +153,9 @@ namespace CamWall.Nvr
             r.Ms = sw.ElapsedMilliseconds;
             return r;
         }
+
+        // "1", "-22", or "0xC0000005" for a Windows crash code
+        public static string ExitText(int code) { return code < -0xFFFF || code > 0xFFFF ? "0x" + code.ToString("X8") : code.ToString(CultureInfo.InvariantCulture); }
 
         public static string Q(string path) { return "\"" + (path ?? "").Replace("\"", "\\\"") + "\""; }
 

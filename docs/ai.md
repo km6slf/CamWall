@@ -167,17 +167,22 @@ when amdgpu shows a small carve-out (16 GB or less) with a GTT at least 4 times 
 (no `mem_info_vram_vendor`). Intel GPUs are integrated unless their device id is a discrete one (DG1, Arc A, Arc B
 and Arc Pro, Flex, Ponte Vecchio). The shared memory (amdgpu's GTT) is shown next to the carve-out.
 
-**Choosing a GPU** (`"gpu"` in `config.json`, or `CAMWALL_AI_GPU`, which wins): `auto` (default), an adapter number
-as the Hardware page lists it (`"1"`), part of a name (`"nvidia"`, `"intel"`, `"arc"`), or `off` (the models run on
-the CPU). Admins can change it on the Hardware page. It is saved in `config.json` and applies after a restart; the
-page offers **Restart now**, as the web port setting does.
+**Choosing a GPU** (`"gpu"` in `config.json`, or `CAMWALL_AI_GPU`, which wins): `auto` (default), a PCI location
+(`"pci:04:00.0"`, bus:device.function), an adapter number as the Hardware page lists it (`"1"`), part of a name
+(`"nvidia"`, `"intel"`, `"arc"`), or `off` (the models run on the CPU). Admins can change it on the Hardware page,
+which saves the GPU's PCI location: Windows numbers the adapters differently for a service and for a signed-in user
+(and adapter LUIDs change at every boot), so a number picked while looking at one could mean another card for the
+other. Logs and the Hardware page name each GPU with its PCI location, for example `#1 NVIDIA GeForce RTX 5060 Ti
+(PCI 04:00.0)`. It is saved in `config.json` and applies after a restart; the page offers **Restart now**, as the
+web port setting does.
 
 `auto` takes a discrete GPU before an integrated one, then the one with the most **free** memory when it starts
 (Windows: the *GPU Adapter Memory* performance counters, every program; NVIDIA elsewhere: `nvidia-smi`; AMD on
 Linux: `mem_info_vram_used`), so a card that another program (a language or video model server) mostly fills isn't
-picked when an idle one is there. **Leave out of automatic** (`"gpuExclude"` in `config.json`, a list of adapter
-numbers or parts of names, or `CAMWALL_AI_GPU_EXCLUDE="1,RTX 4070"`, which wins) keeps GPUs out of `auto` and name
-choices, for a card on a slow link or one kept for something else; a GPU chosen by number is used anyway.
+picked when an idle one is there. **Leave out of automatic** (`"gpuExclude"` in `config.json`, a list of PCI
+locations, adapter numbers or parts of names, or `CAMWALL_AI_GPU_EXCLUDE="pci:03:00.0,RTX 4070"`, which wins) keeps
+GPUs out of `auto` and name choices, for a card on a slow link or one kept for something else; a GPU chosen by PCI
+location or number is used anyway. Numbers entered on the Hardware page are saved as PCI locations.
 
 CUDA device numbers follow PCI bus order (CamWall AI sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` unless it is already set), as
 `nvidia-smi` does; on Windows each DXGI adapter is matched to `nvidia-smi` by its PCI address. **Hardware decoding**
@@ -547,7 +552,7 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 
 ## Configuration
 
-`config.json` in the data folder:
+`config.json` in the data folder (the Windows installer creates one with the defaults):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -555,9 +560,9 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 | `viewerUrl` | none | the address browsers use for the AI, if it differs from what CamWall uses |
 | `backend` | `auto` | `auto`, `memryx`, `onnx` or `onnx-cpu` (`--backend` wins) |
 | `pose` | `auto` | [body pose](#body-pose): `auto`, `memryx`, `onnx`, `onnx-cpu` or `off` (`CAMWALL_AI_POSE` wins) |
-| `gpu` | `auto` | [the GPU for the ONNX models](#gpus): `auto`, an adapter number, part of a name, or `off` (`CAMWALL_AI_GPU` wins) |
-| `gpuExclude` | none | GPUs (adapter numbers or parts of names) that `auto` never picks (`CAMWALL_AI_GPU_EXCLUDE` wins) |
-| `ffmpeg` | found on the PATH | path to ffmpeg |
+| `gpu` | `auto` | [the GPU for the ONNX models](#gpus): `auto`, a PCI location (`pci:04:00.0`), an adapter number, part of a name, or `off` (`CAMWALL_AI_GPU` wins) |
+| `gpuExclude` | none | GPUs (PCI locations, adapter numbers or parts of names) that `auto` never picks (`CAMWALL_AI_GPU_EXCLUDE` wins) |
+| `ffmpeg` | searched for | path to ffmpeg; one this account can't open or run is logged and skipped (see [finding ffmpeg](install-windows.md#ffmpeg)) |
 | `defaultProfile` | `event_space` | profile for new cameras (`event_space` or `restroom_area`) |
 | `analyseNewCameras` | true | analyse cameras as CamWall adds them |
 | `boxHistoryDays` | 7 | days of [box history](#box-history) for playback overlays; 0 keeps none |

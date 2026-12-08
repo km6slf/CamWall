@@ -3,8 +3,12 @@
 // The NVR always compresses video to save storage. Preferred order per recorded stream:
 //   AV1 hardware (NVENC, QSV, AMF, VAAPI) > HEVC hardware > H.264 hardware > libsvtav1 (only while the CPU probe
 //   says it keeps up for the cameras on it) > -c copy (re-encoded to AV1 in the background, see Transcoder).
-// At startup every candidate does a short lavfi test encode at 1080p30; the result (works or not, realtime speed)
-// is stored in data/encoders.json and shown on the Status page. Hardware families have session limits (consumer
+// At startup every candidate re-encodes a short 1080p30 H.264 clip (and an H.265 one when this ffmpeg can make it)
+// with the real recorder arguments: first with software decoding, then with each hardware decoder that suits the
+// encoder (NVENC: cuda, d3d11va; QSV: qsv, d3d11va; AMF: d3d11va, dxva2). The first hardware decoder that works is
+// what recordings use ("-hwaccel <name>", never "auto": under a service account "auto" picked a device that couldn't
+// be created and ffmpeg crashed); none working means software decoding with hardware encoding. The result (works or
+// not, decoder, realtime speed) is stored in data/encoders.json and shown on the Status page. Hardware families have session limits (consumer
 // NVIDIA cards allow about 8 NVENC sessions), so cameras are spread across families with room left.
 using System;
 using System.Collections.Generic;
@@ -17,6 +21,8 @@ namespace CamWall.Nvr
     public class EncoderInfo
     {
         public string Name, Codec, Family, Error = "";
+        public string HwAccel = "";   // the decoder recordings use with this encoder: "cuda", "d3d11va", "qsv"... or "" (software)
+        public string DecodeTests = "";   // what the probe tried, e.g. "cuda ok" or "d3d11va failed (...), cuda ok"
         public bool Hardware, Ok;
         public double Speed;      // x realtime at 1080p30 in the probe
         public long ProbeKbps;
@@ -24,7 +30,8 @@ namespace CamWall.Nvr
         public Dictionary<string, object> ToDict()
         {
             return new Dictionary<string, object> { { "name", Name }, { "codec", Codec }, { "family", Family }, { "hardware", Hardware },
-                { "ok", Ok }, { "speed", Math.Round(Speed, 2) }, { "probeKbps", ProbeKbps }, { "error", Error }, { "inUse", InUse } };
+                { "ok", Ok }, { "speed", Math.Round(Speed, 2) }, { "probeKbps", ProbeKbps }, { "error", Error }, { "inUse", InUse },
+                { "hwaccel", HwAccel }, { "decodeTests", DecodeTests } };
         }
     }
 
@@ -109,13 +116,30 @@ namespace CamWall.Nvr
             return "-c:v copy";
         }
 
-        // Before -i: hardware decoding where it helps the chosen encoder.
-        public string InputArgs(string enc)
+        // Before -i: the hardware decoder the probe found working with this encoder, or nothing (software decoding;
+        // also when software is asked for, after hardware decoding failed for a recorder).
+        public string InputArgs(string enc, bool software = false)
         {
             string fam = FamilyOf(enc);
             if (fam == "vaapi") return "-vaapi_device " + VaapiDevice + " ";
-            if (fam == "copy") return "";
-            return "-hwaccel auto ";
+            if (fam == "copy" || software) return "";
+            string hw = HwAccelFor(enc);
+            return hw.Length > 0 ? "-hwaccel " + hw + " " : "";
+        }
+
+        public string HwAccelFor(string enc)
+        {
+            lock (gate) { var e = All.FirstOrDefault(x => x.Name == enc); return e != null && e.Ok ? e.HwAccel ?? "" : ""; }
+        }
+
+        // hardware decoders worth trying with an encoder family, best first
+        static string[] DecoderCandidates(string fam)
+        {
+            if (OperatingSystem.IsWindows())
+                return fam == "nvenc" ? new[] { "cuda", "d3d11va" } : fam == "qsv" ? new[] { "qsv", "d3d11va" } : fam == "amf" ? new[] { "d3d11va", "dxva2" } : new string[0];
+            if (OperatingSystem.IsLinux())
+                return fam == "nvenc" ? new[] { "cuda" } : fam == "qsv" ? new[] { "qsv", "vaapi" } : fam == "amf" ? new[] { "vaapi" } : new string[0];
+            return new string[0];
         }
 
         // ---- probe
@@ -126,13 +150,15 @@ namespace CamWall.Nvr
                 if (!File.Exists(file)) return;
                 var d = U.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file));
                 if (U.S(d, "ffmpeg") != ffmpegVersion) return;
+                if (U.L(d, "probeVersion") < ProbeVersion) return;   // older results were tested without the real decoders
                 var list = new List<EncoderInfo>();
                 foreach (var o in U.A(d, "encoders"))
                 {
                     var e = o as Dictionary<string, object>;
                     string name = U.S(e, "name");
                     list.Add(new EncoderInfo { Name = name, Codec = CodecOf(name), Family = FamilyOf(name), Hardware = FamilyOf(name) != "svt",
-                        Ok = U.B(e, "ok"), Speed = U.D(e, "speed"), ProbeKbps = U.L(e, "probeKbps"), Error = U.S(e, "error", "") });
+                        Ok = U.B(e, "ok"), Speed = U.D(e, "speed"), ProbeKbps = U.L(e, "probeKbps"), Error = U.S(e, "error", ""),
+                        HwAccel = U.S(e, "hwaccel", ""), DecodeTests = U.S(e, "decodeTests", "") });
                 }
                 if (!list.Any(x => x.Ok)) return;   // a result where nothing worked isn't trusted (ffmpeg may not have been able to run)
                 lock (gate) { All = list; Probed = true; ProbedUtc = DateTimeOffset.FromUnixTimeMilliseconds(U.L(d, "probedUtc")).UtcDateTime; }
@@ -140,39 +166,86 @@ namespace CamWall.Nvr
             catch { }
         }
 
+        const int ProbeVersion = 2;
+
         public void Probe(string file)
         {
             var list = new List<EncoderInfo>();
+            string dir = Path.Combine(Path.GetTempPath(), "camwall-nvr-probe-" + Environment.ProcessId);
             if (Ff.Ffmpeg != null)
             {
                 string encoders = Ff.Run(Ff.Ffmpeg, "-hide_banner -encoders", 15000).Out;
-                string tmp = Path.Combine(Path.GetTempPath(), "camwall-nvr-probe-" + Environment.ProcessId + ".mp4");
+                string hwaccels = Ff.Run(Ff.Ffmpeg, "-hide_banner -hwaccels", 15000).Out;
+                try { Directory.CreateDirectory(dir); } catch { }
+                string tmp = Path.Combine(dir, "out.mp4");
+                // camera-like samples: 2 s of 1080p30 H.264, and H.265 when this ffmpeg can make it
+                var samples = new List<string>();
+                foreach (var s in new[] { new[] { "libx264", "h264.mp4" }, new[] { "libx265", "h265.mp4" } })
+                {
+                    if (!encoders.Contains(" " + s[0] + " ")) continue;
+                    string f = Path.Combine(dir, s[1]);
+                    var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -nostdin -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -frames:v 60 -an -c:v " + s[0] +
+                                   " -preset ultrafast -pix_fmt yuv420p -g 30" + (s[0] == "libx265" ? " -x265-params log-level=error" : "") + " -y " + Ff.Q(f), 60000);
+                    if (r.Exit == 0 && File.Exists(f) && new FileInfo(f).Length > 1000) samples.Add(f);
+                }
+                // no software H.264 encoder: the test picture itself (decoders can't be tested then)
+                string input = samples.Count > 0 ? "-i " + Ff.Q(samples[0]) : "-f lavfi -i testsrc2=size=1920x1080:rate=30";
                 foreach (var name in Order)
                 {
                     var e = new EncoderInfo { Name = name, Codec = CodecOf(name), Family = FamilyOf(name), Hardware = FamilyOf(name) != "svt" };
                     list.Add(e);
                     if (!encoders.Contains(" " + name + " ")) { e.Error = "not in this ffmpeg build"; continue; }
                     if (e.Family == "vaapi" && !File.Exists(VaapiDevice)) { e.Error = "no " + VaapiDevice; continue; }
-                    // 2 s of 1080p30 through the real recorder arguments
-                    string args = "-hide_banner -nostdin -loglevel error " + InputArgs(name).Replace("-hwaccel auto ", "") +
-                                  "-f lavfi -i testsrc2=size=1920x1080:rate=30 -frames:v 60 -an " + Args(name, "Normal", 1300) + " -y " + Ff.Q(tmp);
-                    var r = Ff.Run(Ff.Ffmpeg, args, 60000);
-                    e.Ok = r.Exit == 0 && File.Exists(tmp) && new FileInfo(tmp).Length > 1000;
-                    if (e.Ok) { e.Speed = 2000.0 / Math.Max(1, r.Ms); e.ProbeKbps = new FileInfo(tmp).Length * 8 / 2000; }
-                    else e.Error = r.TimedOut ? "timed out" : Ff.LastLine(r.Err);
-                    try { File.Delete(tmp); } catch { }
+                    // 2 s of 1080p30 through the real recorder arguments, software decoding first
+                    string pre = e.Family == "vaapi" ? "-vaapi_device " + VaapiDevice + " " : "";
+                    long ms; string err;
+                    if (!TryEncode(pre, input, name, tmp, out ms, out err)) { e.Error = err; continue; }
+                    e.Ok = true;
+                    e.Speed = 2000.0 / Math.Max(1, ms); e.ProbeKbps = new FileInfo(tmp).Length * 8 / 2000;
+                    // then the hardware decoders, on every sample: the first that works is what recordings use
+                    var tests = new List<string>();
+                    if (samples.Count > 0 && e.Family != "vaapi")
+                        foreach (var hw in DecoderCandidates(e.Family))
+                        {
+                            if (!System.Text.RegularExpressions.Regex.IsMatch(hwaccels, @"(?m)^\s*" + hw + @"\s*$")) continue;
+                            bool ok = true; long hms = 0;
+                            foreach (var smp in samples)
+                            {
+                                long m1;
+                                if (!TryEncode("-hwaccel " + hw + " ", "-i " + Ff.Q(smp), name, tmp, out m1, out err)) { ok = false; break; }
+                                if (smp == samples[0]) hms = m1;
+                            }
+                            tests.Add(hw + (ok ? " ok" : " failed (" + err + ")"));
+                            if (ok) { e.HwAccel = hw; e.Speed = 2000.0 / Math.Max(1, hms); e.ProbeKbps = new FileInfo(tmp).Length * 8 / 2000; break; }
+                        }
+                    e.DecodeTests = string.Join(", ", tests);
                 }
+                try { Directory.Delete(dir, true); } catch { }
             }
             lock (gate) { All = list; Probed = true; ProbedUtc = DateTime.UtcNow; }
-            Log("encoders: " + string.Join(", ", list.Where(x => x.Ok).Select(x => x.Name + " " + x.Speed.ToString("0.0") + "x")) +
+            Log("encoders: " + string.Join(", ", list.Where(x => x.Ok).Select(x => x.Name + " " + x.Speed.ToString("0.0") + "x" +
+                (x.Family == "vaapi" ? "" : x.HwAccel.Length > 0 ? " (decoding: " + x.HwAccel + ")" : " (decoding: software" + (x.DecodeTests.Length > 0 ? "; " + x.DecodeTests : "") + ")"))) +
                 (list.Any(x => x.Ok) ? "" : "none work: recording copies the camera stream"));
             // nothing worked (or ffmpeg couldn't run): not cached, so the next start tests again
             if (list.Any(x => x.Ok) && Ff.StartError.Length == 0) try
             {
-                File.WriteAllText(file, U.Json.Serialize(new Dictionary<string, object> {
+                File.WriteAllText(file, U.Json.Serialize(new Dictionary<string, object> { { "probeVersion", ProbeVersion },
                     { "ffmpeg", Ff.Version }, { "probedUtc", Crypto.NowMs() }, { "encoders", list.Select(x => (object)x.ToDict()).ToList() } }));
             }
             catch { }
+        }
+
+        // One test encode (60 frames); false with ffmpeg's last line (or how it ended) when it fails.
+        bool TryEncode(string pre, string input, string enc, string tmp, out long ms, out string err)
+        {
+            try { File.Delete(tmp); } catch { }
+            var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -nostdin -loglevel error " + pre + input + " -frames:v 60 -an " + Args(enc, "Normal", 1300) + " -y " + Ff.Q(tmp), 60000);
+            ms = r.Ms; err = null;
+            if (r.Exit == 0 && File.Exists(tmp) && new FileInfo(tmp).Length > 1000) return true;
+            string last = Ff.LastLine(r.Err);
+            err = r.TimedOut ? "timed out" : (last.Length > 0 ? last : "") + (r.Exit != 0 ? (last.Length > 0 ? "; " : "") + "exit code " + Ff.ExitText(r.Exit) : "");
+            if (err.Length == 0) err = "no output";
+            return false;
         }
 
         public List<object> Snapshot() { lock (gate) return All.Select(x => (object)x.ToDict()).ToList(); }

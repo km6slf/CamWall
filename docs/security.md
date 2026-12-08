@@ -11,14 +11,18 @@ internet; use a VPN (e.g. Tailscale or WireGuard) for remote access.
   the password changes.
 - **Who may connect**: Settings > Network limits connections to chosen address ranges (default for new installs:
   private ranges only). The operating system firewall rule uses the same ranges where CamWall manages it
-  (Windows Firewall, ufw, firewalld).
+  (Windows Firewall, ufw, firewalld). On Windows the three installers make the same kind of rules: tied to the
+  program (`CamWall.exe`, `CamWallNVR.exe`, `CamWallAI.exe`), on **Private and Domain** networks (never Public
+  unless an admin ticks it in CamWall's Settings > Network), TCP from private address ranges, and mDNS (UDP 5353)
+  from the local subnet only. CamWall's two rules follow its Settings > Network (no rules while it answers this
+  computer only).
 - **Camera passwords** are encrypted (AES-256-GCM) with a key in `data/secret.key`, which is protected with
   Windows DPAPI for the service account, or readable only by the service account on Linux/macOS. They are never
   sent to browsers.
 - **Settings changes** must come as JSON from CamWall's own pages (a cross-site form can't send them), and the
   login cookie is `SameSite=Strict` and `HttpOnly`. Pages can't be framed by other sites.
 - **Least privilege**: the service runs as a dedicated unprivileged account. The only privileged part is the
-  network helper, which can only change CamWall's own firewall rule, validates every value, and (on Windows) is
+  network helper, which can only change CamWall's own firewall rules, validates every value, and (on Windows) is
   installed where normal users can't modify it. Details: [requirements](requirements.md#permissions-and-system-changes).
 - **Camera clocks** are set only from a time CamWall trusts: internet time, the operating system's time sync, or
   an admin's confirmation. The optional time server (UDP 123) answers only the allowed networks, and answers

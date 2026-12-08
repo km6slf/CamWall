@@ -13,8 +13,10 @@
 // GPUs out of it.
 //   macOS:   system_profiler SPDisplaysDataType.
 //
-// The choice (config.json "gpu", or CAMWALL_AI_GPU): "auto" (default: the discrete GPU with the most memory), an
-// adapter number as the Hardware page lists it, part of a name ("nvidia", "arc"), or "off" (ONNX models on the CPU).
+// The choice (config.json "gpu", or CAMWALL_AI_GPU): "auto" (default: the discrete GPU with the most memory), a PCI
+// location ("pci:04:00.0", what the Hardware page saves), an adapter number, part of a name ("nvidia", "arc"), or
+// "off" (ONNX models on the CPU). Adapter numbers follow DXGI's order, which differs between a service and a user's
+// session (and LUIDs change at every boot), so the PCI location is the GPU's lasting identity.
 // The MemryX MX3 still comes first for detection (Backends.Create); the GPU takes the ONNX models.
 // Every ONNX session that wants a GPU goes through OnnxBackend.TryGpu -> Gpus.Append, which appends the chosen device's
 // execution provider (DirectML device_id, CUDA device id) and records what the session is for. Code that times its own
@@ -50,7 +52,14 @@ namespace CamWall.Ai
         // dedicated memory free when last measured, or -1
         public long Free { get { return Memory > 0 && Used >= 0 ? Math.Max(0, Memory - Used) : -1; } }
 
-        public string Label { get { return "#" + Index + " " + Name; } }
+        // "04:00.0" (bus:device.function), or "" when unknown
+        public string PciShort { get { return Pci == "" ? "" : Gpus.ShortPci(Pci); } }
+
+        // what the Hardware page saves: the PCI location when known, else the adapter number
+        public string Id { get { return Pci != "" ? "pci:" + PciShort : Index.ToString(CultureInfo.InvariantCulture); } }
+
+        // "#1 NVIDIA GeForce RTX 5060 Ti (PCI 04:00.0)"
+        public string Label { get { return "#" + Index + " " + Name + (Pci != "" ? " (PCI " + PciShort + ")" : ""); } }
     }
 
     public static class Gpus
@@ -153,7 +162,7 @@ namespace CamWall.Ai
             foreach (var g in all)
                 log("gpu: " + g.Label + " (" + g.Vendor + (g.Memory > 0 ? ", " + Mb(g.Memory) + " MB" : "") + (g.Free >= 0 ? ", " + Mb(g.Free) + " MB free" : "") +
                     (g.Shared > 0 && g.Integrated ? ", " + Mb(g.Shared) + " MB shared" : "") + (g.Integrated ? ", integrated" : "") +
-                    (g.Driver != "" ? ", driver " + g.Driver : "") + (g.Pci != "" ? ", PCI " + g.Pci : "") + (g.CudaIndex >= 0 ? ", CUDA " + g.CudaIndex : "") +
+                    (g.Driver != "" ? ", driver " + g.Driver : "") + (g.CudaIndex >= 0 ? ", CUDA " + g.CudaIndex : "") + (g.Luid != "" ? ", " + g.Luid : "") +
                     (IsExcluded(g, Exclude) ? ", excluded from auto" : "") + ", " + g.Source + ")");
             log("gpu: setting \"" + Setting + "\" (" + SettingFrom + "): " + (Chosen == null ? "no GPU" : "using " + Chosen.Label) + (why != "" ? " - " + why : "") +
                 "; ONNX Runtime providers: " + string.Join(", ", Providers));
@@ -165,7 +174,15 @@ namespace CamWall.Ai
             if (v == "" || v.Equals("auto", StringComparison.OrdinalIgnoreCase)) return "auto";
             if (v.Equals("off", StringComparison.OrdinalIgnoreCase) || v.Equals("none", StringComparison.OrdinalIgnoreCase) ||
                 v.Equals("cpu", StringComparison.OrdinalIgnoreCase) || v.Equals("false", StringComparison.OrdinalIgnoreCase)) return "off";
-            return v;
+            string pci = PciOf(v);
+            return pci != null ? "pci:" + pci : v;
+        }
+
+        // "pci:04:00.0", "PCI 04:00.0", "0000:04:00.0" or "04:00.0" -> "04:00.0"; anything else -> null
+        public static string PciOf(string v)
+        {
+            var m = Regex.Match((v ?? "").Trim().ToLowerInvariant(), @"^(?:pci[: ]\s*)?(?:[0-9a-f]{4}:)?([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$");
+            return m.Success ? m.Groups[1].Value : null;
         }
 
         // The GPU a setting picks. why: a note when the setting couldn't be followed as written. exclude: GPUs (numbers
@@ -179,7 +196,14 @@ namespace CamWall.Ai
             if (setting != "auto")
             {
                 int n;
-                if (int.TryParse(setting, NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
+                string pci = PciOf(setting);
+                if (pci != null)
+                {
+                    var g = all.FirstOrDefault(x => x.PciShort == pci);
+                    if (g != null) return g;
+                    why = "no GPU at PCI " + pci + "; chose automatically";
+                }
+                else if (int.TryParse(setting, NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
                 {
                     var g = all.FirstOrDefault(x => x.Index == n);
                     if (g != null) return g;
@@ -204,7 +228,9 @@ namespace CamWall.Ai
                 string e = (x ?? "").Trim().TrimStart('#');
                 if (e == "") continue;
                 int n;
-                if (int.TryParse(e, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) { if (g.Index == n) return true; }
+                string pci = PciOf(e);
+                if (pci != null) { if (g.PciShort == pci) return true; }
+                else if (int.TryParse(e, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) { if (g.Index == n) return true; }
                 else if (g.Name.IndexOf(e, StringComparison.OrdinalIgnoreCase) >= 0 || (g.Pci != "" && g.Pci.EndsWith(e, StringComparison.OrdinalIgnoreCase))) return true;
             }
             return false;
@@ -718,7 +744,7 @@ namespace CamWall.Ai
         static string ReadTrim(string f) { try { return File.Exists(f) ? File.ReadAllText(f).Trim() : null; } catch { return null; } }
         static int Hex(string s) { int v; return s != null && int.TryParse(s.Replace("0x", ""), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out v) ? v : 0; }
         // "0000:01:00.0" -> "01:00.0"
-        static string ShortPci(string a) { a = a.Trim().ToLowerInvariant(); int i = a.IndexOf(':'); return i >= 0 && a.LastIndexOf(':') != i ? a.Substring(i + 1) : a; }
+        internal static string ShortPci(string a) { a = a.Trim().ToLowerInvariant(); int i = a.IndexOf(':'); return i >= 0 && a.LastIndexOf(':') != i ? a.Substring(i + 1) : a; }
 
         // lspci -mm: 01:00.0 "VGA compatible controller" "NVIDIA Corporation" "AD104 [GeForce RTX 4070]" ...
         static Dictionary<string, string> LspciNames()

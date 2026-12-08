@@ -2,8 +2,10 @@
 // and the GPU choice for admins (Gpu.cs has the detection and the choice itself).
 //
 //   GET  /api/gpu                 {ok, setting (in effect), configured (config.json now), env, restartNeeded, choices}
-//   POST /api/gpu {gpu}           admins: save "gpu" in config.json (auto | off | adapter number | part of a name);
-//                                 it applies after a restart
+//   POST /api/gpu {gpu}           admins: save "gpu" in config.json (auto | off | PCI location | adapter number | part
+//                                 of a name); it applies after a restart. An adapter number is saved as that GPU's
+//                                 PCI location ("pci:04:00.0"), since the numbering differs between the service and a
+//                                 user's session; the same for numbers in {exclude}.
 //   POST /api/gpu {restart:true}  admins: restart now (exit code 3, as the web port panel does: the Windows service
 //                                 recovery settings, systemd Restart=always or the run script start it again)
 //
@@ -52,7 +54,8 @@ namespace CamWall.Ai
                     { "index", g.Index }, { "name", g.Name }, { "vendor", g.Vendor }, { "memoryMB", Gpus.Mb(g.Memory) }, { "integrated", g.Integrated },
                     { "driver", g.Driver }, { "chosen", Gpus.Chosen == g }, { "uses", mine.Select(u => (object)u.Purpose).ToList() },
                     { "usedFor", string.Join(", ", mine.Select(u => PurposeName(u.Purpose))) }, { "note", Note(a, g, mine) },
-                    { "aiMsPerSec", Math.Round(total, 1) }, { "sharedMB", Gpus.Mb(g.Shared) }, { "excluded", Gpus.IsExcluded(g, Gpus.Exclude) } };
+                    { "aiMsPerSec", Math.Round(total, 1) }, { "sharedMB", Gpus.Mb(g.Shared) }, { "excluded", Gpus.IsExcluded(g, Gpus.Exclude) },
+                    { "pci", g.PciShort }, { "id", g.Id } };
                 Dictionary<string, object> u0;
                 if (util.TryGetValue(Key(g), out u0)) foreach (var kv in u0) d[kv.Key] = kv.Value;
                 object used;
@@ -63,7 +66,7 @@ namespace CamWall.Ai
                     d["source"] = g.Source; d["load"] = load;
                     if (g.CudaIndex >= 0) d["cudaIndex"] = g.CudaIndex;
                     if (g.KernelDriver != "") d["system"] = g.KernelDriver;
-                    if (g.Pci != "") d["pci"] = g.Pci;
+                    if (g.Pci != "") d["pciFull"] = g.Pci;
                     if (g.Luid != "") d["luid"] = g.Luid;
                     if (g.Node != "") d["node"] = g.Node;
                 }
@@ -77,7 +80,7 @@ namespace CamWall.Ai
         {
             return new Dictionary<string, object> {
                 { "setting", Gpus.Setting }, { "from", Gpus.SettingFrom }, { "chosen", Gpus.Chosen == null ? -1 : Gpus.Chosen.Index },
-                { "chosenName", Gpus.Chosen == null ? "" : Gpus.Chosen.Name }, { "note", Gpus.ChoiceNote }, { "detectNote", Gpus.DetectNote },
+                { "chosenName", Gpus.Chosen == null ? "" : Gpus.Chosen.Name }, { "chosenPci", Gpus.Chosen == null ? "" : Gpus.Chosen.PciShort }, { "note", Gpus.ChoiceNote }, { "detectNote", Gpus.DetectNote },
                 { "exclude", Gpus.Exclude.Cast<object>().ToList() }, { "excludeFrom", Gpus.ExcludeFrom },
                 { "onnxRuntime", RuntimeBuild() }, { "providers", Gpus.Providers.Select(p => (object)(p == "DmlExecutionProvider" ? "DirectML" : p.Replace("ExecutionProvider", ""))).ToList() },
                 { "cpuUses", Gpus.Uses.Where(u => u.Provider == "CPU").Select(u => (object)new Dictionary<string, object> { { "purpose", u.Purpose }, { "name", PurposeName(u.Purpose) }, { "error", u.Error ?? "" } }).ToList() } };
@@ -185,10 +188,10 @@ namespace CamWall.Ai
                     S.Json200(ctx, AddonServer.Ok()); return;
                 }
                 bool hasGpu = b.ContainsKey("gpu"), hasEx = b.ContainsKey("exclude");
-                string v = Gpus.Normalise(AddonServer.Str(b, "gpu"));
+                string v = StableId(Gpus.Normalise(AddonServer.Str(b, "gpu")));
                 string why;
                 if (hasGpu && v != "auto" && v != "off") { Gpus.Choose(Gpus.All, v, out why); if (why != "") { S.WriteJson(ctx, 400, AddonServer.Err("No GPU matches \"" + v + "\".")); return; } }
-                var ex = hasEx ? Gpus.ParseExclude(b["exclude"]) : null;
+                var ex = hasEx ? Gpus.ParseExclude(b["exclude"]).Select(StableId).ToList() : null;
                 string f = Path.Combine(S.Home, "config.json");
                 Dictionary<string, object> cfg = null;
                 try { if (File.Exists(f)) cfg = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(f)); } catch (Exception e) { S.WriteJson(ctx, 500, AddonServer.Err("config.json can't be read: " + e.Message)); return; }
@@ -205,7 +208,7 @@ namespace CamWall.Ai
             string envEx = Environment.GetEnvironmentVariable("CAMWALL_AI_GPU_EXCLUDE");
             var choices = new List<object> { new Dictionary<string, object> { { "value", "auto" }, { "label", "Automatic (the discrete GPU with the most free memory)" } } };
             foreach (var g in Gpus.All)
-                choices.Add(new Dictionary<string, object> { { "value", g.Index.ToString(CultureInfo.InvariantCulture) }, { "label", g.Label + (g.Memory >= 1024L * 1024 * 1024 ? " (" + Math.Round(Gpus.Mb(g.Memory) / 1024.0, 1).ToString(CultureInfo.InvariantCulture) + " GB)" : g.Integrated ? " (integrated)" : "") } });
+                choices.Add(new Dictionary<string, object> { { "value", g.Id }, { "label", g.Label + (g.Memory >= 1024L * 1024 * 1024 ? " (" + Math.Round(Gpus.Mb(g.Memory) / 1024.0, 1).ToString(CultureInfo.InvariantCulture) + " GB)" : g.Integrated ? " (integrated)" : "") } });
             choices.Add(new Dictionary<string, object> { { "value", "off" }, { "label", "Off (CPU only)" } });
             string ignored;
             bool exChanged = string.IsNullOrEmpty(envEx) && string.Join(",", configuredEx) != string.Join(",", Gpus.Exclude);
@@ -214,6 +217,15 @@ namespace CamWall.Ai
             S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "setting", Gpus.Setting }, { "from", Gpus.SettingFrom }, { "configured", configured },
                 { "env", env ?? "" }, { "restartNeeded", restart }, { "canEdit", s.Admin }, { "choices", choices },
                 { "exclude", configuredEx.Cast<object>().ToList() }, { "excludeEnv", envEx ?? "" } });
+        }
+
+        // an adapter number as this process numbers them -> that GPU's PCI location (lasting); anything else unchanged
+        static string StableId(string v)
+        {
+            int n;
+            if (!int.TryParse((v ?? "").Trim().TrimStart('#'), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return v;
+            var g = Gpus.All.FirstOrDefault(x => x.Index == n);
+            return g != null && g.Pci != "" ? g.Id : v;
         }
 
         static List<string> ConfiguredExclude(string home)
