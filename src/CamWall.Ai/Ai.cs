@@ -613,6 +613,7 @@ namespace CamWall.Ai
             if (Poses != null) d["pose"] = Poses.Health();
             d["llm"] = Llm.HealthInfo();   // the language model chosen for this deployment (NVR preflight)
             d["gpus"] = GpuStatus.Devices(this, false);
+            d["load"] = GpuStatus.Load(this);   // ms of model runs per second, per model, any device
             return d;
         }
 
@@ -647,7 +648,7 @@ namespace CamWall.Ai
                 { "nvrRelayError", nvrRelays.Error }, { "camwallRelayError", cwRelays.Error }, { "liveSubscribers", Bus.Count } };
             hw["faceModels"] = Watch.ModelNote;
             if (Poses != null) hw["pose"] = Poses.Status();
-            hw["gpus"] = GpuStatus.Devices(this, true); hw["gpu"] = GpuStatus.Summary();
+            hw["gpus"] = GpuStatus.Devices(this, true); hw["gpu"] = GpuStatus.Summary(); hw["load"] = GpuStatus.Load(this);
             delivery["boxHistory"] = Boxes.Status();
             hw["search"] = Search.Status();
             var faceCams = new List<string>(Watch.FaceCameras());

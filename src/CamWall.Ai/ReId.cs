@@ -1,3 +1,4 @@
+using System.Diagnostics;
 // CamWall AI - re-identification ("find this person everywhere"): an appearance embedding per person crop that is
 // close for the same person seen again, on another camera or later.
 //
@@ -52,6 +53,8 @@ namespace CamWall.Ai
         {
             Name = Path.GetFileName(path);
             var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
+            OnnxBackend.NoSpin(so);
+            so.IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));   // the default (every core) starved the detector on CPU-only computers
             var available = new List<string>();
             try { available = OrtEnv.Instance().GetAvailableProviders().ToList(); } catch { }
             string provider = preferGpu ? OnnxBackend.TryGpu(so, available, log, "reid") ?? "CPU" : "CPU";
@@ -120,9 +123,10 @@ namespace CamWall.Ai
                         input[2 * plane + d] = (b / 255f * scale - mean[2]) / std[2];
                     }
             }
+            long busyT0 = Stopwatch.GetTimestamp();
             lock (runLock)
                 using (var r = s.Run(new[] { NamedOnnxValue.CreateFromTensor(inName, new DenseTensor<float>(input, new[] { n, 3, h, w })) }))
-                {
+                { Gpus.AddBusy("reid", (Stopwatch.GetTimestamp() - busyT0) * 1000.0 / Stopwatch.Frequency);
                     var o = r.First().AsTensor<float>();
                     var od = o.Dimensions.ToArray();
                     float[] all = o is DenseTensor<float> dt ? dt.Buffer.ToArray() : o.ToArray();

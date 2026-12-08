@@ -30,6 +30,7 @@ namespace CamWall.Ai
         {
             Model = Path.GetFileName(modelPath);
             var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
+            OnnxBackend.NoSpin(so);
             string provider = "CPU";
             var available = new List<string>();
             try { available = OrtEnv.Instance().GetAvailableProviders().ToList(); } catch { }
@@ -58,6 +59,17 @@ namespace CamWall.Ai
 
         // Ask for the best execution provider the native library has, on the chosen GPU (Gpu.cs). Returns its name, or null
         // for CPU. purpose: what the session is for ("detector", "pose", "face", ...), shown on the Hardware page.
+        // CPU sessions must not spin: ONNX Runtime's threads busy-wait after each run by default, and with a detector,
+        // pose, face, search and re-identification sessions in one process the spinning threads took most of the CPU
+        // from the detector (4 fps instead of 20 on a 24-thread CPU). Measured with 2 workers x 8 threads: the same
+        // detector throughput without spinning, on less CPU.
+        internal static SessionOptions NoSpin(SessionOptions so)
+        {
+            try { so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0"); so.AddSessionConfigEntry("session.inter_op.allow_spinning", "0"); } catch { }
+            so.InterOpNumThreads = 1;
+            return so;
+        }
+
         internal static string TryGpu(SessionOptions so, List<string> available, Action<string> log) { return TryGpu(so, available, log, "other"); }
         internal static string TryGpu(SessionOptions so, List<string> available, Action<string> log, string purpose) { return Gpus.Append(so, available, log, purpose); }
 

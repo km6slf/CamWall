@@ -170,6 +170,7 @@ namespace CamWall.Ai
             if (preF == null) preF = Path.Combine(dir, stem + "_pre.onnx");
             if (postF == null) postF = Path.Combine(dir, stem + "_post.onnx");
             var so = new SessionOptions { IntraOpNumThreads = 1, GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
+            OnnxBackend.NoSpin(so);
             try
             {
                 if (File.Exists(preF)) pre = new InferenceSession(preF, so);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 // CamWall AI - search embeddings: SigLIP (google/siglip-base-patch16-224, Apache-2.0) image and text encoders on ONNX
 // Runtime, and its SentencePiece (Unigram) tokenizer, so a text query and a person crop land in the same 768-number
 // space. Cosine similarity ranks crops for a query; zero-shot prompts ("a person wearing a hat") give clothing
@@ -47,6 +48,7 @@ namespace CamWall.Ai
         {
             tok = new SigLipTokenizer(tokPath);
             var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
+            OnnxBackend.NoSpin(so);
             var available = new List<string>();
             try { available = OrtEnv.Instance().GetAvailableProviders().ToList(); } catch { }
             string provider = preferGpu ? OnnxBackend.TryGpu(so, available, log, "search") ?? "CPU" : "CPU";
@@ -55,6 +57,7 @@ namespace CamWall.Ai
             vis = new InferenceSession(visPath, so);
             visIn = vis.InputMetadata.Keys.First();
             var tso = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
+            OnnxBackend.NoSpin(tso);
             tso.IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));
             txt = new InferenceSession(txtPath, tso);
             txtIn = txt.InputMetadata.Keys.First();
@@ -92,9 +95,10 @@ namespace CamWall.Ai
             var input = new float[n * one];
             for (int i = 0; i < n; i++) Prepare(crops[i].px, crops[i].w, crops[i].h, input, i * one);
             var tensor = new DenseTensor<float>(input, new[] { n, 3, Size, Size });
+            long busyT0 = Stopwatch.GetTimestamp();
             lock (visLock)
                 using (var r = vis.Run(new[] { NamedOnnxValue.CreateFromTensor(visIn, tensor) }))
-                {
+                { Gpus.AddBusy("search", (Stopwatch.GetTimestamp() - busyT0) * 1000.0 / Stopwatch.Frequency);
                     var o = r.First(x => x.Name == "pooler_output").AsTensor<float>();
                     float[] all = o is DenseTensor<float> dt ? dt.Buffer.ToArray() : o.ToArray();
                     for (int i = 0; i < n; i++) { var e = new float[Dim]; Array.Copy(all, i * Dim, e, 0, Dim); res.Add(Normalise(e)); }
@@ -146,9 +150,10 @@ namespace CamWall.Ai
                 var ids = new long[n * TextLen];
                 for (int i = 0; i < n; i++) { var t = tok.Encode(texts[start + i], TextLen); for (int j = 0; j < TextLen; j++) ids[i * TextLen + j] = t[j]; }
                 var tensor = new DenseTensor<long>(ids, new[] { n, TextLen });
+                long busyT0 = Stopwatch.GetTimestamp();
                 lock (txtLock)
                     using (var r = txt.Run(new[] { NamedOnnxValue.CreateFromTensor(txtIn, tensor) }))
-                    {
+                    { Gpus.AddBusy("search", (Stopwatch.GetTimestamp() - busyT0) * 1000.0 / Stopwatch.Frequency);
                         var o = r.First(x => x.Name == "pooler_output").AsTensor<float>();
                         float[] all = o is DenseTensor<float> dt ? dt.Buffer.ToArray() : o.ToArray();
                         for (int i = 0; i < n; i++) { var e = new float[Dim]; Array.Copy(all, i * Dim, e, 0, Dim); res.Add(Normalise(e)); }

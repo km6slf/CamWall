@@ -170,6 +170,7 @@ namespace CamWall.Ai
         {
             Model = Path.GetFileName(path);
             var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
+            OnnxBackend.NoSpin(so);
             var available = new List<string>();
             try { available = OrtEnv.Instance().GetAvailableProviders().ToList(); } catch { }
             string provider = preferGpu ? OnnxBackend.TryGpu(so, available, log, "pose") ?? "CPU" : "CPU";
@@ -245,6 +246,7 @@ namespace CamWall.Ai
             string outName = MemryXBackend.Str(nb);
             if (inSize != 3L * RtmPose.InH * RtmPose.InW) throw new Exception("pose model input is " + inSize + " values, not 3x256x192");
             var so = new SessionOptions { IntraOpNumThreads = 1, GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
+            OnnxBackend.NoSpin(so);
             head = new InferenceSession(headPath, so);
             var meta = head.InputMetadata.First();
             headIn = meta.Key;

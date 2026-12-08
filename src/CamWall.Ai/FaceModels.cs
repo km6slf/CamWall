@@ -62,6 +62,7 @@ namespace CamWall.Ai
         FaceModels(string detPath, string recPath, bool gpu, Action<string> log)
         {
             var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
+            OnnxBackend.NoSpin(so);
             so.IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));
             // the chosen GPU (Gpu.cs) when there is one; FaceWatch runs these under a lock, so one run at a time (DirectML)
             string provider = gpu ? OnnxBackend.TryGpu(so, null, log, "face") ?? "CPU" : "CPU";

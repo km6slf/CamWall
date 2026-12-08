@@ -91,6 +91,29 @@ namespace CamWall.Ai
             return "";
         }
 
+        // Work per model on whatever device it runs (GPU or CPU): milliseconds of runs per second, and this process's
+        // share of the computer's CPU since the last call (at most every 2 s), so an admin can see what a CPU-only
+        // computer spends its time on.
+        static long cpuLastTicks, cpuLastMs; static double cpuPct;
+        public static Dictionary<string, object> Load(AiServer a)
+        {
+            var d = new Dictionary<string, object>();
+            foreach (var p in new[] { "detector", "pose", "face", "search", "reid" }) d[p] = Math.Round(MsPerSec(a, p), 1);
+            try
+            {
+                long now = Environment.TickCount64, used = (long)System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds;
+                lock (typeof(GpuStatus))
+                {
+                    if (cpuLastMs > 0 && now - cpuLastMs >= 2000) cpuPct = (used - cpuLastTicks) * 100.0 / ((now - cpuLastMs) * Environment.ProcessorCount);
+                    if (cpuLastMs == 0 || now - cpuLastMs >= 2000) { cpuLastTicks = used; cpuLastMs = now; }
+                    d["processCpuPercent"] = Math.Round(cpuPct, 1);
+                }
+            }
+            catch { }
+            d["cpuThreads"] = Environment.ProcessorCount;
+            return d;
+        }
+
         static double MsPerSec(AiServer a, string purpose)
         {
             if (purpose == "detector")
