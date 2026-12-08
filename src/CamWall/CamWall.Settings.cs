@@ -114,6 +114,7 @@ namespace CamWall
                 d["users"] = users;
                 d["ignoredHosts"] = new List<string>(Ignored);
                 if (NetConfigured) d["network"] = NetworkDict();
+                else if (NetApplied != "") d["networkApplied"] = NetApplied;   // defaults in use, already applied to the firewall
                 d["time"] = TimeDict();
                 try { WriteAtomic(SettingsFile, Json.Serialize(d)); }
                 catch (Exception e) { Log("could not save settings: " + e.Message); }

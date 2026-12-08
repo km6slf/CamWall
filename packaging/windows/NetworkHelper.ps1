@@ -1,6 +1,8 @@
 # CamWall Network Helper (Windows) - runs as SYSTEM, so it does exactly one job and trusts nothing:
 # make the Windows Firewall rule "CamWall" match CamWall's network options, read from a request file CamWall writes.
 #  * The rule is tied to the CamWall program (-Program, fixed at install) AND its port: other programs get nothing.
+#  * mDNS: the rule "CamWall (mDNS)" (UDP 5353 for the CamWall program, this network segment only, the same network
+#    types) lets other devices resolve camwall.local; it exists only while CamWall accepts other devices.
 #  * Time server (CamWall 2.1): Windows Time holds UDP 123, so when CamWall's time server is on, this turns on
 #    Windows Time's own NTP server and adds the rule "CamWall time server" (UDP 123 for the Windows Time service,
 #    same networks and addresses). Turning it off restores the previous Windows Time settings.
@@ -15,6 +17,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $rule = 'CamWall'
+$mdnsRule = 'CamWall (mDNS)'
 $timeRule = 'CamWall time server'
 $w32 = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time'
 
@@ -48,7 +51,7 @@ try {
   if (-not [int]::TryParse("$($r.port)", [ref]$port) -or $port -lt 1 -or $port -gt 65535) { throw 'port must be 1-65535' }
   $profiles = @()
   foreach ($p in @($r.profiles)) { if (@('Private', 'Domain', 'Public') -ccontains "$p" -and $profiles -notcontains "$p") { $profiles += "$p" } }
-  if ($profiles.Count -eq 0) { $profiles = @('Private') }
+  if ($profiles.Count -eq 0) { $profiles = @('Private', 'Domain') }
   $remote = @()
   foreach ($c in @($r.allowed)) {
     $s = "$c".Trim(); if ($s -eq '') { continue }
@@ -64,6 +67,7 @@ try {
   # Replace the rule (and any rules from CamWall 1.x, which were named "CamWall (TCP <port>)").
   Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   Get-NetFirewallRule -DisplayName 'CamWall (TCP *)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  Get-NetFirewallRule -DisplayName $mdnsRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   if ($access -eq 'local') {
     $log.Add('Network access off: CamWall answers this computer only. Firewall rule removed.')
   } else {
@@ -71,6 +75,9 @@ try {
     New-NetFirewallRule -DisplayName $rule -Description 'CamWall camera wall (managed from CamWall Settings > Network)' -Direction Inbound `
       -Program $Program -Protocol TCP -LocalPort $port -Action Allow -Profile $profiles -RemoteAddress $ra | Out-Null
     $log.Add("Firewall: CamWall may accept TCP $port on $($profiles -join ', ') networks, from " + $(if ($remote.Count) { $remote -join ', ' } else { 'any address' }) + '.')
+    New-NetFirewallRule -DisplayName $mdnsRule -Description 'CamWall: camwall.local name and add-on discovery (mDNS; managed from CamWall Settings > Network)' -Direction Inbound `
+      -Program $Program -Protocol UDP -LocalPort 5353 -Action Allow -Profile $profiles -RemoteAddress LocalSubnet | Out-Null
+    $log.Add("Firewall: mDNS (UDP 5353) for camwall.local on $($profiles -join ', ') networks, this network segment only.")
   }
 
   # Time server: Windows Time serves the computer's clock on UDP 123.

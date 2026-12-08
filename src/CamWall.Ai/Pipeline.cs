@@ -175,13 +175,15 @@ namespace CamWall.Ai
                 if (pick < 0) { tierFailedUtc.Clear(); pick = 0; }   // everything failed recently: start over from the best
             }
             var c = cands[pick];
-            string old = Tier;
+            string old = Tier, oldOrigin = src != null ? src.Spec.Origin : "";
             if (src != null) src.Stop();
             lock (stateLock) tracker.Gap(now);
             src = NewSource(c.Spec);
             Tier = c.Tier; tierIndex = pick; SourceNote = c.Spec.Origin;
             lastSwitchUtc = now; lastBetterCheck = now;
-            if (why != null) { Switches++; host.Log("camera " + Name + ": analysing from " + c.Tier + (old.Length > 0 ? " instead of " + old : "") + " - " + why); }
+            // the same tier again (its address changed, or every source failed): say so rather than "camwall instead of camwall"
+            if (why != null && old == c.Tier) { Switches++; host.Log("camera " + Name + ": reconnecting to " + c.Tier + " (" + c.Spec.Origin + (oldOrigin != "" && oldOrigin != c.Spec.Origin ? ", was " + oldOrigin : "") + ") - " + why); }
+            else if (why != null) { Switches++; host.Log("camera " + Name + ": analysing from " + c.Tier + " (" + c.Spec.Origin + ")" + (old.Length > 0 ? " instead of " + old + (oldOrigin != "" ? " (" + oldOrigin + ")" : "") : "") + " - " + why); }
             else host.Log("camera " + Name + ": analysing from " + c.Tier + " (" + c.Spec.Origin + ")");
             src.Start();
         }

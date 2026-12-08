@@ -1,7 +1,9 @@
 ; CamWall installer for Windows (Inno Setup 6). Build with: packaging\windows\build.ps1
-; Installs CamWall as a Windows service under its own virtual account "NT SERVICE\CamWall", adds a Windows Firewall
-; rule tied to CamWall.exe (private networks, private address ranges), and the "CamWall Network Helper" task that lets
-; Settings > Network change that rule later without an admin prompt.
+; Installs CamWall as a Windows service under its own virtual account "NT SERVICE\CamWall", adds Windows Firewall
+; rules tied to CamWall.exe (TCP on its port, and mDNS for camwall.local; private and domain networks, private address
+; ranges), and the "CamWall Network Helper" task that lets Settings > Network change those rules later without an
+; admin prompt. ffmpeg: tools\windows\Install-Ffmpeg.ps1 (also run by the NVR and AI installers) makes a winget
+; ffmpeg usable by the service accounts and keeps a shared copy in "C:\Program Files\CamWall ffmpeg".
 
 #ifndef AppVersion
   #define AppVersion "2.1.0"
@@ -37,7 +39,8 @@ Name: "ffmpeg"; Description: "Install ffmpeg with winget (needed for live video 
 Name: "desktopicon"; Description: "Create a desktop shortcut"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+; a file still in use at uninstall (a service slow to stop) is deleted at the next restart
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion uninsrestartdelete
 
 [Dirs]
 Name: "{commonappdata}\CamWall"
@@ -56,8 +59,10 @@ Name: "{group}\Uninstall CamWall"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\CamWall"; Filename: "{app}\CamWall.url"; Tasks: desktopicon
 
 [Run]
-; ffmpeg (optional): machine-wide winget install, found by the service under Program Files\WinGet\Packages.
-Filename: "{sys}\cmd.exe"; Parameters: "/c winget install --id Gyan.FFmpeg -e --scope machine --silent --accept-source-agreements --accept-package-agreements"; StatusMsg: "Installing ffmpeg..."; Flags: runhidden waituntilterminated; Tasks: ffmpeg
+; ffmpeg: optionally installed with winget (machine-wide); then, whether new or already there, made usable by the
+; service accounts (winget leaves it readable only by the installing user) and copied to "Program Files\CamWall ffmpeg".
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Install-Ffmpeg.ps1"" -Winget"; StatusMsg: "Installing ffmpeg..."; Flags: runhidden waituntilterminated; Tasks: ffmpeg
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Install-Ffmpeg.ps1"""; StatusMsg: "Checking for ffmpeg..."; Flags: runhidden waituntilterminated; Tasks: not ffmpeg
 ; Default settings file (only if none exists: an upgrade keeps yours).
 Filename: "{sys}\cmd.exe"; Parameters: "/c if not exist ""{commonappdata}\CamWall\config.json"" copy ""{app}\config.example.json"" ""{commonappdata}\CamWall\config.json"""; Flags: runhidden
 ; The service, under its own virtual account (no password, no rights beyond what is granted here).
@@ -68,15 +73,14 @@ Filename: "{sys}\sc.exe"; Parameters: "failure CamWall reset= 86400 actions= res
 Filename: "{sys}\sc.exe"; Parameters: "failureflag CamWall 1"; Flags: runhidden
 ; Data folder: only the service, SYSTEM and Administrators (it holds account hashes and encrypted camera passwords).
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\CamWall"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""NT SERVICE\CamWall:(OI)(CI)M"""; Flags: runhidden
-; Firewall rule + network helper task.
+; Firewall rules + network helper task.
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Enable-NetworkAccess.ps1"" -Install -Account ""NT SERVICE\CamWall"" -Program ""{app}\CamWall.exe"" -DataDir ""{commonappdata}\CamWall\data"""; StatusMsg: "Setting up network access..."; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "start CamWall"; Flags: runhidden
 ; First run: create the admin account in the browser (only this computer can do that until an account exists).
 Filename: "http://localhost:8088/settings#users"; Description: "Open CamWall to create the admin account"; Flags: postinstall shellexec nowait skipifsilent
 
 [UninstallRun]
-Filename: "{sys}\sc.exe"; Parameters: "stop CamWall"; Flags: runhidden; RunOnceId: "StopSvc"
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Start-Sleep 3"""; Flags: runhidden; RunOnceId: "Wait"
+; the service was stopped (and waited for) in CurUninstallStepChanged(usUninstall)
 Filename: "{sys}\sc.exe"; Parameters: "delete CamWall"; Flags: runhidden; RunOnceId: "DelSvc"
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Enable-NetworkAccess.ps1"" -Remove"; Flags: runhidden; RunOnceId: "Net"
 
@@ -84,18 +88,21 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 Type: files; Name: "{app}\CamWall.url"
 
 [Code]
-// Upgrades: stop the running service before files are replaced.
+#include "Common.iss"
+
+// Upgrades: stop the running service (and wait for it) before files are replaced.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop CamWall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(2000);
+  StopServiceAndWait('CamWall', 'CamWall.exe');
   Result := '';
 end;
 
-// Keep or remove the data (accounts, cameras, logs) on uninstall.
+// Uninstall: stop the service and wait for it before files are deleted. Keep or remove the data (accounts, cameras,
+// logs); the shared ffmpeg copy goes with the last CamWall product.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then StopServiceAndWait('CamWall', 'CamWall.exe');
+  if CurUninstallStep = usPostUninstall then RemoveSharedFfmpegIfLast(CamWallAppId);
   if CurUninstallStep = usPostUninstall then
     if MsgBox('Also delete CamWall''s settings, accounts and camera list (' + ExpandConstant('{commonappdata}\CamWall') + ')?',
               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then

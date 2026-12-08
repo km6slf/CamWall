@@ -183,6 +183,7 @@ namespace CamWall.Nvr
             if (!string.IsNullOrEmpty(devIn))
             {
                 spec.InputArgs = devIn;   // raw ffmpeg input arguments, dev mode only
+                spec.RawInput = true;
                 spec.DevEncodeOnly = devIn.Contains("lavfi");
                 spec.DevBreakEncoder = U.B(c, "devBreakEncoder");
             }
@@ -403,6 +404,12 @@ namespace CamWall.Nvr
         // (duration and frame count) and swapped in place. Exports and evidence packages are copies, never touched.
         readonly HashSet<long> transcodeTried = new HashSet<long>();
         public string TranscodeStatus = "idle";
+        // failures: a segment is given up after 3 tries; the same ffmpeg error 3 times in a row (whatever the segment)
+        // means something on this computer is wrong, so the job waits 1, 2, 4 ... up to 30 minutes between tries
+        readonly Dictionary<long, int> transcodeFails = new Dictionary<long, int>();
+        string transcodeLastErr = "";
+        int transcodeSameErr;
+        DateTime transcodePausedUntil = DateTime.MinValue;
 
         void TranscodeLoop()
         {
@@ -411,6 +418,7 @@ namespace CamWall.Nvr
                 try
                 {
                     if (!U.B(Cfg, "archiveAv1", true) || !Encoders.Probed) { Thread.Sleep(5000); continue; }
+                    if (DateTime.UtcNow < transcodePausedUntil) { Thread.Sleep(5000); continue; }
                     string enc = Encoders.BestAv1ForBackground();
                     if (enc == null) { TranscodeStatus = "no AV1 encoder"; Thread.Sleep(30000); continue; }
                     var seg = Db.Row("SELECT * FROM segments WHERE encoder='copy' AND transcoded=0 AND COALESCE(codec,'')<>'av1' AND id NOT IN (" + TriedList() + ") ORDER BY id LIMIT 1");
@@ -434,16 +442,41 @@ namespace CamWall.Nvr
             string quality = U.S(cc, "quality", U.S(Cfg, "quality", "Normal"));
             int cap = EncoderPool.CapKbps(U.S(seg, "stream"), w, h, quality, "av1", (int)U.L(cc, "maxKbps", 0));
             string tmp = src + ".av1.tmp";
-            var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc) + "-i " + Ff.Q(src) + " -map 0:v:0 -map 0:a? -c:a copy " +
+            Func<bool, ProcResult> run = soft => Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc, soft) + "-i " + Ff.Q(src) + " -map 0:v:0 -map 0:a? -c:a copy " +
                            Encoders.Args(enc, quality, cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 120000);
-            bool ok = r.Exit == 0 && Ff.Probe(tmp, true, out d1, out c1, out w, out h, out f1) && c1 == "av1" && Math.Abs(d1 - d0) < 0.25 && f1 == f0;
+            var r = run(false);
+            if (r.Exit != 0 && Encoders.InputArgs(enc).Contains("-hwaccel")) r = run(true);   // hardware decoding failed: software decoding
+            if (r.Exit != 0)
+            {
+                // ffmpeg failed: the segment stays a copy and is tried again (3 tries at most)
+                try { File.Delete(tmp); } catch { }
+                string err = Ff.LastLine(r.Err);
+                if (err.Length == 0) err = "exit code " + Ff.ExitText(r.Exit);
+                int n; transcodeFails.TryGetValue(id, out n); transcodeFails[id] = ++n;
+                if (n >= 3) { Db.Exec("UPDATE segments SET transcoded=-1 WHERE id=@p0", id); transcodeFails.Remove(id); }
+                else transcodeTried.Remove(id);
+                transcodeSameErr = err == transcodeLastErr ? transcodeSameErr + 1 : 1;
+                transcodeLastErr = err;
+                if (transcodeSameErr >= 3)
+                {
+                    int min = Math.Min(30, 1 << Math.Min(5, transcodeSameErr - 3));
+                    transcodePausedUntil = DateTime.UtcNow.AddMinutes(min);
+                    TranscodeStatus = "paused for " + min + " min: the same error " + transcodeSameErr + " times in a row (" + err + ")";
+                    Log("av1 archive: " + TranscodeStatus);
+                }
+                else { Log("av1 archive: segment " + id + " not replaced (" + err + ")" + (n >= 3 ? "; given up after 3 tries" : "; will try again")); Thread.Sleep(5000); }
+                return;
+            }
+            transcodeSameErr = 0; transcodeLastErr = "";
+            bool ok = Ff.Probe(tmp, true, out d1, out c1, out w, out h, out f1) && c1 == "av1" && Math.Abs(d1 - d0) < 0.25 && f1 == f0;
             if (!ok)
             {
                 try { File.Delete(tmp); } catch { }
                 Db.Exec("UPDATE segments SET transcoded=-1 WHERE id=@p0", id);
-                Log("av1 archive: segment " + id + " not replaced (" + (r.Exit != 0 ? Ff.LastLine(r.Err) : "verification failed: duration or frame count differ") + ")");
+                Log("av1 archive: segment " + id + " not replaced (verification failed: duration or frame count differ)");
                 return;
             }
+            transcodeFails.Remove(id);
             long newBytes = new FileInfo(tmp).Length, oldBytes = new FileInfo(src).Length;
             try { File.Move(tmp, src, true); }
             catch (Exception e) { try { File.Delete(tmp); } catch { } transcodeTried.Remove(id); Log("av1 archive: segment " + id + " busy (" + e.Message + "), will retry"); Thread.Sleep(2000); return; }

@@ -23,6 +23,7 @@ namespace CamWall.Nvr
         public string CamId, CamName, Stream, Mode;      // Stream: "Main" or "Sub"; Mode: "Sub", "Main", "Both"
         public string InputArgs;                          // everything up to and including -i "<url>"
         public bool Mjpeg, Dev, DevEncodeOnly, DevBreakEncoder;   // DevBreakEncoder: dev-mode test of the copy fallback
+        public bool RawInput;                             // dev mode: InputArgs are a "devInput" (no hardware decoding before it)
         public bool Audio;                                // the camera's "recordAudio": record its audio (as Opus) too
         public string Quality = "Normal", EncoderPref = "auto";
         public int MaxKbps, Width, Height;
@@ -163,6 +164,7 @@ namespace CamWall.Nvr
         public long LastErrorMs;   // when LastError happened
         DateTime nextStart = DateTime.MinValue, runStarted;
         int fails, encFails;
+        bool softDecode;   // hardware decoding failed twice for this recorder: software decoding, hardware encoding
         DateTime encFallbackUntil = DateTime.MinValue;
         bool gotSegment, stopping, firstStart = true;
         public int ProbedW, ProbedH;
@@ -177,6 +179,17 @@ namespace CamWall.Nvr
             TmpDir = Path.Combine(N.RecDir, U.SafeName(spec.CamId), ".tmp", spec.Stream.ToLowerInvariant());
         }
 
+        // how the camera's video is decoded for the encoder: a hardware decoder's name, or "software"
+        string Decoding
+        {
+            get
+            {
+                if (Spec.RawInput || EncoderPool.FamilyOf(Encoder) == "vaapi") return "software";
+                string hw = softDecode ? "" : N.Encoders.HwAccelFor(Encoder);
+                return hw.Length > 0 ? hw : "software";
+            }
+        }
+
         public bool Running { get { try { return p != null && !p.HasExited; } catch { return false; } } }
 
         public Dictionary<string, object> Info()
@@ -186,6 +199,7 @@ namespace CamWall.Nvr
                 { "codec", ProbedCodec }, { "width", ProbedW }, { "height", ProbedH }, { "segments", Segments },
                 // an old error is dropped once two minutes have been recorded since
                 { "lastEndUtc", LastEndUtc }, { "error", LastErrorMs > 0 && LastEndUtc > LastErrorMs + 120000 ? "" : LastError }, { "errorUtc", LastErrorMs }, { "relayViewers", Encoded.Viewers + (Source != null ? Source.Viewers : 0) },
+                { "decoding", Encoder == "copy" ? "" : Decoding },
                 { "copyFallbackUntil", encFallbackUntil > DateTime.UtcNow ? (object)new DateTimeOffset(encFallbackUntil).ToUnixTimeMilliseconds() : null } };
         }
 
@@ -229,7 +243,7 @@ namespace CamWall.Nvr
                 int cap = EncoderPool.CapKbps(Spec.Stream, ProbedW > 0 ? ProbedW : Spec.Width, ProbedH > 0 ? ProbedH : Spec.Height, Spec.Quality, codec, Spec.MaxKbps);
                 var a = new StringBuilder("-hide_banner -loglevel warning -nostats ");
                 bool encode = Encoder != "copy";
-                if (encode && !Spec.Dev) a.Append(N.Encoders.InputArgs(Encoder));
+                if (encode && !Spec.RawInput) a.Append(N.Encoders.InputArgs(Encoder, softDecode));
                 else if (encode && EncoderPool.FamilyOf(Encoder) == "vaapi") a.Append(N.Encoders.InputArgs(Encoder));
                 a.Append(Spec.InputArgs).Append(' ');
 
@@ -280,7 +294,7 @@ namespace CamWall.Nvr
                     catch { }
                 }) { IsBackground = true, Name = "ffmpeg-err " + Spec.Key }.Start();
                 State = "recording";
-                N.Log("recorder " + Spec.Key + ": started with " + Encoder + (encode ? " (cap " + cap + " kbit/s, " + Spec.Quality + ")" : ""));
+                N.Log("recorder " + Spec.Key + ": started with " + Encoder + (encode ? " (cap " + cap + " kbit/s, " + Spec.Quality + ", decoding: " + Decoding + ")" : ""));
             }
             catch (Exception e)
             {
@@ -305,14 +319,21 @@ namespace CamWall.Nvr
             N.Encoders.Release(Encoder, Spec.Load);
             try { if (srcListener != null) srcListener.Stop(); } catch { }
             string why = LastErr();
-            LastError = "ffmpeg exited (" + code + ")" + (why.Length > 0 ? ": " + why : ""); LastErrorMs = Crypto.NowMs();
+            LastError = "ffmpeg exited (" + Ff.ExitText(code) + ")" + (why.Length > 0 ? ": " + why : ""); LastErrorMs = Crypto.NowMs();
             State = "restarting";
             if (!stopping) N.OpenGap(Spec.CamId, Spec.Stream, LastEndUtc > 0 ? LastEndUtc : new DateTimeOffset(runStarted).ToUnixTimeMilliseconds(), LastError);
             if (gotSegment) { fails = 0; encFails = 0; }
             else
             {
                 fails++;
-                if (Encoder != "copy" && !Spec.Mjpeg && !Spec.DevEncodeOnly && ++encFails >= 2)
+                if (Encoder != "copy" && !Spec.Mjpeg && !Spec.DevEncodeOnly && ++encFails >= 2 && !softDecode && !Spec.RawInput && N.Encoders.HwAccelFor(Encoder).Length > 0)
+                {
+                    // first step back: decode in software, still encode in hardware
+                    softDecode = true;
+                    encFails = 0;
+                    N.Log("recorder " + Spec.Key + ": " + Encoder + " with " + N.Encoders.HwAccelFor(Encoder) + " decoding failed twice in a row; decoding in software from now on (" + why + ")");
+                }
+                else if (Encoder != "copy" && !Spec.Mjpeg && !Spec.DevEncodeOnly && encFails >= 2)
                 {
                     encFallbackUntil = DateTime.UtcNow.AddMinutes(10);
                     encFails = 0;

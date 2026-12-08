@@ -360,10 +360,11 @@ namespace CamWall
             VideoStatus = found.Count == 0 ? "ffmpeg found, but no encoder worked" : "ready (" + string.Join("; ", found) + ")";
         }
 
-        // config "ffmpeg" > next to CamWall (installers may bundle it) > PATH > common install folders.
-        // (CamWall.Core's FfmpegLocator, shared with the add-ons; winget folders included, since a service doesn't see
-        // the user's PATH.) Every ffmpeg goes through ChildProcesses, so none outlives CamWall.
-        static string FindFfmpeg() { return FfmpegLocator.Find(AppDir, S(Cfg, "ffmpeg", "")); }
+        // config "ffmpeg" > next to CamWall (installers may bundle it) > the installers' shared copy > PATH > common
+        // install folders, only one this account can open and start (CamWall.Core's FfmpegLocator, shared with the
+        // add-ons; winget folders included, since a service doesn't see the user's PATH). Every ffmpeg goes through
+        // ChildProcesses, so none outlives CamWall.
+        static string FindFfmpeg() { return FfmpegLocator.Find(AppDir, S(Cfg, "ffmpeg", ""), m => Log("video: " + m)); }
 
         static Process StartFfmpeg(string args, bool readStdout)
         {
@@ -436,9 +437,20 @@ namespace CamWall
 
         // Added delay: a real-time 720p25 source with a keyframe every second, written as fragmented MP4 like a live
         // session. Fragment i can only close when frame 25*(i+1) has been encoded, i.e. (i+1) seconds after the
-        // start plus the encoder's delay; the smallest excess over fragments 1-3 is the delay (plus ffmpeg's own
+        // start plus the encoder's delay; the smallest excess over three fragments is the delay (plus ffmpeg's own
         // start-up, the same for every encoder, so encoders compare fairly).
+        // Opening the encoder is not per-frame delay: a first NVENC session under a service account took over 4 s,
+        // while the input kept being read in real time. So only fragments that close at least a second after the
+        // header (written once the encoder is open) count, when the header comes late; and a result over the AV1
+        // limit is measured once more and the lower one kept.
         static double MeasureLatency(string enc, bool simple)
+        {
+            double r = MeasureLatencyOnce(enc, simple);
+            if (r > Av1ExtraLatencyLimitMs) { double r2 = MeasureLatencyOnce(enc, simple); if (r2 >= 0 && r2 < r) r = r2; }
+            return r;
+        }
+
+        static double MeasureLatencyOnce(string enc, bool simple)
         {
             // ffmpeg 7+ reads the first 0.5 s at once ("-re" initial burst), which would hide the delay: turn that off
             double r = MeasureLatency(enc, simple, "-readrate_initial_burst 0 ");
@@ -451,32 +463,36 @@ namespace CamWall
             try
             {
                 var sw = Stopwatch.StartNew();
-                p = StartFfmpeg("-hide_banner -loglevel error -nostdin " + EncoderInputArgs(enc) + "-re " + extra + "-f lavfi -i testsrc2=s=1280x720:r=25 -t 5 " +
+                p = StartFfmpeg("-hide_banner -loglevel error -nostdin " + EncoderInputArgs(enc) + "-re " + extra + "-f lavfi -i testsrc2=s=1280x720:r=25 -t 12 " +
                                 ProbeVf(enc) + EncoderArgs(enc, 1500, simple) + "-g 25 -bf 0 -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof pipe:1", true);
                 p.StandardError.ReadToEndAsync();
                 var st = p.StandardOutput.BaseStream;
                 var hdr = new byte[8];
                 var skip = new byte[65536];
-                int frag = 0;
-                double best = double.MaxValue;
-                var until = DateTime.UtcNow.AddSeconds(25);
-                while (DateTime.UtcNow < until)
+                int frag = 0, counted = 0;
+                double best = double.MaxValue, early = double.MaxValue, header = -1;
+                var until = DateTime.UtcNow.AddSeconds(35);
+                while (DateTime.UtcNow < until && counted < 3)
                 {
                     if (!ReadExact(st, hdr, 0, 8)) break;
                     long size = ((long)hdr[0] << 24) | ((long)hdr[1] << 16) | ((long)hdr[2] << 8) | hdr[3];
                     string type = Encoding.ASCII.GetString(hdr, 4, 4);
                     if (size < 8) break;
+                    double t = sw.Elapsed.TotalMilliseconds;
+                    if (type == "moov" && header < 0) header = t;
                     if (type == "moof")
                     {
-                        double t = sw.Elapsed.TotalMilliseconds;
-                        if (frag >= 1 && frag <= 3) best = Math.Min(best, t - (frag + 1) * 1000.0);
+                        double due = (frag + 1) * 1000.0;   // when its last frame was read
+                        if (frag >= 1 && frag <= 3) early = Math.Min(early, t - due);
+                        // counts once the encoder was open before the frame came (a late header: a second later)
+                        if (frag >= 1 && (header < 1000 || due >= header + 1000)) { best = Math.Min(best, t - due); counted++; }
                         frag++;
                     }
                     long left = size - 8;
                     while (left > 0) { int n = st.Read(skip, 0, (int)Math.Min(skip.Length, left)); if (n <= 0) { left = -1; break; } left -= n; }
                     if (left < 0) break;
                 }
-                p.WaitForExit(5000);
+                if (best == double.MaxValue) best = early;
                 return best == double.MaxValue ? -1 : Math.Max(0, best);
             }
             catch { return -1; }

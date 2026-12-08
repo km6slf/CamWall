@@ -639,6 +639,14 @@ namespace CamWall.Ai
             Check("GPU choice", "auto: 16 GB free / 11 GB free / 11.5 of 16 GB used; then #1 excluded; #1 by number; all excluded", "#1, #0, #1, none",
                 (c1 == null ? "none" : "#" + c1.Index) + ", " + (c2 == null ? "none" : "#" + c2.Index) + ", " + (c3 == null ? "none" : "#" + c3.Index) + ", " + (c4 == null ? "none" : "#" + c4.Index),
                 c1 != null && c1.Index == 1 && c2 != null && c2.Index == 0 && c3 != null && c3.Index == 1 && c4 == null);
+            // by PCI location (what the Hardware page saves; DXGI numbering differs between a service and a user)
+            l[0].Pci = "02:00.0"; l[1].Pci = "03:00.0"; l[2].Pci = "04:00.0";
+            var p1 = Gpus.Choose(l, Gpus.Normalise("pci:04:00.0"), out why);
+            var p2 = Gpus.Choose(l, Gpus.Normalise("PCI 0000:02:00.0"), out why);
+            var p3 = Gpus.Choose(l, "auto", out why, Gpus.ParseExclude("pci:03:00.0"));
+            Check("GPU choice by PCI", "pci:04:00.0 / PCI 0000:02:00.0 / auto without pci:03:00.0", "#2 NVIDIA GeForce RTX 5060 Ti (PCI 04:00.0), #0, #0",
+                (p1 == null ? "none" : p1.Label) + ", " + (p2 == null ? "none" : "#" + p2.Index) + ", " + (p3 == null ? "none" : "#" + p3.Index),
+                p1 != null && p1.Index == 2 && p1.Label == "#2 NVIDIA GeForce RTX 5060 Ti (PCI 04:00.0)" && p2 != null && p2.Index == 0 && p3 != null && p3.Index == 0);
         }
 
         // ---- search: query words, the attribute filter and SigLIP, colour leakage

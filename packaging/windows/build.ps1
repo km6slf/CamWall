@@ -81,6 +81,8 @@ function Build-Ai {
   Publish-Project $proj $out
   # a Linux shim left in native\memx-shim\build is of no use here
   Remove-Item (Join-Path $out 'libmemx_shim.so') -ErrorAction SilentlyContinue
+  # the installer copies it to %ProgramData%\CamWallAI\config.json when there is none
+  Copy-Item (Join-Path $PSScriptRoot '..\ai.config.example.json') (Join-Path $out 'config.example.json')
   Build-Installer 'CamWallAI.iss' $version $out 'CamWallAI'
 }
 
