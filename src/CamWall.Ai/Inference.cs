@@ -154,6 +154,40 @@ namespace CamWall.Ai
 
         // choice: auto | memryx | onnx | onnx-cpu. poseChoice (config "pose"): when it lets pose run on the MemryX module
         // (auto, memryx) and the combined DFP is there, the detector opens that one (YOLOX = model 0, RTMPose = model 1).
+        // Opening the MemryX module can hang in the driver (seen after a process died while holding it in direct mode):
+        // give it 30 s (config/env CAMWALL_AI_MX_OPEN_S), then fall back to ONNX Runtime instead of never starting.
+        // A late open is closed again so the module is free for the next start.
+        static MemryXBackend OpenWithin(Func<MemryXBackend> open, Action<string> log)
+        {
+            int secs = 30; int v;
+            if (int.TryParse(Environment.GetEnvironmentVariable("CAMWALL_AI_MX_OPEN_S"), out v) && v > 0) secs = v;
+            MemryXBackend result = null; Exception error = null; bool abandoned = false; var gate = new object();
+            var t = new System.Threading.Thread(() =>
+            {
+                MemryXBackend b = null; Exception e2 = null;
+                try { b = open(); } catch (Exception e) { e2 = e; }
+                lock (gate)
+                {
+                    if (abandoned) { if (b != null) { log("backend: the MemryX module answered late; closing it"); try { b.Dispose(); } catch { } } return; }
+                    result = b; error = e2;
+                }
+            }) { IsBackground = true, Name = "memryx open" };
+            t.Start();
+            if (!t.Join(TimeSpan.FromSeconds(secs)))
+            {
+                lock (gate)
+                {
+                    if (result == null && error == null)
+                    {
+                        abandoned = true;
+                        throw new TimeoutException("the module did not answer within " + secs + " s (it may need a reset: restart the MemryX service as administrator, or restart the computer)");
+                    }
+                }
+            }
+            if (error != null) throw error;
+            return result;
+        }
+
         public static IInferenceBackend Create(string choice, Action<string> log, List<string> notes, string poseChoice = "off")
         {
             choice = (choice ?? "auto").ToLowerInvariant();
@@ -173,13 +207,13 @@ namespace CamWall.Ai
                         if (MemryXBackend.ShimVersion < 2) notes.Add("MemryX: " + DetPoseDfp + " needs memx_shim 2 (rebuild native/memx-shim); using yolox_s.dfp");
                         else if (pre == null || post == null) notes.Add("MemryX: " + DetPoseDfp + " needs memryx/yolox_s_pre.onnx and yolox_s_post.onnx");
                         else
-                            try { var b = new MemryXBackend(combined, log, pre, post); notes.Add("MemryX: ready (detector and pose model in " + DetPoseDfp + ")"); return b; }
+                            try { var b = OpenWithin(() => new MemryXBackend(combined, log, pre, post), log); notes.Add("MemryX: ready (detector and pose model in " + DetPoseDfp + ")"); return b; }
                             catch (Exception e) { notes.Add("MemryX: " + DetPoseDfp + ": " + e.Message); log("backend: MemryX " + DetPoseDfp + " failed: " + e.Message); }
                     }
                 }
                 if (dfp != null && MemryXBackend.ShimVersion > 0)
                 {
-                    try { var b = new MemryXBackend(dfp, log); notes.Add("MemryX: ready"); return b; }
+                    try { var b = OpenWithin(() => new MemryXBackend(dfp, log), log); notes.Add("MemryX: ready"); return b; }
                     catch (Exception e) { notes.Add("MemryX: " + e.Message); log("backend: MemryX failed: " + e.Message); }
                 }
                 if (choice == "memryx") log("backend: MemryX was requested but is not usable; falling back to ONNX Runtime");
