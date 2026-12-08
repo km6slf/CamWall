@@ -331,7 +331,7 @@ The header's **Search** link opens CamWall AI's `/search.html?deployment=<id>&ca
 | `encoderSessions` | per family | session limits per encoder family |
 | `vaapiDevice` | `/dev/dri/renderD128` | the VA-API device (Linux), e.g. `/dev/dri/renderD129` when a second GPU comes first |
 | `motion` / `motionFraction` | `auto` / 0.02 | motion marks on the timeline |
-| `clockSync` | true | set camera clocks that are more than 2 s off |
+| `clockSync` | true | set camera clocks that are more than 2 s off, while CamWall's "Keep camera clocks right" is on too and the NVR's time is known good ([time](time.md#automatic-sync)); false: never |
 | `clockKeeper` | false | keep camera clocks even while not paired |
 | `retention` | 30 days | `days`, `maxGb` (per camera), `totalGb` (all footage; default half the drive, `0` = none), `eventDays`, `diskGuardPercent` |
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |

@@ -125,7 +125,7 @@ namespace CamWall
         {
             var nvr = PeerOfKind("nvr");
             if (nvr == null) return "CamWall keeps camera clocks (no NVR is paired).";
-            if (NvrIsClockKeeper) return "The NVR '" + nvr.Name + "' keeps camera clocks while it is reachable; CamWall shows its readings.";
+            if (NvrIsClockKeeper) return "The NVR '" + nvr.Name + "' keeps camera clocks while it is reachable; CamWall shows its readings." + (NvrClockNote != null ? " " + NvrClockNote : "");
             return "The NVR '" + nvr.Name + "' hasn't been reachable for " + KeeperMinutes + " minutes: CamWall keeps camera clocks until it returns.";
         }
 
@@ -614,7 +614,9 @@ namespace CamWall
             }
             SendJson(ctx, 200, new Dictionary<string, object> {
                 { "ok", true }, { "version", ver }, { "changed", ver != since }, { "cameras", cams },
-                { "tz", TimeZoneInfo.Local.Id }, { "camwallVersion", Version } });
+                { "tz", TimeZoneInfo.Local.Id }, { "camwallVersion", Version },
+                // "Keep camera clocks right" (Settings > Time): the NVR, as clock keeper, sets clocks only while this is on
+                { "clockAutoSync", ClockAutoSync } });
         }
 
         static void SvcAccounts(WebContext ctx)
@@ -748,11 +750,17 @@ namespace CamWall
             SendJson(ctx, 200, new Dictionary<string, object> { { "ok", true }, { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "recordAudio", c.RecordAudio } });
         }
 
+        // What the NVR, as clock keeper, says about setting camera clocks ("Camera clocks not set: ..."), or null.
+        static string NvrClockNote;
+
         // The NVR, as clock keeper, reports its readings of the camera clocks.
         static void SvcClock(WebContext ctx, Peer caller, byte[] body)
         {
             if (caller.Kind != "nvr") { SendJson(ctx, 403, Err("only the NVR keeps camera clocks")); return; }
-            var readings = Items(ParseJson(body), "readings");
+            var bd = ParseJson(body);
+            string note = S(bd, "clockNote", null);
+            if (note != null) { note = System.Text.RegularExpressions.Regex.Replace(note, @"[\x00-\x1f\x7f]", " "); NvrClockNote = "NVR: " + (note.Length > 300 ? note.Substring(0, 300) : note); }
+            var readings = Items(bd, "readings");
             int used = 0;
             foreach (var r in readings)
             {

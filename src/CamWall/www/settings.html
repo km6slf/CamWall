@@ -337,7 +337,7 @@
       <h2>Camera clocks</h2>
       <form class="form" id="timeForm" style="flex-direction:column;align-items:stretch;gap:10px">
         <label class="check"><input type="checkbox" id="tAuto"> Keep camera clocks right: check every 10 minutes and set any camera more than 2 seconds off
-          <span class="muted">(each camera can opt out in its settings)</span></label>
+          <span class="muted">(only while this computer's time is known good: recent NTP or internet sync, GPS, or an admin's confirmation in the last 4 hours; each camera can opt out in its settings)</span></label>
         <label class="check"><input type="checkbox" id="tServer"> Time server: cameras that support it get their time from this computer (UDP port 123)</label>
         <div class="muted" id="tServerStatus" style="margin:-4px 0 0 24px;font-size:12px"></div>
         <label class="check"><input type="checkbox" id="tInternet"> Check this computer's clock against internet time</label>
@@ -1236,7 +1236,7 @@ function setTime(t) {
     '<dt>Detail</dt><dd>' + esc(t.detail) + '</dd>' +
     (t.verifiedSec >= 0 ? '<dt>Last confirmed</dt><dd>' + esc(ago(t.verifiedSec)) + '</dd>' : '') +
     '<dt>This device</dt><dd>' + (Math.abs(diff) < 3 ? 'agrees' : esc(fmtSpan(diff * 1000)) + (diff > 0 ? ' ahead of CamWall' : ' behind CamWall')) + '</dd>' +
-    (S && S.clockKeeperNote ? '<dt>Camera clocks</dt><dd>' + esc(S.clockKeeperNote) + '</dd>' : '');
+    (t.cameraClocks || (S && S.clockKeeperNote) ? '<dt>Camera clocks</dt><dd>' + esc(t.cameraClocks || S.clockKeeperNote) + '</dd>' : '');
   $('tActions').innerHTML = '<button class="btn" data-timeyes>Confirm this time is correct</button> <button class="btn" data-timeset title="Use the clock of the phone or computer you are using now">Use this device\'s time</button>' +
     ' <span class="muted">Or plug a USB GPS receiver into this computer for time without internet (see the documentation).</span>';
   tickTime();

@@ -430,8 +430,10 @@ namespace CamWall.Nvr
                         var init = new byte[ib]; Buffer.BlockCopy(all, 0, init, 0, (int)ib);
                         var media = new byte[len]; Buffer.BlockCopy(all, (int)ib, media, 0, (int)len);
                         Mp4.ShiftDecodeTimes(media, Mp4.Timescales(init), shiftSec);
-                        f.Dispose();
+                        f.Dispose();   // the file is closed here; the in-memory copy needs no disposing
+#pragma warning disable CS0728
                         f = new MemoryStream(media, false);
+#pragma warning restore CS0728
                         baseOff = 0;
                     }
                 }

@@ -24,8 +24,12 @@ internet; use a VPN (e.g. Tailscale or WireGuard) for remote access.
 - **Least privilege**: the service runs as a dedicated unprivileged account. The only privileged part is the
   network helper, which can only change CamWall's own firewall rules, validates every value, and (on Windows) is
   installed where normal users can't modify it. Details: [requirements](requirements.md#permissions-and-system-changes).
-- **Camera clocks** are set only from a time CamWall trusts: internet time, the operating system's time sync, or
-  an admin's confirmation. The optional time server (UDP 123) answers only the allowed networks, and answers
+- **Camera logins never appear on a command line.** ffmpeg and ffprobe, which any local user can see in the
+  process list with their arguments, get a one-use loopback address (`rtsp://127.0.0.1:<port>/<random token>/...`)
+  instead of `rtsp://user:password@camera/...`; CamWall, the NVR and CamWall AI connect to the camera themselves
+  and answer its Digest or Basic login. A token works for one connection, within a minute.
+- **Camera clocks** are set automatically only from a time source that is known good right now: recent internet
+  or operating-system time sync, GPS, or an admin's confirmation within 4 hours ([time](time.md#automatic-sync)). The optional time server (UDP 123) answers only the allowed networks, and answers
   "not synchronized" while CamWall's time is unconfirmed, so cameras won't take a wrong time from it. On Windows
   the network helper can turn on Windows Time's server and its one firewall rule, and turns them off again.
   See [time](time.md).

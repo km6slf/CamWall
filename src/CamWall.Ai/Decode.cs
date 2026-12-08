@@ -176,7 +176,7 @@ namespace CamWall.Ai
                 string pre = url.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase) ? "-rtsp_transport tcp -timeout 10000000 " : "";
                 var p = ChildProcesses.Start(new ProcessStartInfo {
                     FileName = ProbePath, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                    Arguments = "-v error " + pre + "-select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x \"" + url.Replace("\"", "%22") + "\"" });
+                    Arguments = "-v error " + pre + "-select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x \"" + CameraLogin.Url(url, null, null).Replace("\"", "%22") + "\"" });
                 var o = p.StandardOutput.ReadToEndAsync(); p.StandardError.ReadToEndAsync();
                 if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } return; }
                 var m = Regex.Match(o.Result, @"(\d+)x(\d+)");
@@ -185,7 +185,7 @@ namespace CamWall.Ai
             catch { }
         }
 
-        public static string Redact(string s) { return Regex.Replace(s ?? "", @"(\w+://)[^/@\s]+@", "$1***@"); }
+        public static string Redact(string s) { return CameraLogin.Redact(s); }
     }
 
     // Where one camera's analysis video comes from.
@@ -267,12 +267,12 @@ namespace CamWall.Ai
             {
                 a.Append(Ffmpeg.HwArgs(Hw));
                 a.Append("-flags low_delay -probesize 1000000 -analyzeduration 1000000 -timeout 15000000 -rtsp_transport tcp ");   // low_delay: no reorder wait (as CamWall's live video)
-                input = WithLogin(url, Spec.User, Spec.Pass);
+                input = CameraLogin.Url(url, Spec.User, Spec.Pass);   // never the login itself on the command line
             }
             else if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             {
                 a.Append(Ffmpeg.HwArgs(Hw)).Append("-flags low_delay -rw_timeout 15000000 ");
-                input = WithLogin(url, Spec.User, Spec.Pass);
+                input = CameraLogin.Url(url, Spec.User, Spec.Pass);
             }
             else { a.Append(Ffmpeg.HwArgs(Hw)).Append("-re -stream_loop -1 "); input = url; }   // local file (development)
             a.Append("-i \"").Append(input.Replace("\"", "%22")).Append("\" -an -sn -dn ");
@@ -284,13 +284,6 @@ namespace CamWall.Ai
             a.Append(",scale=" + size + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,showinfo\" ");
             a.Append("-fps_mode passthrough -pix_fmt bgr24 -f rawvideo pipe:1");
             return a.ToString();
-        }
-
-        static string WithLogin(string url, string user, string pass)
-        {
-            if (string.IsNullOrEmpty(user)) return url;
-            try { return new UriBuilder(url) { UserName = Uri.EscapeDataString(user), Password = Uri.EscapeDataString(pass ?? "") }.Uri.AbsoluteUri; }
-            catch { return url; }
         }
 
         void Loop()

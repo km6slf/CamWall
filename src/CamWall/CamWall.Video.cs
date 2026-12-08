@@ -652,13 +652,6 @@ namespace CamWall
             }
         }
 
-        static string WithLogin(string url, string user, string pass)
-        {
-            if (string.IsNullOrEmpty(user)) return url;
-            try { return new UriBuilder(url) { UserName = Uri.EscapeDataString(user), Password = Uri.EscapeDataString(pass ?? "") }.Uri.AbsoluteUri; }
-            catch { return url; }
-        }
-
         static string NormCodec(string s)
         {
             s = (s ?? "").Trim().ToLowerInvariant().Replace(".", "");
@@ -818,9 +811,9 @@ namespace CamWall
             if (enc != "copy") a.Append(EncoderInputArgs(enc, hw));
             string input;
             // Short stream analysis = video starts sooner. Give up on a silent camera after 15 s (RTSP and HTTP name it differently).
-            if (src.Rtsp != null) { a.Append("-probesize 500000 -analyzeduration 500000 -timeout 15000000 -rtsp_transport tcp "); input = WithLogin(src.Rtsp, user, pass); }
+            if (src.Rtsp != null) { a.Append("-probesize 500000 -analyzeduration 500000 -timeout 15000000 -rtsp_transport tcp "); input = CameraLogin.Url(src.Rtsp, user, pass); }   // login through CameraLogin, never on the command line
             else if (src.HttpVideo != null) { a.Append("-probesize 500000 -analyzeduration 500000 -rw_timeout 15000000 "); input = src.HttpVideo; }
-            else { a.Append("-use_wallclock_as_timestamps 1 -probesize 65536 -analyzeduration 0 -rw_timeout 15000000 -f mjpeg "); input = WithLogin(src.Mjpeg, user, pass); }   // MJPEG has no timestamps: use arrival time
+            else { a.Append("-use_wallclock_as_timestamps 1 -probesize 65536 -analyzeduration 0 -rw_timeout 15000000 -f mjpeg "); input = CameraLogin.Url(src.Mjpeg, user, pass); }   // MJPEG has no timestamps: use arrival time
             a.Append("-i \"").Append(input.Replace("\"", "%22")).Append("\" -an -sn -dn ");
             if (enc == "copy") a.Append("-c:v copy ");
             else

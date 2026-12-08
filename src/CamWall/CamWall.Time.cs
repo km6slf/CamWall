@@ -47,13 +47,46 @@ namespace CamWall
             InternetTimeCheck = B(src, "internetTimeCheck", false);
             TimeCheckServers = L(src, "timeCheckServers", TimeCheckServers.ToArray());
             HypervisorConfirmed = t == null ? "" : S(t, "hypervisorConfirmed", "");
+            CfgTimeSeen.Clear();
+            object seenV;
+            var seen = t != null && t.TryGetValue("configSeen", out seenV) ? seenV as Dictionary<string, object> : null;
+            ClockAutoSync = FromConfig("clockAutoSync", ClockAutoSync, t, seen);
+            TimeServerOn = FromConfig("timeServer", TimeServerOn, t, seen);
+            InternetTimeCheck = FromConfig("internetTimeCheck", InternetTimeCheck, t, seen);
+        }
+
+        // config.json values of the time switches as last applied ("configSeen" in settings.json), so an edit of
+        // config.json is noticed at the next start. Before 2.2.1 settings.json always won after the first start and an
+        // edited config.json was silently ignored.
+        static readonly Dictionary<string, object> CfgTimeSeen = new Dictionary<string, object>();
+        static bool TimeSettingsChanged;
+
+        static bool FromConfig(string key, bool saved, Dictionary<string, object> t, Dictionary<string, object> seen)
+        {
+            if (Cfg == null || !Cfg.ContainsKey(key)) return saved;
+            bool cfg = B(Cfg, key, saved);
+            CfgTimeSeen[key] = cfg;
+            if (t == null) return cfg;   // first start: settings.json is made from config.json
+            if (seen != null && seen.ContainsKey(key))
+            {
+                if (B(seen, key, cfg) == cfg) return saved;   // config.json unchanged: the saved choice (Settings > Time) stands
+                TimeSettingsChanged = true;
+                Log("time: config.json now says " + key + " " + (cfg ? "true" : "false") + "; applied (it was " + (saved ? "on" : "off") + " in Settings > Time)");
+                return cfg;
+            }
+            // first start of a version that tracks this: when they disagree, take the setting that does less
+            TimeSettingsChanged = true;
+            if (cfg == saved) return saved;
+            Log("time: config.json says " + key + " " + (cfg ? "true" : "false") + " but Settings > Time says " + (saved ? "on" : "off") +
+                "; using off. Change it in Settings > Time (or edit config.json: a change there is applied at the next start)");
+            return false;
         }
 
         static Dictionary<string, object> TimeDict()
         {
             return new Dictionary<string, object> {
                 { "clockAutoSync", ClockAutoSync }, { "timeServer", TimeServerOn }, { "internetTimeCheck", InternetTimeCheck },
-                { "timeCheckServers", TimeCheckServers }, { "hypervisorConfirmed", HypervisorConfirmed } };
+                { "timeCheckServers", TimeCheckServers }, { "hypervisorConfirmed", HypervisorConfirmed }, { "configSeen", new Dictionary<string, object>(CfgTimeSeen) } };
         }
 
         // A virtual machine whose clock the hypervisor sets: the operating system often reports no time sync of its own.
@@ -80,6 +113,7 @@ namespace CamWall
                 Interlocked.Exchange(ref HostCorrectionMs, correctionMs);
                 HostSource = source; HostDetail = detail;
                 if (source != "unverified") HostVerifiedUtc = NowUtc;
+                clockGateAt = DateTime.MinValue;   // re-check at once whether camera clocks may be set
                 if (changed) Log("time: " + source + " - " + detail);
             }
             if (source != "unverified") ClockWake.Set();   // cameras waiting for a trusted clock can be set now
@@ -112,7 +146,7 @@ namespace CamWall
                 SetHostTime("system", 0, "set by the hypervisor (" + hv + "); confirmed once by " + conf[1] + (conf.Length >= 3 ? " on " + conf[2] : ""));
             else if (HostSource != "unverified" && HostSource != "system") return;
             else if (hv != null)
-                SetHostTime("unverified", 0, "this computer is a virtual machine whose clock is set by the hypervisor (" + hv + "), which CamWall can't check" +
+                SetHostTime("unverified", 0, "this computer is a virtual machine (clock: " + hv + ") and reports no time sync of its own, which CamWall can't check" +
                                              (why != null ? " (" + why + ")" : "") + ". Confirm the time once in Settings > Time; CamWall then trusts the hypervisor's clock" +
                                              (InternetTimeCheck ? "" : ", or turn on the internet time check"));
             else SetHostTime("unverified", 0, (why ?? "the operating system's clock isn't synced") + (InternetTimeCheck ? " and internet time didn't answer" : "") +
@@ -151,12 +185,19 @@ namespace CamWall
             }
             if (OperatingSystem.IsLinux())
             {
+                // the kernel's own sync state first (adjtimex): set by chrony, timesyncd or ntpd, and readable in a
+                // container, where it is the host's
+                long maxErr, estErr;
+                bool? k = HostClock.KernelSynced(out maxErr, out estErr);
+                if (k == true && maxErr >= 0 && maxErr <= HostClock.MaxErrorUs) return "the system clock is synced (kernel: max error " + (maxErr / 1000) + " ms)";
                 string o = RunQuiet("timedatectl", "show -p NTPSynchronized -p NTP", 10000, out exit);
                 if (exit == 0 && o.Contains("NTPSynchronized=yes")) return "the system clock is synced (timedatectl)";
                 // chrony without the kernel's sync flag (in a container, for example)
                 int ce;
                 string c = RunQuiet("chronyc", "-n tracking", 5000, out ce);
                 if (ce == 0 && Regex.IsMatch(c, @"(?m)^Leap status\s*:\s*Normal")) return "the system clock is synced (chrony)";
+                if (k == true) { why = "the last time sync is too old (kernel max error " + (maxErr / 1000000.0).ToString("0.#", CultureInfo.InvariantCulture) + " s)"; return null; }
+                if (k == false) { why = "the kernel reports the clock as not synced (no NTP sync" + (HostClock.InContainer() ? " on the host" : "") + ")"; return null; }
                 why = exit != 0 ? "the system's time sync status can't be read (no timedatectl)" :
                       o.Contains("NTP=no") ? "no time sync service is on (timedatectl: NTP=no)" : "the time sync service hasn't synced yet";
                 return null;
@@ -457,6 +498,7 @@ namespace CamWall
 
         static void InitTime()
         {
+            CameraLogin.Log = Log;
             ApplyTimeServer();
             StartThread(ClockLoop, "clocks");
         }
@@ -472,20 +514,21 @@ namespace CamWall
                     try { CheckHostTime(); } catch (Exception e) { Log("time check failed: " + e.Message); }
                     nextHost = DateTime.UtcNow.AddMinutes(HostSource == "internet" ? 30 : 5);
                 }
+                if (ClockAutoSync && !NvrIsClockKeeper) ClockSetBlocked();   // re-checked at every pass (cached for a minute)
                 var cams = new List<Camera>();
                 if (!NvrIsClockKeeper) lock (CamsLock) cams.AddRange(Cams.Values);   // the NVR keeps camera clocks while reachable
                 foreach (var c in cams)
                 {
                     if (c.Removed || c.ClockBusy || c.Failures >= 3 || c.LastOk == DateTime.MinValue || ClockSiblingBusy(c)) continue;
                     bool due = c.ClockDue || (DateTime.UtcNow - c.ClockCheckedUtc).TotalMinutes >= ClockCheckMinutes ||
-                               (c.ClockWaitingForHost && HostTimeTrusted);
+                               (c.ClockWaitingForHost && HostTimeTrusted && ClockSetBlocked() == null);
                     if (!due) continue;
                     c.ClockBusy = true;
                     var cam = c;
                     StartThread(delegate
                     {
                         ClockSem.WaitOne();
-                        try { ClockWork(cam, ClockAutoSync && DeviceClockSync(cam), null); ShareClock(cam); }   // channels of one device: once
+                        try { ClockWork(cam, ClockAutoSync && DeviceClockSync(cam), null, true); ShareClock(cam); }   // channels of one device: once
                         catch (Exception e) { Log("clock check of " + cam.Name + " failed: " + e.Message); }
                         finally { ClockSem.Release(); cam.ClockBusy = false; }
                     }, "clock-" + c.Id);
@@ -495,7 +538,8 @@ namespace CamWall
         }
 
         // Read the camera's clock, log it, and set it when asked and needed. Returns a one-line summary.
-        static string ClockWork(Camera c, bool sync, Action<string> log)
+        // auto: automatic sync, which sets a clock only while this computer's time is known good right now (ClockSetBlocked).
+        static string ClockWork(Camera c, bool sync, Action<string> log, bool auto = false)
         {
             var r = ReadClock(c, log);
             c.ClockCheckedUtc = DateTime.UtcNow;
@@ -533,7 +577,55 @@ namespace CamWall
                 lock (c.Lock) c.ClockNote = "waiting for this computer's time to be confirmed (Settings > Time)";
                 return summary + "; not set: confirm this computer's time first";
             }
+            string blocked = auto ? ClockSetBlocked() : null;
+            if (blocked != null)
+            {
+                c.ClockWaitingForHost = true;
+                lock (c.Lock) c.ClockNote = "not set: " + blocked;
+                return summary + "; not set: " + blocked;
+            }
             return SetCameraClock(c, r, log);
+        }
+
+        // ------------------------------------------------------------ may automatic sync set camera clocks now?
+        // Only from a time source that is known good right now, checked again at every pass: internet time checked
+        // within 90 minutes, the operating system's sync (HostClock.Fresh: Linux kernel synced with a small error;
+        // Windows Time synced within 12 hours), or an admin's confirmation within the last 4 hours (it can't notice
+        // drift). Otherwise camera clocks are measured and logged but not set. "Sync clocks" stays a manual choice.
+        const double TimeFreshHours = 12, OperatorFreshHours = 4;
+        static string clockGate;
+        static DateTime clockGateAt = DateTime.MinValue;
+        static int clockGateLogged = -1;   // 1 allowed, 0 blocked, -1 not yet
+
+        // null when automatic sync may set camera clocks now; otherwise why not.
+        static string ClockSetBlocked()
+        {
+            lock (TimeLock) if ((DateTime.UtcNow - clockGateAt).TotalSeconds < 60) return clockGate;
+            string why = null;
+            if (!(HostSource == "internet" && (NowUtc - HostVerifiedUtc).TotalMinutes <= 90))
+            {
+                string src, os = HostClock.Fresh(TimeFreshHours, out src);
+                bool op = HostSource == "operator" && (NowUtc - HostVerifiedUtc).TotalHours <= OperatorFreshHours;
+                if (os != null && !op)
+                    why = "this computer's time isn't confirmed (" + os + (HostSource == "operator" ? "; the admin confirmed it " + HostClock.Ago(NowUtc - HostVerifiedUtc) +
+                          ", which counts for " + OperatorFreshHours + " hours" : "") + ")";
+            }
+            int state = why == null ? 1 : 0;
+            lock (TimeLock) { clockGate = why; clockGateAt = DateTime.UtcNow; }
+            if (state != clockGateLogged && (clockGateLogged != -1 || state == 0))
+                Log(why == null ? "time: automatic camera clock setting can set clocks again (this computer's time is known good)" : "time: camera clocks not set automatically: " + why);
+            clockGateLogged = state;
+            return why;
+        }
+
+        // The Settings > Time line about camera clocks: who sets them, and whether they are set now.
+        static string CameraClocksNote()
+        {
+            if (NvrIsClockKeeper) return ClockKeeperNote();
+            if (!ClockAutoSync) return "Camera clocks: measured, not set (Keep camera clocks right is off).";
+            string why;
+            lock (TimeLock) { if (clockGateAt == DateTime.MinValue) return "Camera clocks: checking whether this computer's time is known good."; why = clockGate; }   // ClockLoop keeps it current
+            return why == null ? "Camera clocks: set automatically when more than 2 s off." : "Camera clocks not set: " + why + ".";
         }
 
         static string Describe(long offsetMs)
@@ -982,7 +1074,8 @@ namespace CamWall
             return new Dictionary<string, object> {
                 { "ok", true }, { "nowMs", (long)(NowUtc - DateTime.UnixEpoch).TotalMilliseconds }, { "trusted", HostTimeTrusted },
                 { "source", HostSource }, { "detail", HostDetail }, { "correctionMs", Interlocked.Read(ref HostCorrectionMs) },
-                { "verifiedSec", HostVerifiedUtc == DateTime.MinValue ? -1 : (int)(NowUtc - HostVerifiedUtc).TotalSeconds } };
+                { "verifiedSec", HostVerifiedUtc == DateTime.MinValue ? -1 : (int)(NowUtc - HostVerifiedUtc).TotalSeconds },
+                { "cameraClocks", CameraClocksNote() } };
         }
 
         static Dictionary<string, object> AdminTime()
