@@ -4,6 +4,34 @@
 
 Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
+### Fixes from the B60 re-test
+
+- **Full-screen live video shows the main stream again** when the NVR records the sub stream: an NVR relay is used
+  only for the stream it carries (or for every view with "Live video through the NVR"). CamWall's own relay works when
+  CamWall runs on a fallback port.
+- **Hubs that limit main streams** (Reolink "503 Exceed the number of main streams"): full screen falls back to the sub
+  stream for 10 minutes and says so, and CamWall AI reads a camera's sub stream first from every source (NVR relay,
+  CamWall relay, camera); at its first start it could analyse the main streams.
+- **Port fallback past other copies**: a port held by another copy of the same program (e.g. a .deb install next to a
+  Docker container with host networking) is skipped like any other taken port, up to 20 steps of 10, and a port taken
+  between the check and the start moves on to the next (except as a Windows service). Two copies on one data folder are
+  refused (`data/run.lock`).
+- **Inspect**: a wrong password is no longer reported as accepted when a device answers GetCapabilities without
+  checking the login; a failed or empty GetProfiles is reported ("try again") instead of offering a snapshot-only
+  camera.
+- **Pan/tilt controls: auto / hide** per camera, for hubs that report pan/tilt on every channel.
+- **NVR**:
+  - burned-in stamps no longer show missing-glyph boxes with ffmpeg 8.0;
+  - low-bandwidth playback is really smaller (150 kbit/s AV1 / 300 kbit/s H.264 at 360p, at most half the recording's
+    rate; `meshKbpsAv1`, `meshKbpsH264`);
+  - the default total storage limit is capped at what fits above the disk guard, and the Status page explains it;
+  - `config.example.json` has `"totalGb"`.
+- **Clocks**: the note lists every switch that blocks setting camera clocks (CamWall's and the NVR's).
+- **CamWall AI GPUs**: current Intel Arc, AMD Radeon and NVIDIA RTX 50 cards get their model name with an older
+  pci.ids; virtual machine display adapters are listed as "virtual display (not usable)" and never chosen; Intel `xe`
+  free memory is shown on the Hardware page; Arc Pro B50/B60 count as discrete on Windows.
+- **.deb**: the install messages say "running" only when the service was started.
+
 ### Fixes from the Intel Arc B60 test (Linux, .deb and Docker)
 
 - **NVRs and hubs with channels** (e.g. a Reolink Home Hub with five cameras) were one camera whose stream roles were

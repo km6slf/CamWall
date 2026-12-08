@@ -57,7 +57,7 @@ while [ $i -lt 10 ]; do
 done
 rm -f "$stamp"
 if [ -n "$run" ] && [ "$run" != "$port" ]; then
-  echo "CamWall NVR is running on port $run: port $port is used by another program. Open http://localhost:$run/ on this computer for the pairing code."
+  echo "CamWall NVR is running on port $run: port $port is taken (by another program or another CamWall NVR). Open http://localhost:$run/ on this computer for the pairing code."
 elif [ -n "$run" ]; then
   echo "CamWall NVR is running on port $run. Open http://localhost:$run/ on this computer for the pairing code."
 else
