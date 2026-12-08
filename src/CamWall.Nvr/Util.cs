@@ -65,13 +65,42 @@ namespace CamWall.Nvr
     public static class Ff
     {
         public static string Ffmpeg, Ffprobe, Version = "";
+        public static string StartError = "";    // why ffmpeg can't run at all (a missing library), else ""
+        public static string VersionWarning;     // set when ffmpeg is older than the NVR needs
 
         // CamWall.Core's FfmpegLocator: config "ffmpeg" > next to the program > PATH > winget package folders > common folders.
         public static void Find(string appDir, string configured)
         {
             Ffmpeg = FfmpegLocator.Find(appDir, configured);
             Ffprobe = FfmpegLocator.ProbeNextTo(Ffmpeg);
-            if (Ffmpeg != null) Version = Run(Ffmpeg, "-hide_banner -version", 10000).Out.Split('\n')[0].Trim();
+            Version = ""; StartError = ""; VersionWarning = null;
+            if (Ffmpeg == null) return;
+            var r = Run(Ffmpeg, "-hide_banner -version", 10000);
+            if (r.Exit != 0 || !(r.Out ?? "").Contains("ffmpeg version"))
+            {
+                StartError = FirstLine(r.Err) ?? FirstLine(r.Out) ?? (r.TimedOut ? "timed out" : "exit code " + r.Exit);
+                return;
+            }
+            Version = r.Out.Split('\n')[0].Trim();
+            int major, minor;
+            if (ParseVersion(Version, out major, out minor) && (major < 5 || (major == 5 && minor < 1)))
+                VersionWarning = "ffmpeg " + major + "." + minor + " is older than the NVR needs (5.1 or later; 6 or later recommended). Recording may fail or miss features: install a newer ffmpeg.";
+        }
+
+        // "ffmpeg version 5.1.9-0+deb12u1 ...", "ffmpeg version n7.1 ..." -> 5, 1. Git builds ("N-112345-g...", dates) aren't parsed.
+        public static bool ParseVersion(string line, out int major, out int minor)
+        {
+            major = minor = 0;
+            var m = System.Text.RegularExpressions.Regex.Match(line ?? "", @"ffmpeg version n?(\d+)\.(\d+)");
+            if (!m.Success) return false;
+            return int.TryParse(m.Groups[1].Value, out major) && int.TryParse(m.Groups[2].Value, out minor);
+        }
+
+        public static string FirstLine(string text)
+        {
+            foreach (var l in (text ?? "").Replace("\r", "").Split('\n'))
+                if (l.Trim().Length > 0) { string t = l.Trim(); return t.Length > 200 ? t.Substring(0, 200) : t; }
+            return null;
         }
 
         // The audio encoder for recorded audio: libopus, else ffmpeg's own (experimental) Opus encoder, else AAC.

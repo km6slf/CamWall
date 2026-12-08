@@ -101,7 +101,7 @@ namespace CamWall
                         { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
                         { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
                         { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays },
-                        { "relays", RelaysFor(c.Id).Count } });
+                        { "relays", RelaysFor(c.Id).Count }, { "snapshotOnly", SnapshotOnly(c) } });
                 }
             }
             return new Dictionary<string, object> {
@@ -442,6 +442,7 @@ namespace CamWall
             string bad = CheckName(name) ?? CheckUrl(grid, false) ?? CheckUrl(hi, false) ?? CheckUrl(gmj, false) ?? CheckUrl(hmj, false) ?? CheckRtspUrl(grt) ?? CheckRtspUrl(hrt);
             if (bad != null) return bad;
             object pv; bool newPass = b.TryGetValue("password", out pv) && pv != null && Convert.ToString(pv).Length > 0;
+            if (B(b, "record", false) && !c.Record && SnapshotOnly(c)) return SnapshotOnlyNote;
             lock (c.Lock)
             {
                 c.Name = name;
@@ -477,6 +478,15 @@ namespace CamWall
             SaveState();
             Log("camera '" + c.Name + "' updated from Settings");
             return null;
+        }
+
+        // A camera with only snapshot (JPEG) addresses: the NVR has no video stream to record.
+        const string SnapshotOnlyNote = "Snapshot-only cameras can't be recorded (no video stream).";
+        static bool SnapshotOnly(Camera c)
+        {
+            if (c.DeviceUrl != null || c.GridRtsp != null || c.HiRtsp != null || c.GridMjpeg != null || c.HiMjpeg != null) return false;
+            lock (c.Lock) foreach (var s in c.Streams) if (!string.IsNullOrEmpty(s.Rtsp) || !string.IsNullOrEmpty(s.Mjpeg)) return false;
+            return true;
         }
 
         static string RemoveCamera(Dictionary<string, object> b)

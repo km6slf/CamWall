@@ -17,6 +17,7 @@ namespace CamWall.Nvr
         const long SyncThresholdMs = 2000;
         public DateTime ClockLastRun = DateTime.MinValue;
         public string ClockStatus = "waiting";
+        readonly HashSet<string> noClockLogged = new HashSet<string>();   // cameras already logged as having no clock interface
 
         void StartClockKeeper()
         {
@@ -48,7 +49,13 @@ namespace CamWall.Nvr
                 string url = U.S(c, "deviceUrl") ?? U.S(c, "onvif");
                 if (string.IsNullOrEmpty(url))
                 {
-                    if (string.IsNullOrEmpty(ip)) continue;
+                    // a camera added by its RTSP address only has no ONVIF service to read or set the clock
+                    if (string.IsNullOrEmpty(ip) || U.S(c, "source") == "url")
+                    {
+                        lock (noClockLogged) if (noClockLogged.Add(id)) Log("clock " + id + ": no clock interface (RTSP-only camera, no ONVIF); not checked");
+                        readings.Add(Reading(id, Crypto.NowMs(), 0, "none", null, 0, "no clock interface"));
+                        continue;
+                    }
                     url = "http://" + ip + "/onvif/device_service";
                 }
                 string user = U.S(c, "user"), pass = U.S(c, "pass");

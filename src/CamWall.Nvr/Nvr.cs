@@ -71,7 +71,10 @@ namespace CamWall.Nvr
             n.S.OnServiceCall = n.OwnService;
 
             Ff.Find(appDir, U.S(n.Cfg, "ffmpeg"));
-            n.Log(Ff.Ffmpeg == null ? "ffmpeg not found: nothing can be recorded. Install ffmpeg or set \"ffmpeg\" in config.json." : "ffmpeg: " + Ff.Ffmpeg + " (" + Ff.Version + ")");
+            n.Log(Ff.Ffmpeg == null ? "ffmpeg not found: nothing can be recorded. Install ffmpeg or set \"ffmpeg\" in config.json." :
+                  Ff.StartError.Length > 0 ? "ffmpeg at " + Ff.Ffmpeg + " can't start: " + Ff.StartError + " (checking again in a few minutes)" :
+                  "ffmpeg: " + Ff.Ffmpeg + " (" + Ff.Version + ")");
+            if (Ff.VersionWarning != null) n.Log("WARNING: " + Ff.VersionWarning);
             n.StartRecording();
             n.StartRetention();
             n.StartLimits();

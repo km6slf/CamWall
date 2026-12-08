@@ -2,6 +2,7 @@
 //
 //   CamWallNVR [--home <dir>]         run (as a service, or in a terminal)
 //   CamWallNVR --version
+//   CamWallNVR [--home <dir>] --pair-code   print the running service's pairing code (asks it on 127.0.0.1) and exit
 //
 // Home directory, first match wins: --home, CAMWALL_NVR_HOME, the program's folder if config.json is there,
 // else %ProgramData%\CamWallNVR (Windows), /var/lib/camwall-nvr (Linux), /Library/Application Support/CamWallNVR.
@@ -29,6 +30,7 @@ namespace CamWall.Nvr
             if (a.Contains("--version")) { Console.WriteLine("CamWall NVR " + typeof(Program).Assembly.GetName().Version.ToString(3)); return 0; }
             string appDir = AppContext.BaseDirectory;
             string home = ResolveHome(a, appDir);
+            if (a.Contains("--pair-code")) return CamWall.PairCodeCli.Run(home, "CamWall NVR", DefaultPort);
             try { Directory.CreateDirectory(home); }
             catch (Exception e) { Console.Error.WriteLine("CamWall NVR: can't use " + home + " (" + e.Message + "). Use --home <folder>."); return 2; }
 

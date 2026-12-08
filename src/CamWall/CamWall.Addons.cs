@@ -702,6 +702,7 @@ namespace CamWall
             if (!IsAdmin(u) && AuthRequired()) { SendJson(ctx, 403, Err("Only CamWall admins change what is recorded.")); return; }
             var c = Find(S(b, "camera", ""));
             if (c == null) { SendJson(ctx, 404, Err("no such camera")); return; }
+            if (B(b, "record", false) && SnapshotOnly(c)) { SendJson(ctx, 400, Err(SnapshotOnlyNote)); return; }
             if (b.ContainsKey("record")) c.Record = B(b, "record", c.Record);
             if (b.ContainsKey("recordStream")) { string rs = S(b, "recordStream", c.RecordStream); c.RecordStream = (rs == "Main" || rs == "Both" || rs == "SD") ? rs : "Sub"; }
             if (b.ContainsKey("recordMainWhen")) c.RecordMainWhen = MainWhen(S(b, "recordMainWhen", c.RecordMainWhen));
@@ -760,10 +761,13 @@ namespace CamWall
             var q = ctx.Request.QueryString;
             string kind = q["kind"] == "ai" ? "ai" : "nvr";
             Peer target = PeerOfKind(kind);
+            // /api/open/<add-on peer id>: that add-on, no camera
+            camId = Uri.UnescapeDataString(camId ?? "");
+            Peer byId = camId.Length > 0 && Find(camId) == null ? FindPeer(camId) : null;
+            if (byId != null && (byId.Kind == "nvr" || byId.Kind == "ai")) { target = byId; kind = byId.Kind; camId = ""; }
             if (target == null) { SendJson(ctx, 404, Err("No " + (kind == "ai" ? "CamWall AI" : "NVR") + " is paired.")); return; }
             bool allowed = kind == "nvr" ? Can(u, "view_recordings") : (Can(u, "view_recordings") || Can(u, "manage_analysis") || Can(u, "face_search"));
             if (!allowed) { SendJson(ctx, 403, Err("Your account can't open recordings. Ask an admin for the \"view recordings\" permission.")); return; }
-            camId = Uri.UnescapeDataString(camId ?? "");
             if (camId.Length > 0 && Find(camId) == null) { SendJson(ctx, 404, Err("No such camera.")); return; }
             long at = Crypto.NowMs();
             long given;

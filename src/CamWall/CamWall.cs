@@ -408,6 +408,7 @@ namespace CamWall
                                     hosts.Add(new KeyValuePair<string, string>(Convert.ToString(hd["name"]), Convert.ToString(hd["ip"])));
                             NodeStatus = "ok (" + S(d, "node", "?") + ")" + (hosts.Count <= 1 ? " - node sees no other mesh hosts; is it linked to the mesh?" : "");
                             MeshHostCount = hosts.Count;
+                            if (!MeshNodeSeen) { MeshNodeSeen = true; SaveSettings(); }
                             break;
                         }
                         catch (Exception e) { if (firstError == null) firstError = nu + ": bad reply (" + e.Message + ")"; hosts = null; }
@@ -1100,7 +1101,7 @@ namespace CamWall
                             {"id", c.EventId}, {"from", c.EventFrom}, {"utc", (long)(c.EventUtc - DateTime.UnixEpoch).TotalMilliseconds},
                             {"ageSec", (int)(now - c.EventUtc).TotalSeconds} }} });
             return new Dictionary<string, object> {
-                {"node", NodeStatus}, {"meshEnabled", MeshEnabled}, {"meshHosts", MeshHostCount},
+                {"node", NodeStatus}, {"meshEnabled", MeshEnabled}, {"meshNodeSeen", MeshNodeSeen}, {"meshHosts", MeshHostCount},
                 {"discoveryAgeSec", LastDiscovery == DateTime.MinValue ? -1 : (int)(now - LastDiscovery).TotalSeconds},
                 {"gridIntervalMs", GridMs}, {"nvrPaired", NvrPaired}, {"aiPaired", AiPaired}, {"aiReachable", aiUp}, {"nowMs", (long)(NowUtc - DateTime.UnixEpoch).TotalMilliseconds}, {"cameras", list} };
         }

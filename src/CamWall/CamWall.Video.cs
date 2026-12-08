@@ -7,6 +7,9 @@
 //    per second at 1080p) and added latency (frame in -> fragment out) are measured and cached in
 //    data/video-probe.json, and shown in Settings > Network > Video encoding. Software AV1/H.265 are used only if
 //    they keep up with 1080p30; libx264 (ultrafast, zerolatency) is the last resort.
+//    A result where nothing worked is never cached. If ffmpeg itself can't start (a fresh install whose libraries
+//    aren't set up yet, for example), the status says why and the check runs again after 2, 5 and 15 minutes, then
+//    every 15 minutes, until video works.
 //  * Latency guard: if the best AV1 encoder adds more than "av1ExtraLatencyLimitMs" (default 500) over the best
 //    H.264 encoder on this computer, Auto skips AV1 and uses the next codec.
 //  * Tiers: LAN viewers get the source resolution (AV1 about 1.8 Mbit/s at 1080p25); viewers on AREDN mesh
@@ -89,6 +92,10 @@ namespace CamWall
         static volatile bool VideoProbing;
         static List<string> MeshViewerRanges = new List<string> { "10.0.0.0/8" };
         const string ProbeVersion = "3";
+        static string FfmpegStartError = "";             // why ffmpeg couldn't run, while it can't
+        static DateTime VideoRetryAt = DateTime.MinValue; // next automatic check while video is unavailable
+        static int VideoRetryStep;
+        static readonly int[] VideoRetryMinutes = { 2, 5, 15 };
 
         // Hardware encoders first, per operating system; software last (CPU-heavy, limited to MaxSwSessions).
         static Dictionary<string, string[]> EncoderCandidates
@@ -188,18 +195,74 @@ namespace CamWall
             VaapiDevice = S(Cfg, "vaapiDevice", VaapiDevice);
             Av1ExtraLatencyLimitMs = Math.Max(0, I(Cfg, "av1ExtraLatencyLimitMs", 500));
             MeshViewerRanges = L(Cfg, "meshViewerRanges", MeshViewerRanges.ToArray());
-            StartThread(delegate
-            {
-                try
-                {
-                    FfmpegPath = FindFfmpeg();
-                    if (FfmpegPath == null) { VideoStatus = "ffmpeg not found - live cameras use MJPEG/JPEG pictures. Install ffmpeg or set \"ffmpeg\" in config.json."; Log("video: " + VideoStatus); return; }
-                    if (LoadProbeCache()) { ApplyProbes(); Log("video: ffmpeg at " + FfmpegPath + " - " + VideoStatus + " (encoder test results from data/video-probe.json)"); }
-                    else RunProbe();
-                }
-                catch (Exception e) { VideoStatus = "error: " + e.Message; Log("video setup failed: " + e.Message); }
-            }, "video-init");
+            StartThread(VideoSetup, "video-init");
             StartThread(VideoJanitor, "video-janitor");
+        }
+
+        // Find ffmpeg, check that it runs, then use the cached encoder results or test the encoders. While video is
+        // unavailable this runs again later (VideoJanitor).
+        static void VideoSetup() { VideoSetup(false); }
+        static void VideoSetup(bool retest)
+        {
+            try
+            {
+                FfmpegPath = FindFfmpeg();
+                if (FfmpegPath == null)
+                {
+                    VideoStatus = "ffmpeg not found - live cameras use MJPEG/JPEG pictures. Install ffmpeg or set \"ffmpeg\" in config.json.";
+                    if (VideoRetryStep == 0) Log("video: " + VideoStatus);
+                    ScheduleVideoRetry(); return;
+                }
+                string err;
+                if (!FfmpegRuns(out err)) { FfmpegCantStart(err); return; }
+                FfmpegStartError = "";
+                if (!retest && LoadProbeCache()) { ApplyProbes(); Log("video: ffmpeg at " + FfmpegPath + " - " + VideoStatus + " (encoder test results from data/video-probe.json)"); }
+                else RunProbe();
+                if (VideoReady()) { VideoRetryStep = 0; VideoRetryAt = DateTime.MinValue; }
+                else if (FfmpegStartError.Length == 0) ScheduleVideoRetry();
+            }
+            catch (Exception e) { VideoStatus = "error: " + e.Message; Log("video setup failed: " + e.Message); ScheduleVideoRetry(); }
+        }
+
+        // "ffmpeg -version": false, with the first line of what it printed, when ffmpeg can't start at all.
+        static bool FfmpegRuns(out string error)
+        {
+            error = null;
+            try
+            {
+                var p = StartFfmpeg("-hide_banner -version", true);
+                var o = p.StandardOutput.ReadToEndAsync(); var e = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } error = "ffmpeg -version didn't finish in 15 s"; return false; }
+                if (p.ExitCode == 0 && (o.Result ?? "").Contains("ffmpeg version")) return true;
+                error = FirstLine(e.Result) ?? FirstLine(o.Result) ?? "exit code " + p.ExitCode;
+                return false;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        static string FirstLine(string text)
+        {
+            foreach (var l in (text ?? "").Replace("\r", "").Split('\n'))
+                if (l.Trim().Length > 0) { string t = l.Trim(); return t.Length > 200 ? t.Substring(0, 200) : t; }
+            return null;
+        }
+
+        static void FfmpegCantStart(string err)
+        {
+            FfmpegStartError = err ?? "unknown error";
+            lock (VideoLock) { Probes.Clear(); }
+            ApplyProbes();
+            VideoStatus = "ffmpeg can't start: " + FfmpegStartError;
+            Log("video: ffmpeg at " + FfmpegPath + " can't start: " + FfmpegStartError + " (nothing cached; checking again later)");
+            ScheduleVideoRetry();
+        }
+
+        static void ScheduleVideoRetry()
+        {
+            int min = VideoRetryMinutes[Math.Min(VideoRetryStep, VideoRetryMinutes.Length - 1)];
+            VideoRetryStep++;
+            VideoRetryAt = DateTime.UtcNow.AddMinutes(min);
+            if (VideoRetryStep <= VideoRetryMinutes.Length) Log("video: checking ffmpeg again in " + min + " min" + (VideoRetryStep == VideoRetryMinutes.Length ? ", then every " + min + " min" : ""));
         }
 
         static string CodecLabel(string codec) { return codec == "av1" ? "AV1" : codec == "hevc" ? "H.265" : codec == "h264" ? "H.264" : codec; }
@@ -219,7 +282,11 @@ namespace CamWall
                 if (!File.Exists(ProbeFile)) return false;
                 var d = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(ProbeFile));
                 if (S(d, "signature", "") != FfmpegSignature()) return false;
-                lock (VideoLock) { Probes.Clear(); foreach (var o in Items(d, "probes")) { var p = EncoderProbe.FromDict(o); Probes[p.Encoder] = p; } }
+                var list = new List<EncoderProbe>();
+                foreach (var o in Items(d, "probes")) list.Add(EncoderProbe.FromDict(o));
+                // a result where nothing worked isn't trusted (older versions cached one when ffmpeg couldn't start)
+                if (!list.Exists(x => x.Works)) return false;
+                lock (VideoLock) { Probes.Clear(); foreach (var p in list) Probes[p.Encoder] = p; }
                 return Probes.Count > 0;
             }
             catch { return false; }
@@ -244,8 +311,13 @@ namespace CamWall
                                          ", adds " + (p.LatencyMs >= 0 ? Math.Round(p.LatencyMs) + " ms" : "? ms") + (p.Usable ? "" : " - not used: " + p.Error) +
                                          (p.Simple ? " (without low-latency extras)" : ""));
                     }
+                // every encoder failing with one and the same error: ffmpeg itself can't run (a missing library)
+                var errs = new HashSet<string>();
+                bool any = false;
+                foreach (var p in found.Values) { if (p.Works) any = true; else errs.Add(p.Error ?? ""); }
+                if (!any && errs.Count == 1 && found.Count > 1) { string fe; FfmpegCantStart(FfmpegRuns(out fe) ? new List<string>(errs)[0] : fe); return; }
                 lock (VideoLock) { Probes.Clear(); foreach (var kv in found) Probes[kv.Key] = kv.Value; }
-                try
+                if (any) try
                 {
                     var list = new List<object>();
                     foreach (var p in found.Values) list.Add(p.ToDict());
@@ -771,6 +843,7 @@ namespace CamWall
             while (Running)
             {
                 Thread.Sleep(5000);
+                if (VideoRetryAt != DateTime.MinValue && DateTime.UtcNow >= VideoRetryAt && !VideoProbing) { VideoRetryAt = DateTime.MinValue; StartThread(VideoSetup, "video-retry"); }
                 var stop = new List<VideoSession>();
                 lock (VideoLock)
                 {
@@ -822,7 +895,8 @@ namespace CamWall
             }
             return new Dictionary<string, object> {
                 { "status", VideoStatus }, { "ffmpeg", FfmpegPath }, { "encoders", enc }, { "sessions", list }, { "probes", probes },
-                { "probing", VideoProbing }, { "liveCodec", LiveCodec }, { "av1Allowed", Av1Allowed }, { "av1Note", Av1Note },
+                { "probing", VideoProbing }, { "liveCodec", LiveCodec }, { "ffmpegError", FfmpegStartError },
+                { "retryInSec", VideoRetryAt == DateTime.MinValue ? 0 : (int)Math.Max(0, (VideoRetryAt - DateTime.UtcNow).TotalSeconds) }, { "av1Allowed", Av1Allowed }, { "av1Note", Av1Note },
                 { "av1ExtraLatencyLimitMs", Av1ExtraLatencyLimitMs }, { "maxHardwareEncodes", MaxHwSessions }, { "maxSoftwareEncodes", MaxSwSessions },
                 { "meshViewerRanges", MeshViewerRanges } };
         }
@@ -836,9 +910,10 @@ namespace CamWall
             if (LiveCodec != was) { SaveSettings(); Log("live video codec: " + LiveCodec + " (new video sessions use it)"); }
             if (B(b, "reprobe", false))
             {
-                if (FfmpegPath == null) return "ffmpeg wasn't found, so there is nothing to test.";
+                if (FfmpegPath == null && FindFfmpeg() == null) return "ffmpeg wasn't found, so there is nothing to test.";
                 if (VideoProbing) return "The encoders are being tested already.";
-                StartThread(RunProbe, "video-probe");
+                VideoRetryStep = 0; VideoRetryAt = DateTime.MinValue;
+                StartThread(delegate { VideoSetup(true); }, "video-probe");
             }
             data = VideoInfo();
             return null;
