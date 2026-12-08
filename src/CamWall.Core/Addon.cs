@@ -16,7 +16,8 @@
 // SENDER's clock unless noted (the receiver converts with the measured Peer.ClockOffsetMs).
 //
 //   On CamWall (add-on -> CamWall):
-//   GET  /api/svc/cameras?since=<version>  { ok, version, changed, tz, camwallVersion, cameras:[{ id, name, ip, ptz,
+//   GET  /api/svc/cameras?since=<version>  { ok, version, changed, tz, camwallVersion, clockAutoSync (CamWall's "Keep camera
+//            clocks right", in every answer; the NVR sets clocks only while it is on), cameras:[{ id, name, ip, ptz,
 //            tz, record, recordStream ("Sub"|"Main"|"Both"|"SD"), liveViaNvr, clockSync, hideOsd, deviceUrl (ONVIF device
 //            service URL; also sent as "onvif" for early 2.2 add-ons),
 //            source, streams:[{ key, role ("Main"|"Sub"|"Third"), encoding, width, height, rtsp, mjpeg, snapshot }],
@@ -34,7 +35,8 @@
 //            CamWall keeps the latest event per camera for 24 hours (wall badge; High = banner).
 //   POST /api/svc/clock   { readings:[{ camera, offsetMs (camera UTC minus NVR UTC), method ("onvif"|"rtcp"|
 //            "isapi"|"dahua"|"manual"), tz?, measuredUtc?, syncedUtc?, error? }] }  -> { ok, count }
-//            Sent by the NVR while it is clock keeper; CamWall shows the readings in its Clock column.
+//            Sent by the NVR while it is clock keeper; CamWall shows the readings in its Clock column. Also clockNote:
+//            whether the NVR sets camera clocks now, and if not why ("Camera clocks not set: ...").
 //
 //   On CamWall (add-on -> CamWall), for add-ons that want CamWall's camera connection instead of their own:
 //   GET  /api/svc/relays  same shape as the NVR's below; CamWall offers variant "source" only (the camera's own
@@ -212,6 +214,8 @@ namespace CamWall
         readonly PeerStore store;
         readonly JsonCompat json = new JsonCompat();
         public long CamerasVersion;
+        // CamWall's "Keep camera clocks right" from the last camera list: 1 on, 0 off, -1 not sent (CamWall before 2.2.1)
+        public int CamWallClockAutoSync = -1;
 
         public CamWallClient(PeerStore store) { this.store = store; }
 
@@ -226,6 +230,7 @@ namespace CamWall
             {
                 object ver; if (d.TryGetValue("version", out ver)) CamerasVersion = Convert.ToInt64(ver, CultureInfo.InvariantCulture);
                 object ch; changed = d.TryGetValue("changed", out ch) && ch is bool && (bool)ch;
+                object cs; CamWallClockAutoSync = d.TryGetValue("clockAutoSync", out cs) && cs is bool ? ((bool)cs ? 1 : 0) : -1;
                 object cl; if (changed && d.TryGetValue("cameras", out cl) && cl is List<object>)
                     foreach (var o in (List<object>)cl) if (o is Dictionary<string, object>) cameras.Add((Dictionary<string, object>)o);
             }
@@ -274,11 +279,13 @@ namespace CamWall
             return Svc.Call(cw, store.MyId, "POST", "/api/svc/address", new Dictionary<string, object> { { "port", port }, { "ports", ports } });
         }
 
-        public SvcResult PostClock(List<object> readings)
+        public SvcResult PostClock(List<object> readings, string note = null)
         {
             Peer cw = store.CamWall();
             if (cw == null) return new SvcResult { Error = "not paired with CamWall" };
-            return Svc.Call(cw, store.MyId, "POST", "/api/svc/clock", new Dictionary<string, object> { { "readings", readings } });
+            var body = new Dictionary<string, object> { { "readings", readings } };
+            if (note != null) body["clockNote"] = note;
+            return Svc.Call(cw, store.MyId, "POST", "/api/svc/clock", body);
         }
 
         // The other paired add-ons, as CamWall lists them (the same data CamWall pushes to POST /api/svc/peers).

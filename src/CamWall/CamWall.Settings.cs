@@ -71,6 +71,7 @@ namespace CamWall
                     foreach (var s in L(d, "ignoredHosts", new string[0])) Ignored.Add(s);
                     LoadNetwork(d);
                     LoadTime(d);
+                    if (TimeSettingsChanged) { TimeSettingsChanged = false; SaveSettings(); }
                     Log("settings loaded: " + Users.Count + " user account(s), " + Creds.Count + " camera login(s), mesh discovery " + (MeshEnabled ? "on" : "off"));
                     return;
                 }

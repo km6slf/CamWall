@@ -4,6 +4,12 @@
 // posts the readings to CamWall (POST /api/svc/clock) for its Clock column. Offsets CamWall logged while it was
 // keeper arrive through the sync loop and are stored with keeper='camwall', converted to this computer's clock.
 //
+// It sets a clock only while (1) CamWall's "Keep camera clocks right" is on (sent with the camera list), (2) this
+// NVR's own config.json "clockSync" is on (default true: follow CamWall), (3) the camera's own flags allow it, and
+// (4) this computer's time is known good right now: GPS time, the operating system's sync (HostClock.Fresh), or an
+// operator's time confirmation in the running deployment within the last 4 hours. Checked again at every pass;
+// otherwise the clocks are measured and logged, not set, and the reason is shown on the status page and in CamWall.
+//
 // The ONVIF calls (GetSystemDateAndTime / SetSystemDateAndTime with WS-Security) are CamWall.Core's Onvif, the same
 // code CamWall uses while it keeps the clocks itself.
 using System;
@@ -16,7 +22,8 @@ namespace CamWall.Nvr
     {
         const long SyncThresholdMs = 2000;
         public DateTime ClockLastRun = DateTime.MinValue;
-        public string ClockStatus = "waiting";
+        string clockMeasured = "waiting";   // what the last pass did ("measured 3 reading(s)"), or why there was none
+        public string ClockStatus { get { return clockMeasured + (clockNote.Length > 0 ? ". " + clockNote : ""); } }
         readonly HashSet<string> noClockLogged = new HashSet<string>();   // cameras already logged as having no clock interface
 
         void StartClockKeeper()
@@ -24,23 +31,66 @@ namespace CamWall.Nvr
             new Thread(() =>
             {
                 for (int i = 0; i < 30 && running; i++) Thread.Sleep(1000);
+                DateTime nextPass = DateTime.MinValue;
                 while (running)
                 {
                     try
                     {
-                        if (S.Peers.CamWall() != null || U.B(Cfg, "clockKeeper", false)) ClockPass();
-                        else ClockStatus = "not paired with CamWall: CamWall keeps camera clocks";
+                        if (S.Peers.CamWall() != null || U.B(Cfg, "clockKeeper", false))
+                        {
+                            if (DateTime.UtcNow >= nextPass) { ClockPass(); nextPass = DateTime.UtcNow.AddMinutes(10); }
+                            else if (ClockGate(out _) && S.Peers.CamWall() != null) S.CamWall.PostClock(new List<object>(), clockNote);   // the state changed: tell CamWall now
+                        }
+                        else { clockMeasured = "not paired with CamWall: CamWall keeps camera clocks"; clockNote = ""; }
                     }
                     catch (Exception e) { Log("clock: " + e.Message); }
-                    for (int i = 0; i < 600 && running; i++) Thread.Sleep(1000);
+                    for (int i = 0; i < 60 && running; i++) Thread.Sleep(1000);   // the time source is re-checked every minute
                 }
             }) { IsBackground = true, Name = "clock-keeper" }.Start();
+        }
+
+        string clockGateLogged, clockNote = "";
+
+        // Re-checks whether clocks may be set; true when the state changed (logged once per change, not every pass).
+        bool ClockGate(out bool allowed)
+        {
+            string blocked = ClockSetBlocked();
+            allowed = blocked == null;
+            string note = allowed ? "Camera clocks: set when more than 2 s off." : "Camera clocks not set: " + blocked + ".";
+            string state = allowed ? "ok" : blocked.Split('(')[0];
+            bool changed = state != clockGateLogged;
+            if (changed && (clockGateLogged != null || !allowed)) Log("clock: " + note);
+            clockGateLogged = state; clockNote = note;
+            return changed;
+        }
+
+        // null when camera clocks may be set now; otherwise why not, in plain words
+        public string ClockSetBlocked()
+        {
+            if (!U.B(Cfg, "clockSync", true)) return "off in this NVR's config.json (clockSync)";
+            if (S.Peers.CamWall() != null && S.CamWall.CamWallClockAutoSync == 0) return "off in CamWall (Settings > Time: Keep camera clocks right)";
+            if (GpsTimeSource() != null) return null;
+            string src, os = HostClock.Fresh(12, out src);
+            if (os == null) return null;
+            var r = Db.Row("SELECT time_confirm FROM deployments WHERE state='running' AND time_confirm IS NOT NULL ORDER BY id DESC LIMIT 1");
+            if (r != null)
+                try
+                {
+                    var d = U.Json.Deserialize<Dictionary<string, object>>(U.S(r, "time_confirm"));
+                    long age = Crypto.NowMs() - U.L(d, "utc");
+                    if (age >= 0 && age <= 4 * 3600000L) return null;
+                    os += "; the deployment's time confirmation was " + HostClock.Ago(TimeSpan.FromMilliseconds(age)) + ", and counts for 4 hours";
+                }
+                catch { }
+            return "this computer's time isn't confirmed (" + os + ")";
         }
 
         public List<object> ClockPass()
         {
             var readings = new List<object>();
-            bool syncOn = U.B(Cfg, "clockSync", true);
+            bool syncOn;
+            ClockGate(out syncOn);
+            string note = clockNote;
             foreach (var c in Cameras())
             {
                 if (RecordModeOf(c) == null || U.B(c, "dev")) continue;
@@ -70,7 +120,7 @@ namespace CamWall.Nvr
 
                 var camCfg = CamCfg(id);
                 bool reported = false;
-                if (syncOn && U.B(c, "clockSync", U.B(camCfg, "clockSync", true)) && Math.Abs(r.OffsetMs) > SyncThresholdMs)
+                if (syncOn && U.B(c, "clockSync", true) && U.B(camCfg, "clockSync", true) && Math.Abs(r.OffsetMs) > SyncThresholdMs)
                 {
                     string err = Onvif.SetClock(SoapFor(url, user, pass, r.OffsetMs), r, () => DateTime.UtcNow);
                     if (err == null)
@@ -91,12 +141,12 @@ namespace CamWall.Nvr
                 if (!reported) readings.Add(Reading(id, now, r.OffsetMs, r.Method, r.Tz, 0, null));
             }
             ClockLastRun = DateTime.UtcNow;
-            ClockStatus = "measured " + readings.Count + " reading(s)";
+            clockMeasured = "measured " + readings.Count + " reading(s)";
             var cw = S.Peers.CamWall();
-            if (cw != null && readings.Count > 0)
+            if (cw != null)
             {
-                var res = S.CamWall.PostClock(readings);
-                if (!res.Ok) ClockStatus += "; CamWall did not take them (" + (res.Error ?? "HTTP " + res.Status) + ")";
+                var res = S.CamWall.PostClock(readings, note);
+                if (!res.Ok) clockMeasured += "; CamWall did not take them (" + (res.Error ?? "HTTP " + res.Status) + ")";
             }
             return readings;
         }

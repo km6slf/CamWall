@@ -214,6 +214,11 @@ While the NVR is reachable, the NVR keeps camera clocks, because its clock stamp
 - shows the NVR's readings in its Clock column
 - disables **Check clocks** and **Sync clocks**
 
+The NVR sets a camera's clock only while CamWall's **Keep camera clocks right** (sent with the camera list), the
+NVR's own `clockSync` in its config.json (default true: follow CamWall) and the camera's setting are all on, and
+the NVR's own time is known good right now ([time](time.md#automatic-sync)). CamWall's Settings > Time shows what
+the NVR reports, for example "NVR: Camera clocks not set: off in CamWall".
+
 If CamWall has not heard from the NVR for 15 minutes, CamWall takes the job back and logs the handoff.
 
 ## Live video through relays

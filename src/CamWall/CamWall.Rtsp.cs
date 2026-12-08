@@ -170,10 +170,11 @@ namespace CamWall
         }
 
         // ffmpeg input arguments for a picture or stream source (RTSP with its login, or one of CamWall's own HTTP relays).
+        // The login never goes on ffmpeg's command line: CameraLogin gives ffmpeg a one-use loopback address instead.
         static string FfmpegInput(string url, string user, string pass, int timeoutMs)
         {
             bool rtsp = url.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase);
-            string input = rtsp ? WithLogin(url, user, pass) : url;
+            string input = CameraLogin.Url(url, rtsp ? user : null, rtsp ? pass : null);
             return (rtsp ? "-rtsp_transport tcp -timeout " : "-rw_timeout ") + (timeoutMs * 1000L).ToString(CultureInfo.InvariantCulture) +
                    " -i \"" + input.Replace("\"", "%22") + "\"";
         }

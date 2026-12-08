@@ -21,7 +21,9 @@ namespace CamWall.Nvr
     public class RecSpec
     {
         public string CamId, CamName, Stream, Mode;      // Stream: "Main" or "Sub"; Mode: "Sub", "Main", "Both"
-        public string InputArgs;                          // everything up to and including -i "<url>"
+        public string InputArgs;                          // everything up to and including -i (with "<url>" when InputUrl is null)
+        public string InputUrl, User, Pass;               // the camera's address and login: CameraLogin.Url at each start, so
+                                                          // the login never appears on ffmpeg's command line
         public bool Mjpeg, Dev, DevEncodeOnly, DevBreakEncoder;   // DevBreakEncoder: dev-mode test of the copy fallback
         public bool RawInput;                             // dev mode: InputArgs are a "devInput" (no hardware decoding before it)
         public bool Audio;                                // the camera's "recordAudio": record its audio (as Opus) too
@@ -29,7 +31,8 @@ namespace CamWall.Nvr
         public int MaxKbps, Width, Height;
         public double Fps;
         public string Key { get { return CamId + "/" + Stream; } }
-        public string Signature { get { return string.Join("|", InputArgs, Quality, EncoderPref, MaxKbps, Mode, Audio); } }
+        public string Signature { get { return string.Join("|", InputArgs, InputUrl, User, PassHash, Quality, EncoderPref, MaxKbps, Mode, Audio); } }
+        string PassHash { get { return string.IsNullOrEmpty(Pass) ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Pass))); } }
         // share of a 1080p30 camera, for CPU-encoder capacity
         public double Load
         {
@@ -249,6 +252,7 @@ namespace CamWall.Nvr
                 if (encode && !Spec.RawInput) a.Append(N.Encoders.InputArgs(Encoder, softDecode));
                 else if (encode && EncoderPool.FamilyOf(Encoder) == "vaapi") a.Append(N.Encoders.InputArgs(Encoder));
                 a.Append(Spec.InputArgs).Append(' ');
+                if (Spec.InputUrl != null) a.Append(Ff.Q(CameraLogin.Url(Spec.InputUrl, Spec.User, Spec.Pass))).Append(' ');
 
                 // the untouched camera stream for analysis (only when we encode; with copy the relay already is the source)
                 Source = null;

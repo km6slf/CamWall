@@ -188,20 +188,17 @@ namespace CamWall.Nvr
                 spec.DevBreakEncoder = U.B(c, "devBreakEncoder");
             }
             else if (!string.IsNullOrEmpty(rtsp))
-                spec.InputArgs = "-rtsp_transport tcp -timeout 10000000 -fflags +genpts -i " + Ff.Q(WithLogin(rtsp, user, pass));
+            {
+                spec.InputArgs = "-rtsp_transport tcp -timeout 10000000 -fflags +genpts -i";   // + the address, at each start (Recorder)
+                spec.InputUrl = rtsp; spec.User = user; spec.Pass = pass;
+            }
             else
             {
                 spec.Mjpeg = true;
-                spec.InputArgs = "-use_wallclock_as_timestamps 1 -rw_timeout 15000000 -f mjpeg -i " + Ff.Q(WithLogin(mjpeg, user, pass));
+                spec.InputArgs = "-use_wallclock_as_timestamps 1 -rw_timeout 15000000 -f mjpeg -i";
+                spec.InputUrl = mjpeg; spec.User = user; spec.Pass = pass;
             }
             return spec;
-        }
-
-        static string WithLogin(string url, string user, string pass)
-        {
-            if (string.IsNullOrEmpty(user)) return url;
-            try { return new UriBuilder(url) { UserName = Uri.EscapeDataString(user), Password = Uri.EscapeDataString(pass ?? "") }.Uri.AbsoluteUri; }
-            catch { return url; }
         }
 
         public void Reconcile()
