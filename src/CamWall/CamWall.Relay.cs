@@ -136,7 +136,7 @@ namespace CamWall
             lock (VideoLock) foreach (var kv in Sessions) if (kv.Key.StartsWith(prefix) && !kv.Value.Dead && kv.Value.Init != null) live = true;
             if (!live) return null;
             return new StreamInfo { Key = cam.Key, Name = cam.Name, Role = cam.Role, Encoding = cam.Encoding, Width = cam.Width, Height = cam.Height, Relay = true,
-                                    HttpVideo = "http://127.0.0.1:" + NetPort + "/api/relay/" + Uri.EscapeDataString(c.Id) + "/" + Uri.EscapeDataString(cam.Role) +
+                                    HttpVideo = "http://127.0.0.1:" + RunPort + "/api/relay/" + Uri.EscapeDataString(c.Id) + "/" + Uri.EscapeDataString(cam.Role) +
                                                 "?t=" + RelayToken("local", null, c.Id, cam.Role) };
         }
 

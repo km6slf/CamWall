@@ -11,6 +11,7 @@ if [ "$1" = "configure" ]; then
   # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
   # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
   first=""
+  started=""
   if [ -z "$2" ] || [ -e /var/lib/camwall-ai/.removed ]; then first=1; fi
   rm -f /var/lib/camwall-ai/.removed
   if [ -d /run/systemd/system ]; then
@@ -18,15 +19,21 @@ if [ "$1" = "configure" ]; then
     if [ -n "$first" ]; then
       systemctl enable camwall-ai >/dev/null
       systemctl restart camwall-ai
+      started=1
     elif systemctl is-enabled --quiet camwall-ai 2>/dev/null; then
       systemctl restart camwall-ai
+      started=1
     else
       echo "camwall-ai is disabled, so it was left stopped ('sudo systemctl enable --now camwall-ai' starts it)."
     fi
   fi
   port=$(cat "/var/lib/camwall-ai/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
   port=${port:-8090}
-  echo "CamWall AI is running on port $port. Pair it from CamWall: Settings > Add-ons."
+  if [ -n "$started" ]; then
+    echo "CamWall AI is running on port $port. Pair it from CamWall: Settings > Add-ons."
+  else
+    echo "Once started, CamWall AI uses port $port. Then pair it from CamWall: Settings > Add-ons."
+  fi
   echo "If another program holds port $port, CamWall AI uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall-ai' shows which."
   command -v ffmpeg >/dev/null || echo "Install ffmpeg 6 or later (e.g. 'sudo apt install ffmpeg'): CamWall AI needs it to decode video."
 fi

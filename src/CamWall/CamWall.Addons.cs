@@ -125,7 +125,18 @@ namespace CamWall
         {
             var nvr = PeerOfKind("nvr");
             if (nvr == null) return "CamWall keeps camera clocks (no NVR is paired).";
-            if (NvrIsClockKeeper) return "The NVR '" + nvr.Name + "' keeps camera clocks while it is reachable; CamWall shows its readings." + (NvrClockNote != null ? " " + NvrClockNote : "");
+            if (NvrIsClockKeeper)
+            {
+                string note = NvrClockNote;
+                // an older NVR names only its own switch: say that CamWall's is off too
+                if (!ClockAutoSync && (note == null || !note.Contains("off in CamWall")))
+                {
+                    const string nvrOnly = "off in this NVR's config.json (clockSync)";
+                    if (note != null && note.Contains(nvrOnly)) note = note.Replace(nvrOnly, "off in CamWall (Settings > Time: Keep camera clocks right) and " + nvrOnly.Replace("off in this", "in this"));
+                    else note = (note != null ? note + " " : "") + "Keep camera clocks right is off in CamWall (Settings > Time), so the NVR doesn't set camera clocks.";
+                }
+                return "The NVR '" + nvr.Name + "' keeps camera clocks while it is reachable; CamWall shows its readings." + (note != null ? " " + note : "");
+            }
             return "The NVR '" + nvr.Name + "' hasn't been reachable for " + KeeperMinutes + " minutes: CamWall keeps camera clocks until it returns.";
         }
 

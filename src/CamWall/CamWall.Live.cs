@@ -565,7 +565,8 @@ namespace CamWall
                         // --- video, when the camera is Live and this browser and computer share a codec
                         if (fc.Video != null && (fc.Video.Dead || c.Speed != "live"))
                         {
-                            ReleaseVideo(fc.Video); fc.Video = null; fc.VideoRetry = now.AddSeconds(30);
+                            // the camera refused another main stream: try again at once (with the sub stream)
+                            ReleaseVideo(fc.Video); fc.Video = null; fc.VideoRetry = now.AddSeconds(MainRefused(c) ? 1 : 30);
                             if (fc.InitSent) Write(output, "I " + c.Id + " none 0\n", null);   // tell the browser: back to pictures
                             fc.InitSent = false;
                         }

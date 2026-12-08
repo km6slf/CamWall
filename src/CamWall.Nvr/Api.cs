@@ -233,11 +233,13 @@ namespace CamWall.Nvr
             double usable = (free - total * U.D(U.O(Cfg, "retention"), "diskGuardPercent", 10) / 100.0) / 1e9;   // before the disk guard starts deleting
             // what the retention settings mean at the current rate: the size of retention.days of footage, and how
             // many days the total limit (or the drive) actually leaves room for
-            double days = U.D(U.O(Cfg, "retention"), "days", 30), cap = TotalCapGb();
+            bool capped;
+            double days = U.D(U.O(Cfg, "retention"), "days", 30), cap = TotalCapGb(out capped);
             double atLimit = rate * 24 * days;
             double room = cap > 0 ? cap : Math.Max(0, usable + Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments") / 1e9);
             return new Dictionary<string, object> {
-                { "retentionDays", days }, { "totalCapGb", cap }, { "totalCapDefault", TotalCapIsDefault },
+                { "retentionDays", days }, { "totalCapGb", cap }, { "totalCapDefault", TotalCapIsDefault }, { "totalCapToRoom", capped },
+                { "halfDriveGb", total > 0 ? (object)Math.Round(total * 0.5 / 1e9) : null }, { "guardPercent", U.D(U.O(Cfg, "retention"), "diskGuardPercent", 10) },
                 { "estimateAtRetentionGb", rate > 0.0001 ? (object)Math.Round(atLimit, 1) : null },
                 { "daysKept", rate > 0.0001 ? (object)Math.Round(Math.Min(days, room / (rate * 24)), 1) : null },
                 { "rateGbPerHour", Math.Round(rate, 3) }, { "hoursUntilGuard", rate > 0.0001 ? (object)Math.Round(Math.Max(0, usable) / rate, 1) : null },
@@ -473,8 +475,19 @@ namespace CamWall.Nvr
             }
         }
 
+        // The reduced (mesh) tier's bit rate: meshKbpsAv1 (150) / meshKbpsH264 (300) at 360p, scaled by picture area
+        // for another meshHeight, and never more than half of the segment's own rate, so it is always much smaller.
+        int LowKbps(Dictionary<string, object> r, string codec)
+        {
+            double conf = codec == "h264" ? U.L(Cfg, "meshKbpsH264", 300) : U.L(Cfg, "meshKbpsAv1", 150) * (codec == "hevc" ? 1.4 : 1.0);
+            conf *= Math.Pow(MeshHeight / 360.0, 2);
+            long ms = U.L(r, "end_utc") - U.L(r, "start_utc"), bytes = U.L(r, "bytes");
+            if (ms > 0 && bytes > 0) conf = Math.Min(conf, Math.Max(40, bytes * 8.0 / ms * 0.5));   // bytes per ms * 8 = kbit/s
+            return (int)Math.Max(40, Math.Round(conf));
+        }
+
         // On-the-fly transcode of one segment (browsers that can't decode the stored codec, and mesh viewers),
-        // cached for an hour. Mesh viewers get 640x360 at 300-600 kbit/s.
+        // cached for an hour. Mesh viewers get 640x360 at 150-300 kbit/s (at most half of the recording's own rate).
         readonly SemaphoreSlim tcSem = new SemaphoreSlim(2);
         readonly Dictionary<string, object> tcLocks = new Dictionary<string, object>();
         int tcCount;
@@ -495,7 +508,7 @@ namespace CamWall.Nvr
                 if (File.Exists(outFile)) return outFile;
                 string enc = Encoders.BestFor(codec);
                 if (enc == null) { err = "no " + codec + " encoder"; return null; }
-                int cap = low ? (int)(codec == "h264" ? U.L(Cfg, "meshKbpsH264", 600) : U.L(Cfg, "meshKbpsAv1", 350)) : EncoderPool.CapKbps(U.S(r, "stream"), (int)U.L(r, "width"), (int)U.L(r, "height"), "High", codec, 0);
+                int cap = low ? LowKbps(r, codec) : EncoderPool.CapKbps(U.S(r, "stream"), (int)U.L(r, "width"), (int)U.L(r, "height"), "High", codec, 0);
                 tcSem.Wait();
                 try
                 {

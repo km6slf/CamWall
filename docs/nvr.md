@@ -58,7 +58,9 @@ access to that folder.
   for a 1080p main stream (about 14 GB a day). H.265 takes 1.4 times that and H.264 twice that. `Low` is 0.6
   times and `High` 1.8 times. Retention (days, size and a free-space guard) is in `config.json` under
   `"retention"`. By default footage is kept 30 days and **at most half of the recordings drive in total**
-  (`retention.totalGb`; `0` = no total limit), so a default install on the system disk can't fill it. The top of
+  (`retention.totalGb`: not set or `null` = this default, `0` = no total limit), so a default install on the system
+  disk can't fill it. On a drive that is already fuller, the default is lowered to what fits: the recordings now
+  plus the free space, less the disk guard's reserve (`diskGuardPercent`, 10%). The top of
   the Status page shows what the settings come to at the current recording rate: the size of 30 days of footage,
   and how many days the limit actually leaves room for.
 
@@ -266,8 +268,9 @@ check.
 ## Mesh viewers
 
 Viewers in the AREDN ranges (`meshNetworks`, default `10.0.0.0/8`, and not on a directly attached network) get
-playback as an on-demand transcode, 640x360 (`meshHeight`), AV1 at about 350 kbit/s (`meshKbpsAv1`) or H.264 at about
-600 (`meshKbpsH264`). Sound is kept. **Full quality** in the player loads the recording as stored. `meshLoopback: true`
+playback as an on-demand transcode, 640x360 (`meshHeight`), AV1 at about 150 kbit/s (`meshKbpsAv1`) or H.264 at about
+300 (`meshKbpsH264`), and never more than half of the recording's own bit rate, so it is always much smaller.
+Sound is kept. **Full quality** in the player loads the recording as stored. `meshLoopback: true`
 treats this computer as a mesh viewer (for testing).
 
 ## Exports
@@ -333,13 +336,13 @@ The header's **Search** link opens CamWall AI's `/search.html?deployment=<id>&ca
 | `motion` / `motionFraction` | `auto` / 0.02 | motion marks on the timeline |
 | `clockSync` | true | set camera clocks that are more than 2 s off, while CamWall's "Keep camera clocks right" is on too and the NVR's time is known good ([time](time.md#automatic-sync)); false: never |
 | `clockKeeper` | false | keep camera clocks even while not paired |
-| `retention` | 30 days | `days`, `maxGb` (per camera), `totalGb` (all footage; default half the drive, `0` = none), `eventDays`, `diskGuardPercent` |
+| `retention` | 30 days | `days`, `maxGb` (per camera), `totalGb` (all footage; `null` = half the drive, at most what fits above the disk guard; `0` = none), `eventDays`, `diskGuardPercent` |
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |
 | `meshNetworks` | `10.0.0.0/8` | addresses treated as mesh (RF) rather than LAN |
 | `aiBoxLagMs` | 0 | manual trim for playback overlays: ms taken off CamWall AI's times (raise if boxes trail) |
 | `gps` / `gpsBaud` / `gpsMaxOffsetMs` | none / 9600 / 1000 | GPS time source (see Time sources and GPS) |
 | `jurisdiction` | `ca` | default face recognition rules for new deployments: `wa`, `ca` or `other` |
-| `meshLoopback` / `meshHeight` / `meshKbpsH264` / `meshKbpsAv1` | false / 360 / 600 / 350 | reduced playback for mesh viewers |
+| `meshLoopback` / `meshHeight` / `meshKbpsH264` / `meshKbpsAv1` | false / 360 / 300 / 150 | reduced playback for mesh viewers |
 | `stampFont` | system font | font file for burned-in names and times |
 | `importGraceMinutes` / `importRoots` | 15 / any | SD import: how far a clock reading counts; folders imports may read |
 | `sdFetch` | on | `enabled`, `kbps` (4000), `delaySeconds` (60), `quietSeconds` (120), `quietHours`, `preSeconds`/`postSeconds` (10), `maxSeconds` (600), `attempts` (5), `archive` (false) |

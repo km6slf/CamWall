@@ -14,6 +14,7 @@ if [ "$1" = "configure" ]; then
   # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
   # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
   first=""
+  started=""
   if [ -z "$2" ] || [ -e /var/lib/camwall-nvr/.removed ]; then first=1; fi
   rm -f /var/lib/camwall-nvr/.removed
   stamp=$(mktemp)
@@ -22,8 +23,10 @@ if [ "$1" = "configure" ]; then
     if [ -n "$first" ]; then
       systemctl enable camwall-nvr >/dev/null
       systemctl restart camwall-nvr
+      started=1
     elif systemctl is-enabled --quiet camwall-nvr 2>/dev/null; then
       systemctl restart camwall-nvr
+      started=1
     else
       echo "camwall-nvr is disabled, so it was left stopped ('sudo systemctl enable --now camwall-nvr' starts it)."
     fi
@@ -35,7 +38,7 @@ if [ "$1" = "configure" ]; then
   ports=/var/lib/camwall-nvr/data/ports.json
   run=""
   i=0
-  while [ $i -lt 10 ]; do
+  while [ -n "$started" ] && [ $i -lt 10 ]; do
     if [ -f "$ports" ] && [ "$ports" -nt "$stamp" ]; then run=$(tr -d ' \t\r\n' < "$ports" | grep -o '"ports":\[[0-9]*' | grep -o '[0-9]*$'); break; fi
     i=$((i + 1)); sleep 1
   done
@@ -44,9 +47,11 @@ if [ "$1" = "configure" ]; then
     echo "CamWall NVR is running on port $run: port $port is used by another program. Open http://localhost:$run/ on this computer for the pairing code."
   elif [ -n "$run" ]; then
     echo "CamWall NVR is running on port $run. Open http://localhost:$run/ on this computer for the pairing code."
-  else
+  elif [ -n "$started" ]; then
     echo "CamWall NVR is set to port $port. Open http://localhost:$port/ on this computer for the pairing code."
     echo "If another program holds port $port, the NVR uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall-nvr' shows which."
+  else
+    echo "Once started, CamWall NVR uses port $port: open http://localhost:$port/ on this computer for the pairing code."
   fi
   echo "Recordings go to /var/lib/camwall-nvr/recordings, kept 30 days and at most half of that drive in total; the Status page shows what that comes to. Change it in /var/lib/camwall-nvr/config.json (\"retention\": days, totalGb)."
   command -v ffmpeg >/dev/null || echo "Install ffmpeg 5.1 or later (e.g. 'sudo apt install ffmpeg'): the NVR can't record without it."

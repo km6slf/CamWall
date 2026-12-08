@@ -18,9 +18,14 @@
 //    asks for the LAN tier anyway.
 //  * Low latency everywhere: no B-frames, a keyframe every second (= one fMP4 fragment per second), NVENC p4 + ll,
 //    QSV low_power + async_depth 1, SVT-AV1 preset 10 low-delay, x264 ultrafast + zerolatency.
-//  * NVR relays: for a camera the paired NVR records (or set to "Live video through the NVR"), CamWall takes the
-//    NVR's relay (GET <nvr>/api/svc/relays): an already-encoded variant the browser decodes is passed through
-//    untouched; otherwise the NVR's source relay is transcoded, so the camera's stream crosses the radio once.
+//  * NVR relays: for a camera the paired NVR records, a view takes the NVR's relay (GET <nvr>/api/svc/relays) only
+//    when the relayed stream is the one the view wants (same role, or same size): the wall's Sub when the NVR
+//    records Sub, for example. Full screen wanting Main while the NVR records Sub reads the camera's own Main (or
+//    CamWall's own relay of it, when an add-on already reads it). "Live video through the NVR" (the admin's choice,
+//    for a camera across a radio link) takes every view from the NVR's relay, whatever stream it has. An
+//    already-encoded variant the browser decodes is passed through untouched; otherwise the relay is transcoded.
+//  * Main stream limits: some hubs and NVRs (Reolink: "503 Exceed the number of main streams") refuse another main
+//    stream. Then full screen falls back to the sub stream for 10 minutes, and says so in the log and the view.
 //  * Hardware sessions are spread over the encoder families present (NVIDIA, Intel, AMD...), each up to
 //    "maxHardwareEncodes" (default 8, the consumer NVIDIA limit).
 using System;
@@ -38,6 +43,8 @@ namespace CamWall
     {
         public string Key, CamId, Codec, Encoder, CodecString, Quality, Source;
         public string HwDecode = "";          // hardware decoder this session uses ("" = software decoding)
+        public string SrcRole;                // the source stream's role (Main / Sub)
+        public bool FromCamera;               // reads the camera's own RTSP (not a relay)
         public Process Proc;
         public byte[] Init;
         public readonly List<byte[]> Frags = new List<byte[]>();
@@ -679,6 +686,28 @@ namespace CamWall
 
         static bool SameRole(string a, string b) { return a != null && b != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
 
+        // The NVR relays this stream: same role, or (no role on one side) the same picture size.
+        static bool RelayCarries(StreamInfo relay, StreamInfo want, string role)
+        {
+            if (relay.Role != null && role != null) return SameRole(relay.Role, role);
+            return want != null && relay.Width > 0 && relay.Width == want.Width && relay.Height == want.Height;
+        }
+
+        // An ffmpeg error that means "no more main streams" (Reolink hubs: 503 Exceed the number of main streams).
+        static readonly System.Text.RegularExpressions.Regex MainLimitRx = new System.Text.RegularExpressions.Regex(
+            @"number of main streams|use small streams|(DESCRIBE|SETUP|PLAY)[^|]*?\b(453|503)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        const int MainLimitMinutes = 10;
+
+        // The camera refused another main stream lately: full screen uses the sub stream meanwhile.
+        static bool MainRefused(Camera c) { lock (c.Lock) return c.MainRefusedUntil > DateTime.UtcNow; }
+
+        // For the wall and full screen: why the view shows another stream than chosen (null when it doesn't).
+        static string VideoNote(Camera c)
+        {
+            lock (c.Lock)
+                return c.MainRefusedUntil > DateTime.UtcNow ? "Full screen shows the sub stream: the camera refused another main stream (" + c.MainRefusedWhy + ")." : null;
+        }
+
         // quality: "wall" | "full" (+ "-low" for the mesh tier). codecs: what the browser decodes in hardware, best first.
         static VideoSession AcquireVideo(Camera c, string quality, bool full, List<string> codecs)
         {
@@ -687,16 +716,29 @@ namespace CamWall
             bool low = quality.EndsWith("-low"), wall = quality.StartsWith("wall");
             string pref = !string.IsNullOrEmpty(c.VideoCodec) ? NormLiveCodec(c.VideoCodec) : LiveCodec;
             string role = cam != null ? cam.Role : (wall ? "Sub" : "Main");
+            // The camera refused another main stream (hub limit): the sub stream instead, for now.
+            if (MainRefused(c) && cam != null && !SameRole(role, "Sub"))
+            {
+                var sub = VideoSourceStream(c, false);
+                if (sub != null && sub != cam && sub.Pixels < cam.Pixels) { cam = sub; role = sub.Role ?? "Sub"; }
+            }
 
-            // The NVR's relays: the camera's stream already crossed the radio once, to the NVR.
-            var relays = c.LiveViaNvr || c.Record ? RelaysFor(c.Id) : new List<Dictionary<string, object>>();
+            // The NVR's relays, for the stream this view wants (the camera's stream already crossed the radio once,
+            // to the NVR). "Live video through the NVR" takes any stream the NVR has, the wanted one first.
+            var relays = new List<Dictionary<string, object>>();
+            if (c.LiveViaNvr || c.Record)
+                foreach (var r in RelaysFor(c.Id))
+                {
+                    var rs = RelayStream(r);
+                    if (rs != null && (c.LiveViaNvr || RelayCarries(rs, cam, role))) relays.Add(r);
+                }
             StreamInfo relaySource = null;
             foreach (var r in relays)
             {
                 if (S(r, "variant", "source") != "source") continue;
                 var rs = RelayStream(r);
                 if (rs == null) continue;
-                if (relaySource == null || SameRole(rs.Role, role)) relaySource = rs;
+                if (relaySource == null || RelayCarries(rs, cam, role)) relaySource = rs;
             }
             var input = relaySource ?? LocalRelayInput(c, cam) ?? cam;   // an add-on already pulls this stream through CamWall: share it
 
@@ -825,8 +867,10 @@ namespace CamWall
             if (codec == "hevc") a.Append("-tag:v hvc1 ");   // Safari needs hvc1
             a.Append("-f mp4 -movflags frag_keyframe+empty_moov+default_base_moof pipe:1");
 
-            string from = src.Relay ? "NVR relay " + (src.Encoding ?? "") : src.Rtsp != null ? "RTSP " + (src.Encoding ?? "") : "MJPEG";
-            var s = new VideoSession { Key = key, CamId = c.Id, Codec = codec, Encoder = enc, Quality = quality, Source = from.Trim(), HwDecode = hw };
+            bool local = src.HttpVideo != null && src.HttpVideo.StartsWith("http://127.0.0.1:" + RunPort + "/api/relay/", StringComparison.Ordinal);
+            string from = (local ? "CamWall relay " : src.Relay ? "NVR relay " : src.Rtsp != null ? "RTSP " : "MJPEG ") + (src.Role != null ? src.Role + " " : "") + (src.Mjpeg == null ? src.Encoding ?? "" : "");
+            var s = new VideoSession { Key = key, CamId = c.Id, Codec = codec, Encoder = enc, Quality = quality, Source = from.Trim(), HwDecode = hw,
+                                       SrcRole = src.Role, FromCamera = !src.Relay && src.Rtsp != null };
             s.Clock.HttpInput = src.Rtsp == null && src.HttpVideo != null;
             try
             {
@@ -927,10 +971,23 @@ namespace CamWall
                     lock (s.ErrLines) why = s.ErrLines.Count > 0 ? string.Join(" | ", s.ErrLines.ToArray()) : (s.Error ?? "ffmpeg exited");
                     s.Error = why;
                     Log("video: " + c.Name + " " + CodecLabel(s.Codec) + " stopped: " + why);
+                    // a hub that allows only so many main streams: the sub stream for a while, and say so
+                    bool limit = s.Init == null && s.FromCamera && !SameRole(s.SrcRole, "Sub") && MainLimitRx.IsMatch(why);
+                    if (limit)
+                    {
+                        string reason = why;
+                        foreach (var l in why.Split(new[] { " | " }, StringSplitOptions.None)) if (MainLimitRx.IsMatch(l)) { reason = l; break; }
+                        reason = System.Text.RegularExpressions.Regex.Replace(reason, @"^\[[^\]]*\]\s*", "");
+                        if (reason.Length > 140) reason = reason.Substring(0, 140) + "...";
+                        lock (c.Lock) { c.MainRefusedUntil = DateTime.UtcNow.AddMinutes(MainLimitMinutes); c.MainRefusedWhy = reason; }
+                        Log("video: " + c.Name + ": the camera refused another " + (s.SrcRole ?? "main") + " stream (" + reason + "); live views use the sub stream for the next " +
+                            MainLimitMinutes + " minutes");
+                    }
                     lock (VideoLock)
                     {
                         SessionRetry[s.Key] = DateTime.UtcNow.AddSeconds(30);
-                        if (s.Init == null && s.HwDecode.Length > 0)
+                        if (limit) { }   // the camera said no: not the decoder's fault
+                        else if (s.Init == null && s.HwDecode.Length > 0)
                         {
                             // no picture with hardware decoding: the next try decodes in software, at once
                             SoftDecodeKeys.Add(s.Key);
