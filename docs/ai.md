@@ -163,7 +163,33 @@ In the running service with two cameras at 5 fps, all three reach the full 10 fr
 35 ms a second on the RTX, 360 ms a second on the Intel GPU, and about 800 ms a second on the CPU (CamWall AI then
 uses about 28% of the CPU, 6% on a GPU). The automatic choice is the discrete GPU; an admin can pick another on the
 Hardware page. A language model server on the same GPU needs most of its memory: with Bonsai (8 GB) and CamWall AI
-both on the RTX, 11.2 of 12.2 GB were in use. `GET /api/overview` (`hardware.gpus`, `hardware.gpu`) and `GET /api/svc/health` (`gpus`) carry the same list.
+both on the RTX, 11.2 of 12.2 GB were in use. **GPU memory, and how small a GPU will do.** Measured on the same laptop (Windows' per-process GPU memory counters):
+
+| Part | GPU memory |
+|---|---|
+| CamWall AI: detector, pose, face and re-identification models | about 390 MB |
+| CamWall AI's video decoding (NVDEC) | about 200 MB |
+| CamWall NVR: each camera recorded with the GPU's encoder (NVENC) | about 145 MB |
+| Windows desktop and other programs | about 300 MB |
+
+| Language model (LM Studio, one request at a time) | 4k / 8k / 16k context | Context needed for 4-frame descriptions | Answer to one picture |
+|---|---|---|---|
+| Gemma 4 E2B (4.4 GB file) | 3.2 / 3.2 / 3.2 GB | 8k (about 3,800 tokens for 4 frames) | 1.7 s; weak at checking alerts |
+| Gemma 4 12B (7.6 GB file) | 8.7 / 8.7 / 8.9 GB | 8k | 1.9 s; the most accurate of the three |
+| Ternary Bonsai 2 27B (8.6 GB file) | 9.0 / 9.2 / 9.7 GB | 16k (about 8,300 tokens for 4 frames) | 3.8 s; a reasoning model: thinking is turned off |
+
+Rough sizing for a deployment kit with a few cameras:
+
+- **No language model**: any DirectX 12 GPU with 2 GB runs the vision models; even the CPU keeps up (see above).
+- **4 GB**: the CamWall stack plus Gemma 4 E2B fits, just. Descriptions and summaries work; leave the High-alert
+  double check off or treat it as a hint.
+- **6-8 GB**: the stack plus a small vision model with room to spare; a 12B model does not fit.
+- **12 GB**: the stack plus Gemma 4 12B at 8k (about 10 GB in all) or Bonsai 27B at 16k (about 10.6 GB).
+
+Load one language model at a time, with one request slot (LM Studio's default of 4 parallel requests costs another
+0.3 GB for Bonsai), and use at least the context in the table, or 4-frame descriptions fall back to fewer pictures.
+
+`GET /api/overview` (`hardware.gpus`, `hardware.gpu`) and `GET /api/svc/health` (`gpus`) carry the same list.
 
 DirectML runs one frame at a time per model (two at once crashed), so the detector has one worker on DirectML.
 
