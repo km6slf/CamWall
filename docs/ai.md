@@ -107,7 +107,7 @@ gets posture counts (lying, crouching or kneeling, arms raised): counts only, no
 
 CamWall AI runs its ONNX models (the detector when the MemryX MX3 doesn't, pose, the face models, and later models)
 on one GPU. The order is: the **MemryX MX3** first for detection (and pose, with the combined DFP), then the **best
-GPU** (a discrete GPU before an integrated one, then the one with the most memory), then the **CPU**.
+GPU** (a discrete GPU before an integrated one, then the one with the most free memory), then the **CPU**.
 
 **Which ONNX Runtime each build carries:**
 
@@ -116,6 +116,8 @@ GPU** (a discrete GPU before an integrated one, then the one with the most memor
 | Windows | `Microsoft.ML.OnnxRuntime.DirectML` (MIT) | any DirectX 12 GPU: NVIDIA, AMD, Intel, through DirectML |
 | Linux | `Microsoft.ML.OnnxRuntime` (CPU) | none (CPU only) by default |
 | Linux, CUDA build | `Microsoft.ML.OnnxRuntime.Gpu` | NVIDIA through CUDA 12 and cuDNN 9 (installed separately) |
+| Windows, OpenVINO build | `Intel.ML.OnnxRuntime.OpenVino` (MIT) | Intel GPUs (Arc, integrated) and NPUs, through OpenVINO |
+| Linux, OpenVINO or MIGraphX build | an ONNX Runtime you supply (see below) | Intel GPUs through OpenVINO; AMD GPUs through ROCm's MIGraphX |
 | macOS | `Microsoft.ML.OnnxRuntime` | CoreML (Apple silicon GPU and Neural Engine) |
 
 The CUDA build is made with `dotnet publish -c Release -r linux-x64 -p:CamWallOnnxRuntime=cuda` (the single-file
@@ -123,17 +125,65 @@ program grows from 66 MB to 357 MB, and the computer needs CUDA 12 and cuDNN 9).
 `cpu` or `directml`. The DirectML package's versions trail the CPU package (1.24 against 1.32 at the time of writing).
 The Windows program is 68 MB with DirectML, 59 MB with the CPU package.
 
+### Intel and AMD GPUs on Linux (OpenVINO, MIGraphX)
+
+The Linux builds use the CPU or, with the CUDA build, an NVIDIA GPU. For Intel and AMD GPUs, ONNX Runtime has the
+OpenVINO and MIGraphX execution providers, and the managed API CamWall AI uses can append both. They aren't
+published on NuGet for Linux: Intel's `Intel.ML.OnnxRuntime.OpenVino` (MIT) carries Windows x64 libraries only
+(every version up to 1.24.1), and there is no MIGraphX or ROCm package for .NET at all. ONNX Runtime's own ROCm
+provider was removed in 1.23 in favour of MIGraphX, which AMD ships for Python. So on Linux these builds take ONNX
+Runtime from a folder that you provide:
+
+- **OpenVINO** (Intel Arc, Intel integrated GPUs): build ONNX Runtime with `--use_openvino` (and `--build_shared_lib`),
+  or take the libraries from an OpenVINO-enabled ONNX Runtime release, so the folder has `libonnxruntime.so`,
+  `libonnxruntime_providers_shared.so`, `libonnxruntime_providers_openvino.so` and the OpenVINO runtime (or OpenVINO
+  installed on the system). The Intel GPU needs Intel's compute runtime (`intel-opencl-icd`, Level Zero).
+
+      dotnet publish -c Release -r linux-x64 -p:CamWallOnnxRuntime=openvino -p:CamWallOrtNative=/path/to/lib -p:CamWallOrtVersion=1.24.1
+
+- **MIGraphX** (AMD Radeon, Instinct, and APUs that ROCm supports, such as gfx1151): ROCm and MIGraphX installed, and
+  ONNX Runtime built with `--use_migraphx`:
+
+      dotnet publish -c Release -r linux-x64 -p:CamWallOnnxRuntime=migraphx -p:CamWallOrtNative=/path/to/lib -p:CamWallOrtVersion=1.24.1
+
+`CamWallOrtVersion` is the ONNX Runtime version in that folder: the managed API must be the same version as the native
+library. The folder's `.so` files are copied next to the program. On Windows, `-p:CamWallOnnxRuntime=openvino` takes
+Intel's package from NuGet and needs nothing else (about 130 MB of OpenVINO libraries). With OpenVINO, the chosen
+Intel GPU is OpenVINO's `GPU.0` (integrated) or `GPU.1` and on (discrete, in PCI order); with any other GPU chosen,
+OpenVINO picks its own device (`AUTO`). MIGraphX takes AMD GPUs in PCI order. These builds have been checked on
+Windows (OpenVINO on an Intel integrated GPU), not yet on Linux.
+
 **Detection of the GPUs** doesn't depend on ONNX Runtime, so the Hardware page can say why a GPU is unused. Windows:
 DXGI (name, vendor, dedicated memory, driver version; the adapter number is DirectML's `device_id`), skipping software
-adapters and virtual displays. Linux: `/sys/bus/pci`, `lspci`, `/dev/dri` render nodes, `/proc/driver/nvidia` and
-`nvidia-smi`. macOS: `system_profiler SPDisplaysDataType`. For NVIDIA GPUs it also notes whether the CUDA driver is
-installed.
+adapters and virtual displays. Linux: `/sys/bus/pci` (every display class: VGA, 3D and "Display controller", which
+is how an AMD APU passed through to a virtual machine shows), `lspci`, `/dev/dri` render nodes, `/proc/driver/nvidia`
+and `nvidia-smi`. macOS: `system_profiler SPDisplaysDataType`. For NVIDIA GPUs it also notes whether the CUDA driver
+is installed.
+
+**Integrated GPUs on Linux.** An AMD APU's VRAM is only the BIOS carve-out (often 512 MB to 4 GB), so the size alone
+doesn't tell. A GPU is taken as integrated when it is a known AMD APU (Strix Halo, Strix Point, Krackan, Phoenix,
+Hawk Point, Rembrandt, Raphael, Renoir, Van Gogh and others, by PCI device id), when its VRAM is under 1.5 GB, or
+when amdgpu shows a small carve-out (16 GB or less) with a GTT at least 4 times larger and no memory chips of its own
+(no `mem_info_vram_vendor`). Intel GPUs are integrated unless their device id is a discrete one (DG1, Arc A, Arc B
+and Arc Pro, Flex, Ponte Vecchio). The shared memory (amdgpu's GTT) is shown next to the carve-out.
 
 **Choosing a GPU** (`"gpu"` in `config.json`, or `CAMWALL_AI_GPU`, which wins): `auto` (default), an adapter number
 as the Hardware page lists it (`"1"`), part of a name (`"nvidia"`, `"intel"`, `"arc"`), or `off` (the models run on
 the CPU). Admins can change it on the Hardware page. It is saved in `config.json` and applies after a restart; the
-page offers **Restart now**, as the web port setting does. On Linux with several NVIDIA GPUs the CUDA device number
-follows `nvidia-smi`'s order; set `CUDA_DEVICE_ORDER=PCI_BUS_ID` for the service if they differ.
+page offers **Restart now**, as the web port setting does.
+
+`auto` takes a discrete GPU before an integrated one, then the one with the most **free** memory when it starts
+(Windows: the *GPU Adapter Memory* performance counters, every program; NVIDIA elsewhere: `nvidia-smi`; AMD on
+Linux: `mem_info_vram_used`), so a card that another program (a language or video model server) mostly fills isn't
+picked when an idle one is there. **Leave out of automatic** (`"gpuExclude"` in `config.json`, a list of adapter
+numbers or parts of names, or `CAMWALL_AI_GPU_EXCLUDE="1,RTX 4070"`, which wins) keeps GPUs out of `auto` and name
+choices, for a card on a slow link or one kept for something else; a GPU chosen by number is used anyway.
+
+CUDA device numbers follow PCI bus order (CamWall AI sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` unless it is already set), as
+`nvidia-smi` does; on Windows each DXGI adapter is matched to `nvidia-smi` by its PCI address. **Hardware decoding**
+uses the same GPU as the models where ffmpeg can be told which: `-hwaccel_device` with the CUDA device number (cuda),
+the DXGI adapter number (d3d11va) or the render node (vaapi). QSV and the others keep ffmpeg's default device, and the
+log says so. If decoding on the chosen device fails its test, the default device is used.
 
 **The Hardware page's GPU table** lists each GPU: its name, vendor, memory and driver, what CamWall AI uses it for
 (detection, pose, face models), or why it doesn't use it. For example: *not used: CamWall AI uses #1 NVIDIA GeForce
@@ -143,7 +193,10 @@ detection; this GPU runs pose*. It also shows the load:
 - *CamWall AI load*: milliseconds of model runs a second, per model (hover for the breakdown). The models run side by
   side, so this can pass 1000.
 - On Windows, from the *GPU Engine* performance counters: how busy the GPU is for CamWall AI alone and for every
-  program, and the GPU memory in use. On Linux: `nvidia-smi` for NVIDIA and `gpu_busy_percent` for AMD.
+  program, and the GPU memory in use and free. On Linux: `nvidia-smi` for NVIDIA, and for AMD `gpu_busy_percent` and
+  the VRAM and GTT in use. `gpu_busy_percent` sometimes reads 100% all the time (seen on an APU passed through to a
+  virtual machine); a reading that stays at exactly 100% for a minute, or one that can't be read, shows as *unknown*
+  with the reason, not as 100%.
 
 **Measured** on a laptop with an NVIDIA RTX 5070 Ti Laptop GPU (12 GB, driver 621.40), an Intel Arc integrated GPU
 and a 24-thread Core Ultra 9 275HX, DirectML with ONNX Runtime 1.24, after the fix that stops model threads spinning
@@ -201,9 +254,17 @@ For each camera, the AI uses the first source that works:
 2. CamWall's relay (CamWall's existing camera connection)
 3. the camera directly (RTSP)
 
-If a source stops delivering for 10 seconds, the AI moves to the next one. When a better source comes back, it
-switches back at a quiet moment, with no event open, or after 10 minutes at the latest. The AI's Status page shows
-each camera's source.
+If a source that was working stops delivering for 25 seconds (10 seconds after its first 15 if it never delivered),
+the AI moves to the next one; meanwhile the decoder reconnects, so a relay that restarts in a few seconds (answering
+503 meanwhile) doesn't move the camera. A source that failed isn't tried again for 3 minutes, then 6, 12 and up to 30
+minutes if it keeps failing (forgotten once the camera has run on a source for 10 minutes). When a better source is
+back, the AI switches back at a quiet moment, with no event open, or after 10 minutes at the latest. A repeated
+decoder error is logged once, then every 5 minutes with a count. The AI's Status page shows each camera's source.
+
+**Hardware decoding problems.** If hardware decoding fails for a camera (NVDEC runs out of decode surfaces, which
+ffmpeg warns about as "requires 37 decode surfaces, exceeding the hardware limit of 32" for some streams, or the
+decoder reports hardware errors), that camera switches to software decoding until CamWall AI restarts, and the log
+says so. Ordinary damaged-stream errors don't count, unless NVDEC has warned about its surfaces.
 
 **Which stream it detects on.** Each camera's profile has a **Detect on** choice:
 - **Sub-stream** (the default): cheaper to decode, and enough for people at normal distances.
@@ -495,6 +556,7 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 | `backend` | `auto` | `auto`, `memryx`, `onnx` or `onnx-cpu` (`--backend` wins) |
 | `pose` | `auto` | [body pose](#body-pose): `auto`, `memryx`, `onnx`, `onnx-cpu` or `off` (`CAMWALL_AI_POSE` wins) |
 | `gpu` | `auto` | [the GPU for the ONNX models](#gpus): `auto`, an adapter number, part of a name, or `off` (`CAMWALL_AI_GPU` wins) |
+| `gpuExclude` | none | GPUs (adapter numbers or parts of names) that `auto` never picks (`CAMWALL_AI_GPU_EXCLUDE` wins) |
 | `ffmpeg` | found on the PATH | path to ffmpeg |
 | `defaultProfile` | `event_space` | profile for new cameras (`event_space` or `restroom_area`) |
 | `analyseNewCameras` | true | analyse cameras as CamWall adds them |

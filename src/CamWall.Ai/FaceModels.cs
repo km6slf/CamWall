@@ -81,7 +81,7 @@ namespace CamWall.Ai
         public static FaceModels TryLoad(Action<string> log, out string note)
         {
             string d = Models.Find(DetectorFile), r = Models.Find(RecognizerFile);
-            if (d == null || r == null) { note = "face models missing (models/" + DetectorFile + ", models/" + RecognizerFile + "): run tools/get-models"; log("face watch: " + note); return null; }
+            if (d == null || r == null) { note = "face models missing (models/" + DetectorFile + ", models/" + RecognizerFile + "): " + Models.Help; log("face watch: " + note); return null; }
             try { var m = new FaceModels(d, r, true, log); note = m.Note; log("face watch: " + note); return m; }
             catch (Exception e) when (!Gpus.Off) { log("face watch: face models failed on the GPU (" + e.Message + "), trying the CPU"); Gpus.Failed("face", e.Message); }
             catch (Exception e) { note = "face models failed to load: " + e.Message; log("face watch: " + note); return null; }

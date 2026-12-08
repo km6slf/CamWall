@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 
 namespace CamWall.Ai
 {
@@ -176,6 +177,9 @@ namespace CamWall.Ai
         {
             RunRules();
             RunHelpers(outDir);
+            RunGpus();
+            RunSearch();
+            RunSources();
             int w0 = 0, w1 = 0, w2 = 0, w3 = 0;
             foreach (var r in rows) { w0 = Math.Max(w0, r[0].Length); w1 = Math.Max(w1, r[1].Length); w2 = Math.Max(w2, r[2].Length); w3 = Math.Max(w3, r[3].Length); }
             Console.WriteLine("| " + "Rule".PadRight(w0) + " | " + "Scenario".PadRight(w1) + " | " + "Expected".PadRight(w2) + " | " + "Got".PadRight(w3) + " | Result |");
@@ -564,6 +568,153 @@ namespace CamWall.Ai
             bool ptOk = pts.Count == 3 && Math.Abs(Convert.ToDouble(((Dictionary<string, object>)pts[2])["y"]) - 0.9) < 1e-9 && Math.Abs(Convert.ToDouble(((Dictionary<string, object>)pts2[0])["x"]) - 0.1) < 1e-9;
             Check("Scene zones", "points in thousandths and in fractions", "both 0..1", ptOk ? "both 0..1" : "wrong", ptOk);
         }
+
+        // ---- GPUs: a fake Linux sysfs tree (an AMD APU passed through to a VM, a discrete AMD card, Intel iGPU and Arc)
+        // PCI addresses have colons, which Windows doesn't allow in folder names
+        static string Pci(string root, string addr) { return System.IO.Path.Combine(root, OperatingSystem.IsWindows() ? addr.Replace(':', '-') : addr); }
+
+        static void Sys(string dir, params string[] kv)
+        {
+            Directory.CreateDirectory(dir);
+            for (int i = 0; i + 1 < kv.Length; i += 2) File.WriteAllText(System.IO.Path.Combine(dir, kv[i]), kv[i + 1] + "\n");
+        }
+
+        static void RunGpus()
+        {
+            string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "camwall-selftest-sysfs-" + Environment.ProcessId);
+            try
+            {
+                const long G = 1024L * 1024 * 1024;
+                string apu = Pci(root, "0000:00:10.0"), dgpu = Pci(root, "0000:03:00.0"),
+                       unknownApu = Pci(root, "0000:04:00.0"), igpu = Pci(root, "0000:00:02.0"),
+                       arc = Pci(root, "0000:05:00.0"), nic = Pci(root, "0000:06:00.0");
+                Sys(apu, "class", "0x038000", "vendor", "0x1002", "device", "0x1586", "mem_info_vram_total", (4 * G).ToString(), "mem_info_gtt_total", (50 * G).ToString());
+                Sys(dgpu, "class", "0x030000", "vendor", "0x1002", "device", "0x744c", "mem_info_vram_total", (24 * G).ToString(), "mem_info_gtt_total", (48 * G).ToString(), "mem_info_vram_vendor", "samsung");
+                Sys(unknownApu, "class", "0x030000", "vendor", "0x1002", "device", "0x1999", "mem_info_vram_total", (2 * G).ToString(), "mem_info_gtt_total", (30 * G).ToString());
+                Sys(igpu, "class", "0x030000", "vendor", "0x8086", "device", "0x7d55");
+                Sys(arc, "class", "0x030000", "vendor", "0x8086", "device", "0xe211");
+                Sys(nic, "class", "0x020000", "vendor", "0x8086", "device", "0x125c");
+                var a = Gpus.ReadPciDevice(apu, 0, null);
+                bool apuOk = a != null && a.Integrated && Gpus.Mb(a.Memory) == 4096 && Gpus.Mb(a.Shared) == 50 * 1024;
+                Check("GPU (Linux)", "AMD APU passed through as class 0x0380, 4 GB carve-out, 50 GB GTT", "integrated, 4096 + 51200 MB",
+                    a == null ? "not found" : (a.Integrated ? "integrated" : "discrete") + ", " + Gpus.Mb(a.Memory) + " + " + Gpus.Mb(a.Shared) + " MB", apuOk);
+                var d = Gpus.ReadPciDevice(dgpu, 1, null); var u = Gpus.ReadPciDevice(unknownApu, 2, null);
+                Check("GPU (Linux)", "discrete Radeon (24 GB, own memory) / unknown AMD with 2 GB VRAM, 30 GB GTT", "discrete / integrated",
+                    (d != null && !d.Integrated ? "discrete" : "wrong") + " / " + (u != null && u.Integrated ? "integrated" : "wrong"), d != null && !d.Integrated && u != null && u.Integrated);
+                var i = Gpus.ReadPciDevice(igpu, 3, null); var b = Gpus.ReadPciDevice(arc, 4, null);
+                bool notGpu = Gpus.ReadPciDevice(nic, 5, null) == null;
+                Check("GPU (Linux)", "Intel Meteor Lake iGPU / Arc Pro B60 (no lspci names) / a network card", "integrated / discrete / skipped",
+                    (i != null && i.Integrated ? "integrated" : "wrong") + " / " + (b != null && !b.Integrated ? "discrete" : "wrong") + " / " + (notGpu ? "skipped" : "listed"),
+                    i != null && i.Integrated && b != null && !b.Integrated && notGpu);
+                Check("GPU (OpenVINO)", "device for the Arc next to an Intel iGPU / for the iGPU", "GPU.1 / GPU.0",
+                    Gpus.OpenVinoDevice(b, new List<GpuInfo> { i, b }) + " / " + Gpus.OpenVinoDevice(i, new List<GpuInfo> { i, b }),
+                    Gpus.OpenVinoDevice(b, new List<GpuInfo> { i, b }) == "GPU.1" && Gpus.OpenVinoDevice(i, new List<GpuInfo> { i, b }) == "GPU.0");
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+
+            // gpu_busy_percent: a normal reading, unreadable, out of range, and 100% that never moves
+            var t = new GpuStatus.BusyTrack(); string note;
+            double? v1 = GpuStatus.AmdBusy("37", t, 0, out note);
+            double? v2 = GpuStatus.AmdBusy(null, t, 1000, out note);
+            double? v3 = GpuStatus.AmdBusy("255", t, 2000, out note);
+            var t2 = new GpuStatus.BusyTrack();
+            double? s0 = GpuStatus.AmdBusy("100", t2, 0, out note), s1 = GpuStatus.AmdBusy("100", t2, 30000, out note), s2 = GpuStatus.AmdBusy("100", t2, GpuStatus.StuckMs + 1000, out note);
+            double? s3 = GpuStatus.AmdBusy("42", t2, GpuStatus.StuckMs + 2000, out note);
+            Func<double?, string> f = x => x == null ? "unknown" : x.Value.ToString(CultureInfo.InvariantCulture);
+            Check("GPU busy (amdgpu)", "37 / unreadable / 255 / 100 at 0 s, 30 s, 61 s / then 42", "37,unknown,unknown,100,100,unknown,42",
+                string.Join(",", new[] { v1, v2, v3, s0, s1, s2, s3 }.Select2(f)), string.Join(",", new[] { v1, v2, v3, s0, s1, s2, s3 }.Select2(f)) == "37,unknown,unknown,100,100,unknown,42");
+
+            // automatic choice: free memory, and GPUs kept out of it
+            const long GB = 1024L * 1024 * 1024;
+            var l = new List<GpuInfo> {
+                new GpuInfo { Index = 0, Name = "NVIDIA GeForce RTX 4070", VendorId = Gpus.Nvidia, Memory = 12 * GB, Used = 1 * GB },
+                new GpuInfo { Index = 1, Name = "NVIDIA GeForce RTX 5060 Ti", VendorId = Gpus.Nvidia, Memory = 16 * GB, Used = 0 },
+                new GpuInfo { Index = 2, Name = "NVIDIA GeForce RTX 5060 Ti", VendorId = Gpus.Nvidia, Memory = 16 * GB, Used = 11 * GB + GB / 2 },
+                new GpuInfo { Index = 3, Name = "AMD Radeon 8060S", VendorId = Gpus.Amd, Memory = 4 * GB, Shared = 50 * GB, Integrated = true } };
+            string why;
+            var c1 = Gpus.Choose(l, "auto", out why);
+            var c2 = Gpus.Choose(l, "auto", out why, new List<string> { "1" });
+            var c3 = Gpus.Choose(l, "1", out why, new List<string> { "1" });
+            var c4 = Gpus.Choose(l, "auto", out why, Gpus.ParseExclude(new List<object> { "RTX", 3L }));
+            Check("GPU choice", "auto: 16 GB free / 11 GB free / 11.5 of 16 GB used; then #1 excluded; #1 by number; all excluded", "#1, #0, #1, none",
+                (c1 == null ? "none" : "#" + c1.Index) + ", " + (c2 == null ? "none" : "#" + c2.Index) + ", " + (c3 == null ? "none" : "#" + c3.Index) + ", " + (c4 == null ? "none" : "#" + c4.Index),
+                c1 != null && c1.Index == 1 && c2 != null && c2.Index == 0 && c3 != null && c3.Index == 1 && c4 == null);
+        }
+
+        // ---- search: query words, the attribute filter and SigLIP, colour leakage
+        static VecIndex.Entry Crop(string id, string upper, string lower, double hat, double bag, int upperBin, int lowerBin)
+        {
+            var h = new float[Attributes.Regions * Attributes.Bins];
+            h[1 * Attributes.Bins + upperBin] = 1; h[2 * Attributes.Bins + lowerBin] = 1;
+            return new VecIndex.Entry { Id = id, Track = "t" + id, Label = "person", Upper = upper, Lower = lower, Hat = hat, Bag = bag, Hist = h };
+        }
+
+        static void RunSearch()
+        {
+            var cams = new List<(string, string)>(); var zones = new List<string>(); var now = new DateTime(2026, 12, 7, 12, 0, 0);
+            var q1 = QueryParser.Parse("teal top", now, cams, zones);
+            Check("Search words", "\"teal top\": no hard colour, prefers green/blue", "upper -, near green,blue",
+                "upper " + (q1.Upper ?? "-") + ", near " + string.Join(",", q1.UpperNear), q1.Upper == null && q1.UpperNear.Contains("green") && q1.UpperNear.Contains("blue"));
+            var q2 = QueryParser.Parse("backpack", now, cams, zones);
+            Check("Search words", "\"backpack\": text prompt", "a person carrying a backpack", q2.Prompt, q2.Prompt == "a photo of a person carrying a backpack" && q2.Bag == true);
+            var q3 = QueryParser.Parse("man in a red jacket and navy pants", now, cams, zones);
+            Check("Search words", "\"red jacket and navy pants\"", "upper red, lower near blue,black", "upper " + q3.Upper + ", lower near " + string.Join(",", q3.LowerNear),
+                q3.Upper == "red" && q3.Lower == null && q3.LowerNear.Count == 2 && q3.LowerNear[0] == "blue");
+
+            // 20 people; SigLIP likes #0 best, but its top was counted blue; the filter asks for green
+            int blue = Array.IndexOf(Attributes.Colours, "blue"), green = Array.IndexOf(Attributes.Colours, "green"), grey = Array.IndexOf(Attributes.Colours, "grey");
+            var cands = new List<VecIndex.Entry>(); var sims = new double[20];
+            for (int k = 0; k < 20; k++) { cands.Add(k == 0 ? Crop("0", "blue", "grey", 0, 0, blue, grey) : Crop(k.ToString(), k < 5 ? "green" : "grey", "grey", 0, k == 7 ? 0.9 : 0.1, k < 5 ? green : grey, grey)); sims[k] = 0.12 - k * 0.002; }
+            var green1 = QueryParser.Parse("green top", now, cams, zones);
+            int n;
+            var r1 = SearchService.Rank(cands, sims, green1, 60, out n);
+            bool kept = r1.Exists(x => x.e.Id == "0"), cut = !r1.Exists(x => x.e.Id == "19");
+            Check("Search filter", "\"green top\": SigLIP's best (pixels said blue) / a grey top ranked last", "kept / filtered", (kept ? "kept" : "filtered") + " / " + (cut ? "filtered" : "kept"), kept && cut);
+            var r2 = SearchService.Rank(cands, sims, q1, 60, out n);
+            Check("Search filter", "\"teal top\": nothing filtered, best SigLIP match first", "20 kept, #0 first", n + " kept, #" + r2.OrderByDescending(x => x.score).First().e.Id + " first",
+                n == 20 && r2.OrderByDescending(x => x.score).First().e.Id == "0");
+            var r3 = SearchService.Rank(cands, sims, q2, 60, out n);
+            var top3 = r3.OrderByDescending(x => x.score).First();
+            Check("Search filter", "\"backpack\": a high bag score doesn't outrank much better text similarity", "#0 first, 20 kept", "#" + top3.e.Id + " first, " + n + " kept", top3.e.Id == "0" && n == 20);
+
+            // lower-body colour: SigLIP (whole crop) says red because of a red top; the leg pixels are blue
+            var hist = new float[Attributes.Regions * Attributes.Bins];
+            int red = Array.IndexOf(Attributes.Colours, "red");
+            hist[1 * Attributes.Bins + red] = 0.8f; hist[1 * Attributes.Bins + grey] = 0.2f;
+            hist[2 * Attributes.Bins + blue] = 0.55f; hist[2 * Attributes.Bins + grey] = 0.45f;
+            var zs = new double[Attributes.Bins]; zs[red] = 0.9; zs[blue] = 0.05; zs[grey] = 0.05;
+            double share;
+            string lowerColour = Attributes.Colours[SearchService.Combine(hist, 2, zs, out share)];
+            Check("Clothing colour", "red top, blue jeans; SigLIP's lower vote says red", "lower blue", "lower " + lowerColour, lowerColour == "blue");
+        }
+
+        // ---- video sources: failover grace, hold-off, hardware decoding errors, the models folder
+        static void RunSources()
+        {
+            bool shortGap = !Pipeline.SourceFailed(500, 100000, 0, 100000 + 12000);
+            bool longGap = Pipeline.SourceFailed(500, 100000, 0, 100000 + 26000);
+            bool never = Pipeline.SourceFailed(0, 0, 100000, 100000 + 26000);
+            Check("Source failover", "12 s without frames / 26 s / never delivered after 26 s", "stay / switch / switch",
+                (shortGap ? "stay" : "switch") + " / " + (longGap ? "switch" : "stay") + " / " + (never ? "switch" : "stay"), shortGap && longGap && never);
+            Check("Source failover", "hold-off after 1, 2, 3 and 9 failures (minutes)", "3, 6, 12, 30",
+                Pipeline.HoldOff(1) / 60000 + ", " + Pipeline.HoldOff(2) / 60000 + ", " + Pipeline.HoldOff(3) / 60000 + ", " + Pipeline.HoldOff(9) / 60000,
+                Pipeline.HoldOff(1) == 180000 && Pipeline.HoldOff(2) == 360000 && Pipeline.HoldOff(3) == 720000 && Pipeline.HoldOff(9) == 1800000);
+            int a = Ffmpeg.HwErrorLine("[h264 @ 0x1] No decoder surfaces left"), b = Ffmpeg.HwErrorLine("[h264 @ 0x1] error while decoding MB 3 4"),
+                c = Ffmpeg.HwErrorLine("[rtsp @ 0x1] method DESCRIBE failed: 503 Service Unavailable");
+            Check("Hardware decoding", "out of surfaces / damaged stream / relay 503", "2, 1, 0", a + ", " + b + ", " + c, a == 2 && b == 1 && c == 0);
+            string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "camwall-selftest-src-" + Environment.ProcessId);
+            try
+            {
+                string proj = System.IO.Path.Combine(root, "src", "CamWall.Ai"), bin = System.IO.Path.Combine(proj, "bin", "Release", "net10.0");
+                Directory.CreateDirectory(bin); File.WriteAllText(System.IO.Path.Combine(proj, "CamWall.Ai.csproj"), "<Project />");
+                string found = Models.SourceModels(bin), none = Models.SourceModels(System.IO.Path.GetTempPath());
+                bool ok = found == System.IO.Path.Combine(proj, "models") && none == null;
+                Check("Models folder", "run from bin/Release/net10.0 / from elsewhere", "src/CamWall.Ai/models / none", (found != null ? "found" : "none") + " / " + (none ?? "none"), ok);
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        static List<string> Select2<T>(this T[] a, Func<T, string> f) { var l = new List<string>(); foreach (var x in a) l.Add(f(x)); return l; }
 
         static List<string> Select2(this string[] a, Func<string, string> f) { var l = new List<string>(); foreach (var x in a) l.Add(f(x)); return l; }
     }

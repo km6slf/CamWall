@@ -103,7 +103,10 @@ namespace CamWall.Ai
             Models.Init(home, appDir);
             Ffmpeg.Init(Cfg(a.config, "ffmpeg"), appDir, a.S.DataDir, a.Log);
             string poseChoice = Environment.GetEnvironmentVariable("CAMWALL_AI_POSE") ?? Cfg(a.config, "pose") ?? "auto";
-            Gpus.Configure(Cfg(a.config, "gpu"), a.Log);   // before any ONNX session: they all use the chosen GPU
+            Gpus.UsageProbe = GpuStatus.FillUsed;
+            object gpuEx; a.config.TryGetValue("gpuExclude", out gpuEx);
+            Gpus.Configure(Cfg(a.config, "gpu"), a.Log, Gpus.ParseExclude(gpuEx));   // before any ONNX session: they all use the chosen GPU
+            Ffmpeg.UseChosenGpu(a.Log);   // hardware decoding on the same GPU
             a.Backend = Backends.Create(backendChoice ?? Cfg(a.config, "backend"), a.Log, a.backendNotes, poseChoice);
             if (a.Backend == null) a.Log("no detector is available: " + string.Join("; ", a.backendNotes) + ". The service runs, but analyses nothing.");
             else { a.Queue = new InferenceQueue(a.Backend) { Log = a.Log }; a.Scheduler = new Scheduler(a.Queue); }

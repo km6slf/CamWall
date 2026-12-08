@@ -383,7 +383,7 @@ namespace CamWall.Ai
             if (s.model == null)
             {
                 string f = Models.Find(RtmPose.OnnxFile);
-                if (f == null) notes.Add("no pose model (models/" + RtmPose.OnnxFile + "): run tools/get-models; the pose rules stay off");
+                if (f == null) notes.Add("no pose model (models/" + RtmPose.OnnxFile + "): " + Models.Help + "; the pose rules stay off");
                 else
                     try { s.model = new OnnxPoseModel(f, choice != "onnx-cpu", log); }
                     catch (Exception e) { notes.Add("ONNX: " + e.Message); log("pose: ONNX Runtime failed: " + e.Message); }

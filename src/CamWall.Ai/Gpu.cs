@@ -7,7 +7,10 @@
 //            Win32_VideoController shows). Software adapters (Microsoft Basic Render Driver) are skipped.
 //   Linux:   /sys/bus/pci/devices (display controllers: vendor, device, kernel driver), lspci for names when present,
 //            /dev/dri render nodes, /proc/driver/nvidia and nvidia-smi (name, memory, driver, CUDA device order),
-//            amdgpu's mem_info_vram_total.
+//            amdgpu's mem_info_vram_total and mem_info_gtt_total (an APU's VRAM is only its carve-out; the GTT is the
+//            system memory it shares), integrated GPUs by device id and memory (LinuxIntegrated).
+// "auto" prefers a discrete GPU with the most free memory (Used: GpuStatus.FillUsed, nvidia-smi); "gpuExclude" keeps
+// GPUs out of it.
 //   macOS:   system_profiler SPDisplaysDataType.
 //
 // The choice (config.json "gpu", or CAMWALL_AI_GPU): "auto" (default: the discrete GPU with the most memory), an
@@ -41,7 +44,11 @@ namespace CamWall.Ai
         public string Name = "", Vendor = "", Driver = "", Source = "", Pci = "", Luid = "", Node = "", KernelDriver = "";
         public int VendorId, DeviceId;
         public long Memory, Shared;    // bytes: dedicated video memory, shared system memory (0: unknown)
+        public long Used = -1;         // bytes of dedicated memory in use by every program when last measured (-1: unknown)
         public bool Integrated;
+
+        // dedicated memory free when last measured, or -1
+        public long Free { get { return Memory > 0 && Used >= 0 ? Math.Max(0, Memory - Used) : -1; } }
 
         public string Label { get { return "#" + Index + " " + Name; } }
     }
@@ -60,6 +67,11 @@ namespace CamWall.Ai
         public static string SettingFrom = "default"; // default | config.json | CAMWALL_AI_GPU
         public static GpuInfo Chosen;                 // null: none (off, none found, or no match)
         public static string ChoiceNote = "";
+        public static List<string> Exclude = new List<string>();   // config.json "gpuExclude" / CAMWALL_AI_GPU_EXCLUDE: kept out of "auto"
+        public static string ExcludeFrom = "default";
+        // fills GpuInfo.Used where the program can measure it (GpuStatus.cs: Windows performance counters, amdgpu);
+        // nvidia-smi fills the rest for NVIDIA GPUs
+        public static Action<List<GpuInfo>> UsageProbe;
         public static bool Off { get { return Setting == "off"; } }
 
         public const int Nvidia = 0x10DE, Amd = 0x1002, Intel = 0x8086, Microsoft = 0x1414, Apple = 0x106B;
@@ -119,21 +131,30 @@ namespace CamWall.Ai
         }
 
         // ---- the choice
-        public static void Configure(string configValue, Action<string> log)
+        public static void Configure(string configValue, Action<string> log, List<string> exclude = null)
         {
             string env = Environment.GetEnvironmentVariable("CAMWALL_AI_GPU");
             string v = !string.IsNullOrWhiteSpace(env) ? env : configValue;
             SettingFrom = !string.IsNullOrWhiteSpace(env) ? "CAMWALL_AI_GPU" : !string.IsNullOrWhiteSpace(configValue) ? "config.json" : "default";
             Setting = Normalise(v);
+            string envEx = Environment.GetEnvironmentVariable("CAMWALL_AI_GPU_EXCLUDE");
+            if (!string.IsNullOrWhiteSpace(envEx)) { Exclude = ParseExclude(envEx); ExcludeFrom = "CAMWALL_AI_GPU_EXCLUDE"; }
+            else { Exclude = exclude ?? new List<string>(); ExcludeFrom = Exclude.Count > 0 ? "config.json" : "default"; }
+            // CUDA numbers devices fastest first unless told otherwise; nvidia-smi (and so CudaIndex) uses PCI bus order.
+            // ONNX Runtime's CUDA provider and ffmpeg (it inherits this) then agree on which card is which.
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CUDA_DEVICE_ORDER"))) Environment.SetEnvironmentVariable("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
             var all = All;
+            MeasureUsage(all);
             string why;
-            Chosen = Choose(all, Setting, out why);
+            Chosen = Choose(all, Setting, out why, Exclude);
             ChoiceNote = why;
             if (log == null) return;
             if (all.Count == 0) log("gpu: none found" + (DetectNote != "" ? " (" + DetectNote + ")" : ""));
             foreach (var g in all)
-                log("gpu: " + g.Label + " (" + g.Vendor + (g.Memory > 0 ? ", " + Mb(g.Memory) + " MB" : "") + (g.Integrated ? ", integrated" : "") +
-                    (g.Driver != "" ? ", driver " + g.Driver : "") + ", " + g.Source + ")");
+                log("gpu: " + g.Label + " (" + g.Vendor + (g.Memory > 0 ? ", " + Mb(g.Memory) + " MB" : "") + (g.Free >= 0 ? ", " + Mb(g.Free) + " MB free" : "") +
+                    (g.Shared > 0 && g.Integrated ? ", " + Mb(g.Shared) + " MB shared" : "") + (g.Integrated ? ", integrated" : "") +
+                    (g.Driver != "" ? ", driver " + g.Driver : "") + (g.Pci != "" ? ", PCI " + g.Pci : "") + (g.CudaIndex >= 0 ? ", CUDA " + g.CudaIndex : "") +
+                    (IsExcluded(g, Exclude) ? ", excluded from auto" : "") + ", " + g.Source + ")");
             log("gpu: setting \"" + Setting + "\" (" + SettingFrom + "): " + (Chosen == null ? "no GPU" : "using " + Chosen.Label) + (why != "" ? " - " + why : "") +
                 "; ONNX Runtime providers: " + string.Join(", ", Providers));
         }
@@ -147,12 +168,14 @@ namespace CamWall.Ai
             return v;
         }
 
-        // The GPU a setting picks. why: a note when the setting couldn't be followed as written.
-        public static GpuInfo Choose(List<GpuInfo> all, string setting, out string why)
+        // The GPU a setting picks. why: a note when the setting couldn't be followed as written. exclude: GPUs (numbers
+        // or parts of names) that an automatic or name choice skips; a GPU chosen by number is used anyway.
+        public static GpuInfo Choose(List<GpuInfo> all, string setting, out string why, List<string> exclude = null)
         {
             why = "";
             if (setting == "off") return null;
             if (all.Count == 0) { why = "no GPU found"; return null; }
+            var allowed = all.Where(g => !IsExcluded(g, exclude)).ToList();
             if (setting != "auto")
             {
                 int n;
@@ -164,23 +187,69 @@ namespace CamWall.Ai
                 }
                 else
                 {
-                    var m = all.Where(x => x.Name.IndexOf(setting, StringComparison.OrdinalIgnoreCase) >= 0 || x.Vendor.Equals(setting, StringComparison.OrdinalIgnoreCase)).ToList();
+                    var m = allowed.Where(x => x.Name.IndexOf(setting, StringComparison.OrdinalIgnoreCase) >= 0 || x.Vendor.Equals(setting, StringComparison.OrdinalIgnoreCase)).ToList();
                     if (m.Count > 0) return Best(m);
                     why = "no GPU matches \"" + setting + "\"; chose automatically";
                 }
             }
-            return Best(all);
+            if (allowed.Count == 0) { why = (why == "" ? "" : why + "; ") + "every GPU is excluded from the automatic choice"; return null; }
+            return Best(allowed);
         }
 
-        // discrete before integrated, then the most dedicated memory, then NVIDIA, AMD, Intel, then the lowest index
+        public static bool IsExcluded(GpuInfo g, List<string> exclude)
+        {
+            if (exclude == null) return false;
+            foreach (var x in exclude)
+            {
+                string e = (x ?? "").Trim().TrimStart('#');
+                if (e == "") continue;
+                int n;
+                if (int.TryParse(e, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) { if (g.Index == n) return true; }
+                else if (g.Name.IndexOf(e, StringComparison.OrdinalIgnoreCase) >= 0 || (g.Pci != "" && g.Pci.EndsWith(e, StringComparison.OrdinalIgnoreCase))) return true;
+            }
+            return false;
+        }
+
+        // "1, 2" or ["1", "RTX 4070"] (config.json) -> list
+        public static List<string> ParseExclude(object v)
+        {
+            var l = new List<string>();
+            if (v == null) return l;
+            if (v is string) { foreach (var p in ((string)v).Split(',', ';')) if (p.Trim() != "") l.Add(p.Trim()); return l; }
+            if (v is System.Collections.IEnumerable)
+                foreach (var o in (System.Collections.IEnumerable)v) { string t = Convert.ToString(o, CultureInfo.InvariantCulture); if (!string.IsNullOrWhiteSpace(t)) l.Add(t.Trim()); }
+            else l.Add(Convert.ToString(v, CultureInfo.InvariantCulture));
+            return l;
+        }
+
+        // Discrete before integrated, then the most free dedicated memory (another program may hold most of a card;
+        // when it can't be measured, the card's size), then NVIDIA, AMD, Intel, then the lowest index.
         static GpuInfo Best(List<GpuInfo> l)
         {
-            return l.OrderBy(g => g.Integrated ? 1 : 0).ThenByDescending(g => g.Memory)
+            return l.OrderBy(g => g.Integrated ? 1 : 0).ThenByDescending(g => g.Free >= 0 ? g.Free : g.Memory).ThenByDescending(g => g.Memory)
                 .ThenBy(g => g.VendorId == Nvidia ? 0 : g.VendorId == Amd ? 1 : g.VendorId == Intel ? 2 : 3).ThenBy(g => g.Index).First();
         }
 
-        // ---- sessions: append the chosen GPU's execution provider. Returns the provider ("CUDA", "DirectML", "OpenVINO",
-        // "CoreML"), or null for the CPU. purpose: what the session is for ("detector", "pose", "face", ...).
+        // Memory in use per GPU now (all programs): the probe GpuStatus.cs sets, then nvidia-smi for NVIDIA cards.
+        public static void MeasureUsage(List<GpuInfo> all)
+        {
+            try { if (UsageProbe != null) UsageProbe(all); } catch { }
+            if (!all.Any(g => g.VendorId == Nvidia && g.Used < 0)) return;
+            string o = Run("nvidia-smi", "--query-gpu=index,memory.used,pci.bus_id --format=csv,noheader,nounits", 5000);
+            if (o == null) return;
+            foreach (var line in o.Split('\n'))
+            {
+                var p = line.Split(',').Select(x => x.Trim()).ToArray();
+                int ci; long mib;
+                if (p.Length < 3 || !int.TryParse(p[0], out ci) || !long.TryParse(p[1], out mib)) continue;
+                string bus = ShortPci(p[2]);
+                var g = all.FirstOrDefault(x => x.VendorId == Nvidia && x.Pci != "" && ShortPci(x.Pci) == bus) ?? all.FirstOrDefault(x => x.VendorId == Nvidia && x.Pci == "" && x.CudaIndex == ci);
+                if (g != null && g.Used < 0) g.Used = mib * 1024 * 1024;
+            }
+        }
+
+        // ---- sessions: append the chosen GPU's execution provider. Returns the provider ("CUDA", "DirectML", "MIGraphX",
+        // "OpenVINO", "CoreML"), or null for the CPU. purpose: what the session is for ("detector", "pose", "face", ...).
         public static string Append(SessionOptions so, List<string> available, Action<string> log, string purpose)
         {
             purpose = string.IsNullOrEmpty(purpose) ? "other" : purpose;
@@ -201,7 +270,18 @@ namespace CamWall.Ai
                     so.AppendExecutionProvider_DML(g != null ? g.Index : 0);
                     Record(purpose, "DirectML", g, null); return "DirectML";
                 }
-                if (available.Contains("OpenVINOExecutionProvider")) { so.AppendExecutionProvider_OpenVINO(g != null && g.VendorId == Intel ? "GPU" : "AUTO"); Record(purpose, "OpenVINO", g, null); return "OpenVINO"; }
+                if (available.Contains("MIGraphXExecutionProvider") && (g == null || g.VendorId == Amd))
+                {
+                    so.AppendExecutionProvider_MIGraphX(g != null ? AmdIndex(g) : 0);
+                    Record(purpose, "MIGraphX", g, null); return "MIGraphX";
+                }
+                if (available.Contains("OpenVINOExecutionProvider"))
+                {
+                    // provider options (the older call logs "Empty OV Config Map" for every session)
+                    try { so.AppendExecutionProvider("OpenVINO", new Dictionary<string, string> { { "device_type", OpenVinoDevice(g) } }); }
+                    catch (Exception) { so.AppendExecutionProvider_OpenVINO(OpenVinoDevice(g)); }
+                    Record(purpose, "OpenVINO", g, null); return "OpenVINO";
+                }
                 if (available.Contains("CoreMLExecutionProvider")) { so.AppendExecutionProvider_CoreML(); Record(purpose, "CoreML", g, null); return "CoreML"; }
             }
             catch (Exception e)
@@ -212,6 +292,24 @@ namespace CamWall.Ai
             }
             Record(purpose, "CPU", null, null);
             return null;
+        }
+
+        // OpenVINO's name for a GPU: GPU.0 is the integrated Intel GPU when there is one, then the discrete Intel GPUs
+        // in PCI order; "AUTO" when the chosen GPU isn't Intel (OpenVINO then picks its own)
+        public static string OpenVinoDevice(GpuInfo g) { return OpenVinoDevice(g, All); }
+        internal static string OpenVinoDevice(GpuInfo g, List<GpuInfo> all)
+        {
+            if (g == null || g.VendorId != Intel) return "AUTO";
+            var intel = all.Where(x => x.VendorId == Intel).OrderBy(x => x.Integrated ? 0 : 1).ThenBy(x => x.Pci, StringComparer.Ordinal).ThenBy(x => x.Index).ToList();
+            if (intel.Count <= 1) return "GPU";
+            return "GPU." + intel.IndexOf(g);
+        }
+
+        // ROCm/MIGraphX device number: AMD GPUs in PCI order
+        static int AmdIndex(GpuInfo g)
+        {
+            var amd = All.Where(x => x.VendorId == Amd).OrderBy(x => x.Pci, StringComparer.Ordinal).ThenBy(x => x.Index).ToList();
+            return Math.Max(0, amd.IndexOf(g));
         }
 
         // A session that asked for a GPU couldn't be made with it (and may have gone to the CPU).
@@ -292,20 +390,37 @@ namespace CamWall.Ai
         // D3DKMT_ADAPTERTYPE of an adapter, or -1 when the kernel interface doesn't answer
         static long AdapterType(uint luidLow, int luidHigh)
         {
+            var b = QueryKmt(luidLow, luidHigh, 15, 4);   // KMTQAITYPE_ADAPTERTYPE
+            return b == null ? -1 : BitConverter.ToUInt32(b, 0);
+        }
+
+        // the adapter's PCI address "bb:dd.f" (KMTQAITYPE_ADAPTERADDRESS: bus, device, function), or ""
+        static string AdapterAddress(uint luidLow, int luidHigh)
+        {
+            var b = QueryKmt(luidLow, luidHigh, 6, 12);
+            if (b == null) return "";
+            uint bus = BitConverter.ToUInt32(b, 0), dev = BitConverter.ToUInt32(b, 4), fn = BitConverter.ToUInt32(b, 8);
+            if (bus > 255 || dev > 31 || fn > 7) return "";
+            return bus.ToString("x2") + ":" + dev.ToString("x2") + "." + fn;
+        }
+
+        static byte[] QueryKmt(uint luidLow, int luidHigh, int type, int size)
+        {
             try
             {
                 var o = new OpenFromLuid { LuidLow = luidLow, LuidHigh = luidHigh };
-                if (D3DKMTOpenAdapterFromLuid(ref o) != 0) return -1;
-                IntPtr buf = Marshal.AllocHGlobal(4);
+                if (D3DKMTOpenAdapterFromLuid(ref o) != 0) return null;
+                IntPtr buf = Marshal.AllocHGlobal(size);
                 try
                 {
-                    Marshal.WriteInt32(buf, 0);
-                    var q = new QueryAdapterInfo { Handle = o.Handle, Type = 15, Data = buf, Size = 4 };   // KMTQAITYPE_ADAPTERTYPE
-                    return D3DKMTQueryAdapterInfo(ref q) == 0 ? (uint)Marshal.ReadInt32(buf) : -1;
+                    for (int i = 0; i < size; i++) Marshal.WriteByte(buf, i, 0);
+                    var q = new QueryAdapterInfo { Handle = o.Handle, Type = type, Data = buf, Size = (uint)size };
+                    if (D3DKMTQueryAdapterInfo(ref q) != 0) return null;
+                    var r = new byte[size]; Marshal.Copy(buf, r, 0, size); return r;
                 }
                 finally { Marshal.FreeHGlobal(buf); uint h = o.Handle; D3DKMTCloseAdapter(ref h); }
             }
-            catch { return -1; }
+            catch { return null; }
         }
 
         static T Method<T>(IntPtr obj, int slot) where T : Delegate
@@ -343,7 +458,8 @@ namespace CamWall.Ai
                         {
                             Index = (int)i, Name = (d.Description ?? "").Trim(), VendorId = (int)d.VendorId, DeviceId = (int)d.DeviceId,
                             Memory = (long)d.DedicatedVideoMemory.ToUInt64(), Shared = (long)d.SharedSystemMemory.ToUInt64(),
-                            Luid = "luid_0x" + d.LuidHigh.ToString("X8") + "_0x" + d.LuidLow.ToString("X8"), Source = "DXGI"
+                            Luid = "luid_0x" + d.LuidHigh.ToString("X8") + "_0x" + d.LuidLow.ToString("X8"), Source = "DXGI",
+                            Pci = AdapterAddress(d.LuidLow, d.LuidHigh)
                         };
                         g.Vendor = VendorName(g.VendorId);
                         // the user-mode driver version (IDXGIAdapter::CheckInterfaceSupport with IDXGIDevice's IID)
@@ -370,8 +486,16 @@ namespace CamWall.Ai
             if (l.Any(g => g.VendorId == Nvidia))
             {
                 bool cuda = File.Exists(Path.Combine(Environment.SystemDirectory, "nvcuda.dll"));
+                // CUDA device numbers (PCI bus order, see Configure) from nvidia-smi by PCI address; else DXGI's order
+                var smi = NvidiaSmi();
                 int ci = 0;
-                foreach (var g in l.Where(x => x.VendorId == Nvidia)) { g.CudaIndex = ci++; g.KernelDriver = cuda ? "CUDA driver installed" : "no CUDA driver (nvcuda.dll)"; }
+                foreach (var g in l.Where(x => x.VendorId == Nvidia))
+                {
+                    string[] row; int n;
+                    g.CudaIndex = g.Pci != "" && smi.TryGetValue(ShortPci(g.Pci), out row) && int.TryParse(row[0], out n) ? n : ci;
+                    ci++;
+                    g.KernelDriver = cuda ? "CUDA driver installed" : "no CUDA driver (nvcuda.dll)";
+                }
             }
             return l;
         }
@@ -495,19 +619,10 @@ namespace CamWall.Ai
                 {
                     try
                     {
-                        string cls = ReadTrim(Path.Combine(dir, "class"));
-                        if (cls == null || !cls.StartsWith("0x03")) continue;     // display controllers
-                        string addr = Path.GetFileName(dir);
-                        var g = new GpuInfo { Index = l.Count, Pci = addr, Source = "/sys/bus/pci" };
-                        g.VendorId = Hex(ReadTrim(Path.Combine(dir, "vendor"))); g.DeviceId = Hex(ReadTrim(Path.Combine(dir, "device")));
-                        g.Vendor = VendorName(g.VendorId);
-                        var drv = new DirectoryInfo(Path.Combine(dir, "driver"));
-                        if (drv.Exists && drv.LinkTarget != null) g.KernelDriver = Path.GetFileName(drv.LinkTarget);
-                        string name;
-                        g.Name = names.TryGetValue(ShortPci(addr), out name) ? name : g.Vendor + " GPU (device " + g.DeviceId.ToString("x4") + ")";
+                        var g = ReadPciDevice(dir, l.Count, names);
+                        if (g == null) continue;
+                        string addr = g.Pci;
                         string node; if (nodes.TryGetValue(addr, out node)) g.Node = node;
-                        string vram = ReadTrim(Path.Combine(dir, "mem_info_vram_total"));      // amdgpu
-                        long vb; if (vram != null && long.TryParse(vram, out vb)) g.Memory = vb;
                         if (g.VendorId == Nvidia)
                         {
                             string[] row;
@@ -527,7 +642,6 @@ namespace CamWall.Ai
                             if (g.Driver == "") g.Driver = nvVersion;
                         }
                         if (g.Driver == "" && g.KernelDriver != "") g.Driver = g.KernelDriver;
-                        g.Integrated = IntegratedGuess(g) || (g.VendorId == Amd && g.Memory > 0 && g.Memory < 1536L * 1024 * 1024);
                         l.Add(g);
                     }
                     catch { }
@@ -541,6 +655,64 @@ namespace CamWall.Ai
                     g.KernelDriver = (g.KernelDriver == "" ? "" : g.KernelDriver + ", ") + (cuda ? "CUDA driver installed" : "no CUDA driver (libcuda.so.1)");
             }
             return l;
+        }
+
+        // One PCI device folder (/sys/bus/pci/devices/<addr>, the same folder as /sys/class/drm/card*/device): a GPU,
+        // or null when it isn't a display controller. Every 0x03 class counts: 0x0300 VGA, 0x0302 3D, 0x0380 Display
+        // (an AMD APU passed through to a virtual machine shows as 0x0380). names: lspci names by short address.
+        internal static GpuInfo ReadPciDevice(string dir, int index, Dictionary<string, string> names)
+        {
+            string cls = ReadTrim(Path.Combine(dir, "class"));
+            if (!IsDisplayClass(cls)) return null;
+            string addr = Path.GetFileName(dir);
+            var g = new GpuInfo { Index = index, Pci = addr, Source = "/sys/bus/pci" };
+            g.VendorId = Hex(ReadTrim(Path.Combine(dir, "vendor"))); g.DeviceId = Hex(ReadTrim(Path.Combine(dir, "device")));
+            g.Vendor = VendorName(g.VendorId);
+            try { var drv = new DirectoryInfo(Path.Combine(dir, "driver")); if (drv.Exists && drv.LinkTarget != null) g.KernelDriver = Path.GetFileName(drv.LinkTarget); } catch { }
+            string name;
+            g.Name = names != null && names.TryGetValue(ShortPci(addr), out name) ? name : g.Vendor + " GPU (device " + g.DeviceId.ToString("x4") + ")";
+            // amdgpu: VRAM (on an APU only the BIOS carve-out) and GTT (system memory the GPU can map)
+            long vb, gb;
+            if (long.TryParse(ReadTrim(Path.Combine(dir, "mem_info_vram_total")), out vb)) g.Memory = vb;
+            if (long.TryParse(ReadTrim(Path.Combine(dir, "mem_info_gtt_total")), out gb)) g.Shared = gb;
+            g.Integrated = LinuxIntegrated(g, File.Exists(Path.Combine(dir, "mem_info_vram_vendor")));
+            return g;
+        }
+
+        internal static bool IsDisplayClass(string cls)
+        {
+            return cls != null && cls.StartsWith("0x03", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // AMD APUs (Radeon graphics in Ryzen processors), by PCI device id: Strix Halo 1586, Strix Point 150e,
+        // Krackan 1114, Phoenix 15bf/15c8, Hawk Point 1900/1901, Raphael/Granite Ridge 164e/13c0, Rembrandt 1681,
+        // Renoir/Cezanne/Lucienne/Barcelo 1636/1638/164c/15e7, Raven/Picasso 15dd/15d8, Van Gogh 163f, Mendocino 1506,
+        // Sephiroth 1435, Stoney 98e4, Carrizo 9874
+        static readonly HashSet<int> AmdApus = new HashSet<int> { 0x1586, 0x150e, 0x1114, 0x15bf, 0x15c8, 0x1900, 0x1901, 0x164e, 0x13c0,
+            0x1681, 0x1636, 0x1638, 0x164c, 0x15e7, 0x15dd, 0x15d8, 0x163f, 0x1506, 0x1435, 0x98e4, 0x9874 };
+
+        // Intel discrete GPUs by device id: DG1 4905-4909, Alchemist/Arc A and Flex 5690-56cf, Battlemage/Arc B e200-e2ff,
+        // Ponte Vecchio 0bd0-0bdf. Every other Intel GPU is integrated.
+        static bool IntelDiscrete(int dev)
+        {
+            return (dev >= 0x4905 && dev <= 0x4909) || (dev >= 0x5690 && dev <= 0x56cf) || (dev >= 0xe200 && dev <= 0xe2ff) || (dev >= 0x0bd0 && dev <= 0x0bdf);
+        }
+
+        // Linux: is this GPU integrated (shares the computer's memory)? vramVendor: amdgpu shows mem_info_vram_vendor
+        // only when the card has its own memory chips.
+        internal static bool LinuxIntegrated(GpuInfo g, bool vramVendor)
+        {
+            if (g.VendorId == Intel)
+                return !IntelDiscrete(g.DeviceId) && !Regex.IsMatch(g.Name, @"Arc(\s+Pro)?\s+[AB]\d{2,3}", RegexOptions.IgnoreCase);
+            if (g.VendorId == Amd)
+            {
+                if (AmdApus.Contains(g.DeviceId)) return true;
+                if (g.Memory > 0 && g.Memory < 1536L * 1024 * 1024) return true;
+                // a small carve-out next to a much larger GTT, and no memory chips of its own: an APU we don't know yet
+                if (!vramVendor && g.Memory > 0 && g.Memory <= 16L * 1024 * 1024 * 1024 && g.Shared >= 4 * g.Memory) return true;
+                return false;
+            }
+            return IntegratedGuess(g);
         }
 
         static string ReadTrim(string f) { try { return File.Exists(f) ? File.ReadAllText(f).Trim() : null; } catch { return null; } }
