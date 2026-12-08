@@ -145,21 +145,25 @@ detection; this GPU runs pose*. It also shows the load:
 - On Windows, from the *GPU Engine* performance counters: how busy the GPU is for CamWall AI alone and for every
   program, and the GPU memory in use. On Linux: `nvidia-smi` for NVIDIA and `gpu_busy_percent` for AMD.
 
-**Measured** on a laptop with an NVIDIA RTX 5070 Ti Laptop GPU (driver 621.40) and an Intel Arc integrated GPU
-(Core Ultra, driver 32.0.101.8826), DirectML 1.15 with ONNX Runtime 1.24, two cameras at 5 fps with the pose rules on,
-5 minutes each, no errors:
+**Measured** on a laptop with an NVIDIA RTX 5070 Ti Laptop GPU (12 GB, driver 621.40), an Intel Arc integrated GPU
+and a 24-thread Core Ultra 9 275HX, DirectML with ONNX Runtime 1.24, after the fix that stops model threads spinning
+(earlier figures, with the RTX at 107 ms a frame, came from that problem). Each model alone, median per run, with an
+8 GB language model (Ternary Bonsai 2 27B in LM Studio) loaded on the RTX:
 
-| Device | Detection per frame | Frames a second (10 asked) | Capacity | Pose per person |
-|---|---|---|---|---|
-| Intel Arc iGPU (DirectML) | 39 ms | 9.7 | 26 frames/s | 9.3 ms |
-| RTX 5070 Ti (DirectML), language model idle | 107 ms | 9.3 | 9.4 frames/s | 9.6 ms |
-| RTX 5070 Ti (DirectML), Strata busy (90-100%) | 217 ms | 4.3 | 5.2 frames/s | 24 ms |
-| CPU (24 threads, 8 a frame) | 162 ms | 3.8 | 6.4 frames/s | 16 ms |
+| Model | RTX 5070 Ti | Intel Arc iGPU | CPU (8 threads) |
+|---|---|---|---|
+| Detector (YOLOX-S 640) | 5.6 ms | 55 ms | 56 ms |
+| Pose (RTMPose-S, per person) | 2.6 ms | 10 ms | 4.9 ms |
+| Face detector (YuNet 640) | 1.3 ms | 8.4 ms | 2.6 ms |
+| Face embedding (SFace) | 0.8 ms | 3.9 ms | 7.8 ms |
+| Re-identification (OMZ 0277) | 4.8 ms | 20 ms | 9.1 ms |
+| Search image encoder (SigLIP int8) | crashes | crashes | 32 ms |
 
-On that laptop DirectML was slower on the RTX 5070 Ti than on the integrated GPU (the performance counters showed
-the RTX 95% busy for CamWall AI alone, at full clocks), so check the Hardware page's numbers after choosing: the
-automatic choice is the discrete GPU, and an admin can pick another. The GPU is often shared with a local language
-model server (Strata, LM Studio, Ollama); both slow down when both are busy, as the third row shows. `GET /api/overview` (`hardware.gpus`, `hardware.gpu`) and `GET /api/svc/health` (`gpus`) carry the same list.
+In the running service with two cameras at 5 fps, all three reach the full 10 frames a second. Detection work: about
+35 ms a second on the RTX, 360 ms a second on the Intel GPU, and about 800 ms a second on the CPU (CamWall AI then
+uses about 28% of the CPU, 6% on a GPU). The automatic choice is the discrete GPU; an admin can pick another on the
+Hardware page. A language model server on the same GPU needs most of its memory: with Bonsai (8 GB) and CamWall AI
+both on the RTX, 11.2 of 12.2 GB were in use. `GET /api/overview` (`hardware.gpus`, `hardware.gpu`) and `GET /api/svc/health` (`gpus`) carry the same list.
 
 DirectML runs one frame at a time per model (two at once crashed), so the detector has one worker on DirectML.
 

@@ -393,7 +393,9 @@ namespace CamWall.Ai
         public static ChatResult Chat(string kind, string url, string key, string model, List<object> messages, int maxTokens, int timeoutMs)
         {
             var body = new Dictionary<string, object> { { "model", model }, { "messages", messages }, { "max_tokens", maxTokens }, { "temperature", 0.2 }, { "stream", false } };
-            if (kind == "ollama") body["reasoning_effort"] = "none";
+            // thinking off: Ollama and LM Studio honour reasoning_effort (LM Studio ignores chat_template_kwargs, and a
+            // reasoning model such as Ternary Bonsai then spent the whole answer length thinking and returned nothing)
+            if (kind == "ollama" || kind == "lmstudio") body["reasoning_effort"] = "none";
             else body["chat_template_kwargs"] = new Dictionary<string, object> { { "enable_thinking", false } };
             var r = ChatOnce(url, key, body, timeoutMs);
             if (r.Error != null && r.Error.StartsWith("HTTP 400"))
