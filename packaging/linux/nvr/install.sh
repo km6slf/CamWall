@@ -41,10 +41,28 @@ chown camwall-nvr:camwall-nvr /var/lib/camwall-nvr /var/lib/camwall-nvr/config.j
 chmod 750 /var/lib/camwall-nvr
 firewall open
 
+stamp=$(mktemp)
 systemctl daemon-reload
-systemctl enable --now camwall-nvr
+systemctl enable camwall-nvr
+systemctl restart camwall-nvr
 port=$(cat "/var/lib/camwall-nvr/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
 port=${port:-8089}
-echo "CamWall NVR is running on port $port. Open http://localhost:$port/ on this computer for the pairing code."
-echo "If another program holds port $port, the NVR uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall-nvr' shows which."
+# the port it really runs on (another program may hold the configured one): data/ports.json, newest first, written at start
+ports=/var/lib/camwall-nvr/data/ports.json
+run=""
+i=0
+while [ $i -lt 10 ]; do
+  if [ -f "$ports" ] && [ "$ports" -nt "$stamp" ]; then run=$(tr -d ' \t\r\n' < "$ports" | grep -o '"ports":\[[0-9]*' | grep -o '[0-9]*$'); break; fi
+  i=$((i + 1)); sleep 1
+done
+rm -f "$stamp"
+if [ -n "$run" ] && [ "$run" != "$port" ]; then
+  echo "CamWall NVR is running on port $run: port $port is used by another program. Open http://localhost:$run/ on this computer for the pairing code."
+elif [ -n "$run" ]; then
+  echo "CamWall NVR is running on port $run. Open http://localhost:$run/ on this computer for the pairing code."
+else
+  echo "CamWall NVR is set to port $port. Open http://localhost:$port/ on this computer for the pairing code."
+  echo "If another program holds port $port, the NVR uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall-nvr' shows which."
+fi
+echo "Recordings go to /var/lib/camwall-nvr/recordings, kept 30 days and at most half of that drive in total; the Status page shows what that comes to. Change it in /var/lib/camwall-nvr/config.json (\"retention\": days, totalGb)."
 command -v ffmpeg >/dev/null || echo "Install ffmpeg 5.1 or later (e.g. 'apt install ffmpeg'): the NVR can't record without it."

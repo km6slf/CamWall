@@ -5,7 +5,7 @@
 //   says it keeps up for the cameras on it) > -c copy (re-encoded to AV1 in the background, see Transcoder).
 // At startup every candidate re-encodes a short 1080p30 H.264 clip (and an H.265 one when this ffmpeg can make it)
 // with the real recorder arguments: first with software decoding, then with each hardware decoder that suits the
-// encoder (NVENC: cuda, d3d11va; QSV: qsv, d3d11va; AMF: d3d11va, dxva2). The first hardware decoder that works is
+// encoder (NVENC: cuda, d3d11va; QSV: qsv, d3d11va; AMF: d3d11va, dxva2; VA-API: vaapi). The first hardware decoder that works is
 // what recordings use ("-hwaccel <name>", never "auto": under a service account "auto" picked a device that couldn't
 // be created and ffmpeg crashed); none working means software decoding with hardware encoding. The result (works or
 // not, decoder, realtime speed) is stored in data/encoders.json and shown on the Status page. Hardware families have session limits (consumer
@@ -23,6 +23,8 @@ namespace CamWall.Nvr
         public string Name, Codec, Family, Error = "";
         public string HwAccel = "";   // the decoder recordings use with this encoder: "cuda", "d3d11va", "qsv"... or "" (software)
         public string DecodeTests = "";   // what the probe tried, e.g. "cuda ok" or "d3d11va failed (...), cuda ok"
+        public string RcMode = "";        // VA-API rate control that worked: "QVBR" or "VBR"
+        public string RcNote = "";        // why QVBR wasn't used, when it wasn't
         public bool Hardware, Ok;
         public double Speed;      // x realtime at 1080p30 in the probe
         public long ProbeKbps;
@@ -31,7 +33,7 @@ namespace CamWall.Nvr
         {
             return new Dictionary<string, object> { { "name", Name }, { "codec", Codec }, { "family", Family }, { "hardware", Hardware },
                 { "ok", Ok }, { "speed", Math.Round(Speed, 2) }, { "probeKbps", ProbeKbps }, { "error", Error }, { "inUse", InUse },
-                { "hwaccel", HwAccel }, { "decodeTests", DecodeTests } };
+                { "hwaccel", HwAccel }, { "decodeTests", DecodeTests }, { "rcMode", RcMode }, { "rcNote", RcNote } };
         }
     }
 
@@ -84,8 +86,10 @@ namespace CamWall.Nvr
             return (int)Math.Round(k);
         }
 
-        // Encoder arguments (after the input). gop in seconds; keyframes are forced every gop so segments cut cleanly.
-        public string Args(string enc, string quality, int capKbps, int gopSec = 2)
+        // Encoder arguments (after the input), without any -vf: callers put Filter() in front (one filter chain, with
+        // the encoder's upload step last) and InputArgs() before -i. gop in seconds; keyframes are forced every gop so
+        // segments cut cleanly. rcMode: VA-API rate control to use ("" = what the probe found to work).
+        public string Args(string enc, string quality, int capKbps, int gopSec = 2, string rcMode = "")
         {
             string codec = CodecOf(enc), fam = FamilyOf(enc);
             int qi = quality == "Low" ? 0 : quality == "High" ? 2 : 1;
@@ -102,7 +106,12 @@ namespace CamWall.Nvr
                 case "amf":
                     return "-c:v " + enc + " -quality balanced -rc vbr_peak -b:v " + (capKbps * 7 / 10) + "k" + cap + gop;
                 case "vaapi":
-                    return "-vf format=nv12,hwupload -c:v " + enc + " -rc_mode QVBR -global_quality " + (codec == "av1" ? new[] { 160, 128, 96 }[qi] : new[] { 32, 28, 24 }[qi]) +
+                    // QVBR (quality within the cap) where the driver has it; Intel's iHD has no QVBR for AV1 (only
+                    // CQP, CBR, VBR, ICQ), so the probe falls back to capped VBR, as CamWall uses for live video
+                    if (rcMode.Length == 0) rcMode = RcModeFor(enc);
+                    if (rcMode == "VBR")
+                        return "-c:v " + enc + " -rc_mode VBR -b:v " + (capKbps * 7 / 10) + "k" + cap + " -bf 0" + gop;
+                    return "-c:v " + enc + " -rc_mode QVBR -global_quality " + (codec == "av1" ? new[] { 160, 128, 96 }[qi] : new[] { 32, 28, 24 }[qi]) +
                            " -b:v " + (capKbps * 7 / 10) + "k" + cap + " -bf 0" + gop;
                 case "svt":
                     // capped CRF: SVT-AV1 enforces mbr only with its temporal filter (TPL), which low-delay
@@ -116,20 +125,60 @@ namespace CamWall.Nvr
             return "-c:v copy";
         }
 
-        // Before -i: the hardware decoder the probe found working with this encoder, or nothing (software decoding;
-        // also when software is asked for, after hardware decoding failed for a recorder).
+        // Before -i: the encoder's device (VA-API) and the hardware decoder the probe found working with this encoder,
+        // or no decoder (software decoding; also when software is asked for: after hardware decoding failed for a
+        // recorder, or when the caller has software filters such as drawtext, which can't take GPU frames).
         public string InputArgs(string enc, bool software = false)
         {
+            if (FamilyOf(enc) == "copy") return "";
+            return DecodeArgs(enc, software ? "" : HwAccelFor(enc));
+        }
+
+        // Only the device the encoder needs (VA-API), no hardware decoding.
+        public string DeviceArgs(string enc) { return DecodeArgs(enc, ""); }
+
+        string DecodeArgs(string enc, string hw)
+        {
             string fam = FamilyOf(enc);
-            if (fam == "vaapi") return "-vaapi_device " + VaapiDevice + " ";
-            if (fam == "copy" || software) return "";
-            string hw = HwAccelFor(enc);
-            return hw.Length > 0 ? "-hwaccel " + hw + " " : "";
+            // VA-API: one named device for both the decoder and the filters (hwupload), like -vaapi_device
+            string dev = fam == "vaapi" ? "-init_hw_device vaapi=va:" + VaapiDevice + " -filter_hw_device va " : "";
+            if (hw.Length == 0) return dev;
+            // VA-API decoding into VA-API encoding: frames stay on the GPU (Filter() passes them through)
+            if (fam == "vaapi" && hw == "vaapi") return dev + "-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi ";
+            return dev + "-hwaccel " + hw + " ";
+        }
+
+        // The -vf for an encoder: the caller's software filters (may be ""), an optional scale to a height, then what
+        // the encoder needs last. VA-API: "format=nv12|vaapi,hwupload" uploads software frames and passes frames
+        // the VA-API decoder already left on the GPU (also when ffmpeg fell back to software decoding), and
+        // scales on the GPU. One chain only: a second -vf would replace the first (a burned-in stamp got lost).
+        public static string Filter(string enc, string filters, int scaleH = 0)
+        {
+            var f = new List<string>();
+            if (!string.IsNullOrEmpty(filters)) f.Add(filters);
+            if (FamilyOf(enc) == "vaapi")
+            {
+                f.Add("format=nv12|vaapi,hwupload");
+                if (scaleH > 0) f.Add("scale_vaapi=w=-2:h=" + scaleH + ":format=nv12");
+            }
+            else if (scaleH > 0) f.Add("scale=-2:" + scaleH);
+            return f.Count > 0 ? "-vf \"" + string.Join(",", f) + "\" " : "";
         }
 
         public string HwAccelFor(string enc)
         {
             lock (gate) { var e = All.FirstOrDefault(x => x.Name == enc); return e != null && e.Ok ? e.HwAccel ?? "" : ""; }
+        }
+
+        // VA-API rate control the probe found working: "QVBR" or "VBR" (not probed yet: VBR for AV1, else QVBR)
+        public string RcModeFor(string enc)
+        {
+            lock (gate)
+            {
+                var e = All.FirstOrDefault(x => x.Name == enc);
+                if (e != null && e.RcMode.Length > 0) return e.RcMode;
+                return CodecOf(enc) == "av1" ? "VBR" : "QVBR";
+            }
         }
 
         // hardware decoders worth trying with an encoder family, best first
@@ -138,7 +187,7 @@ namespace CamWall.Nvr
             if (OperatingSystem.IsWindows())
                 return fam == "nvenc" ? new[] { "cuda", "d3d11va" } : fam == "qsv" ? new[] { "qsv", "d3d11va" } : fam == "amf" ? new[] { "d3d11va", "dxva2" } : new string[0];
             if (OperatingSystem.IsLinux())
-                return fam == "nvenc" ? new[] { "cuda" } : fam == "qsv" ? new[] { "qsv", "vaapi" } : fam == "amf" ? new[] { "vaapi" } : new string[0];
+                return fam == "nvenc" ? new[] { "cuda" } : fam == "qsv" ? new[] { "qsv", "vaapi" } : fam == "amf" ? new[] { "vaapi" } : fam == "vaapi" ? new[] { "vaapi" } : new string[0];
             return new string[0];
         }
 
@@ -158,7 +207,7 @@ namespace CamWall.Nvr
                     string name = U.S(e, "name");
                     list.Add(new EncoderInfo { Name = name, Codec = CodecOf(name), Family = FamilyOf(name), Hardware = FamilyOf(name) != "svt",
                         Ok = U.B(e, "ok"), Speed = U.D(e, "speed"), ProbeKbps = U.L(e, "probeKbps"), Error = U.S(e, "error", ""),
-                        HwAccel = U.S(e, "hwaccel", ""), DecodeTests = U.S(e, "decodeTests", "") });
+                        HwAccel = U.S(e, "hwaccel", ""), DecodeTests = U.S(e, "decodeTests", ""), RcMode = U.S(e, "rcMode", ""), RcNote = U.S(e, "rcNote", "") });
                 }
                 if (!list.Any(x => x.Ok)) return;   // a result where nothing worked isn't trusted (ffmpeg may not have been able to run)
                 lock (gate) { All = list; Probed = true; ProbedUtc = DateTimeOffset.FromUnixTimeMilliseconds(U.L(d, "probedUtc")).UtcDateTime; }
@@ -166,7 +215,7 @@ namespace CamWall.Nvr
             catch { }
         }
 
-        const int ProbeVersion = 2;
+        const int ProbeVersion = 3;   // 3: VA-API rate control fallback and VA-API decoding
 
         public void Probe(string file)
         {
@@ -197,14 +246,24 @@ namespace CamWall.Nvr
                     if (!encoders.Contains(" " + name + " ")) { e.Error = "not in this ffmpeg build"; continue; }
                     if (e.Family == "vaapi" && !File.Exists(VaapiDevice)) { e.Error = "no " + VaapiDevice; continue; }
                     // 2 s of 1080p30 through the real recorder arguments, software decoding first
-                    string pre = e.Family == "vaapi" ? "-vaapi_device " + VaapiDevice + " " : "";
-                    long ms; string err;
-                    if (!TryEncode(pre, input, name, tmp, out ms, out err)) { e.Error = err; continue; }
+                    string pre = DecodeArgs(name, "");
+                    long ms = 0; string err = null;
+                    bool works = false;
+                    // VA-API: QVBR, else capped VBR (drivers differ per codec: iHD has no QVBR for AV1)
+                    foreach (var rc in e.Family == "vaapi" ? new[] { "QVBR", "VBR" } : new[] { "" })
+                    {
+                        string err1;
+                        if (TryEncode(pre, input, name, rc, tmp, out ms, out err1)) { works = true; e.RcMode = rc; break; }
+                        if (err == null) err = err1;
+                        if (rc == "QVBR") e.RcNote = "QVBR: " + err1;
+                    }
+                    if (!works) { e.Error = err; continue; }
+                    if (e.RcMode != "VBR") e.RcNote = "";
                     e.Ok = true;
                     e.Speed = 2000.0 / Math.Max(1, ms); e.ProbeKbps = new FileInfo(tmp).Length * 8 / 2000;
                     // then the hardware decoders, on every sample: the first that works is what recordings use
                     var tests = new List<string>();
-                    if (samples.Count > 0 && e.Family != "vaapi")
+                    if (samples.Count > 0)
                         foreach (var hw in DecoderCandidates(e.Family))
                         {
                             if (!System.Text.RegularExpressions.Regex.IsMatch(hwaccels, @"(?m)^\s*" + hw + @"\s*$")) continue;
@@ -212,7 +271,7 @@ namespace CamWall.Nvr
                             foreach (var smp in samples)
                             {
                                 long m1;
-                                if (!TryEncode("-hwaccel " + hw + " ", "-i " + Ff.Q(smp), name, tmp, out m1, out err)) { ok = false; break; }
+                                if (!TryEncode(DecodeArgs(name, hw), "-i " + Ff.Q(smp), name, e.RcMode, tmp, out m1, out err)) { ok = false; break; }
                                 if (smp == samples[0]) hms = m1;
                             }
                             tests.Add(hw + (ok ? " ok" : " failed (" + err + ")"));
@@ -224,8 +283,12 @@ namespace CamWall.Nvr
             }
             lock (gate) { All = list; Probed = true; ProbedUtc = DateTime.UtcNow; }
             Log("encoders: " + string.Join(", ", list.Where(x => x.Ok).Select(x => x.Name + " " + x.Speed.ToString("0.0") + "x" +
-                (x.Family == "vaapi" ? "" : x.HwAccel.Length > 0 ? " (decoding: " + x.HwAccel + ")" : " (decoding: software" + (x.DecodeTests.Length > 0 ? "; " + x.DecodeTests : "") + ")"))) +
-                (list.Any(x => x.Ok) ? "" : "none work: recording copies the camera stream"));
+                (x.HwAccel.Length > 0 ? " (decoding: " + x.HwAccel + ")" : " (decoding: software" + (x.DecodeTests.Length > 0 ? "; " + x.DecodeTests : "") + ")") +
+                (x.RcMode == "VBR" ? " (VBR; " + x.RcNote + ")" : ""))) +
+                (list.Any(x => x.Ok) ? "" : "none work: recording copies the camera stream") +
+                // why the others failed: ffmpeg's telling line (VA-API only counts on Linux, where it exists)
+                string.Concat(list.Where(x => !x.Ok && x.Error.Length > 0 && x.Error != "not in this ffmpeg build" && (x.Family != "vaapi" || OperatingSystem.IsLinux()))
+                    .Select(x => "; " + x.Name + " failed: " + x.Error)));
             // nothing worked (or ffmpeg couldn't run): not cached, so the next start tests again
             if (list.Any(x => x.Ok) && Ff.StartError.Length == 0) try
             {
@@ -235,14 +298,14 @@ namespace CamWall.Nvr
             catch { }
         }
 
-        // One test encode (60 frames); false with ffmpeg's last line (or how it ended) when it fails.
-        bool TryEncode(string pre, string input, string enc, string tmp, out long ms, out string err)
+        // One test encode (60 frames); false with ffmpeg's first telling error line (or how it ended) when it fails.
+        bool TryEncode(string pre, string input, string enc, string rcMode, string tmp, out long ms, out string err)
         {
             try { File.Delete(tmp); } catch { }
-            var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -nostdin -loglevel error " + pre + input + " -frames:v 60 -an " + Args(enc, "Normal", 1300) + " -y " + Ff.Q(tmp), 60000);
+            var r = Ff.Run(Ff.Ffmpeg, "-hide_banner -nostdin -loglevel error " + pre + input + " -frames:v 60 -an " + Filter(enc, "") + Args(enc, "Normal", 1300, 2, rcMode) + " -y " + Ff.Q(tmp), 60000);
             ms = r.Ms; err = null;
             if (r.Exit == 0 && File.Exists(tmp) && new FileInfo(tmp).Length > 1000) return true;
-            string last = Ff.LastLine(r.Err);
+            string last = Ff.FirstError(r.Err, enc);
             err = r.TimedOut ? "timed out" : (last.Length > 0 ? last : "") + (r.Exit != 0 ? (last.Length > 0 ? "; " : "") + "exit code " + Ff.ExitText(r.Exit) : "");
             if (err.Length == 0) err = "no output";
             return false;

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace CamWall.Nvr
@@ -166,6 +167,21 @@ namespace CamWall.Nvr
             return "";
         }
 
+        // The line that says why ffmpeg failed: the first naming the encoder ("[av1_vaapi] Driver does not support
+        // QVBR...") or an error, not the last line, which is usually only the consequence ("Nothing was written...").
+        public static string FirstError(string text, string enc)
+        {
+            var lines = (text ?? "").Replace("\r", "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+            string hit = null;
+            if (!string.IsNullOrEmpty(enc)) hit = lines.FirstOrDefault(x => x.Contains("[" + enc));
+            if (hit == null) hit = lines.FirstOrDefault(x => x.IndexOf("not support", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                             x.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                             x.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0 || x.IndexOf("cannot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                             x.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0 || x.IndexOf("unable", StringComparison.OrdinalIgnoreCase) >= 0 || x.Contains("[AVHWDeviceContext"));
+            if (hit == null) hit = lines.Count > 0 ? lines[lines.Count - 1] : "";
+            return hit.Length > 240 ? hit.Substring(0, 240) : hit;
+        }
+
         // ffprobe: duration (s), codec, width, height, and the video frame (packet) count.
         public static bool Probe(string file, bool countFrames, out double dur, out string codec, out int w, out int h, out long frames)
         {
@@ -315,6 +331,113 @@ namespace CamWall.Nvr
             }
             catch { return true; }
         }
+
+        // track_id -> timescale, from an init part (ftyp + moov)
+        public static Dictionary<int, long> Timescales(byte[] init)
+        {
+            var d = new Dictionary<int, long>();
+            int moov = Child(init, 0, init.Length, "moov");
+            if (moov < 0) return d;
+            int mEnd = moov + (int)BE32(init, moov), p = moov + 8;
+            while ((p = Child(init, p, mEnd, "trak")) >= 0)
+            {
+                int tEnd = p + (int)BE32(init, p);
+                int tkhd = Child(init, p + 8, tEnd, "tkhd"), mdia = Child(init, p + 8, tEnd, "mdia");
+                if (tkhd >= 0 && mdia >= 0)
+                {
+                    int mdhd = Child(init, mdia + 8, mdia + (int)BE32(init, mdia), "mdhd");
+                    if (mdhd >= 0)
+                    {
+                        int id = (int)BE32(init, tkhd + (init[tkhd + 8] == 1 ? 28 : 20));
+                        d[id] = BE32(init, mdhd + (init[mdhd + 8] == 1 ? 28 : 20));
+                    }
+                }
+                p = tEnd;
+            }
+            return d;
+        }
+
+        // Seconds of video in a fragmented MP4 file (the first track: the recorder maps video first): the sum of its
+        // samples' durations (trun, else tfhd's or trex's default). -1 when it can't be read.
+        public static double VideoSeconds(string file)
+        {
+            try
+            {
+                var b = File.ReadAllBytes(file);
+                int moov = Child(b, 0, b.Length, "moov");
+                if (moov < 0) return -1;
+                int mEnd = moov + (int)BE32(b, moov);
+                var init = new byte[mEnd]; Buffer.BlockCopy(b, 0, init, 0, mEnd);
+                var ts = Timescales(init);
+                if (ts.Count == 0) return -1;
+                int track = int.MaxValue; foreach (var k in ts.Keys) track = Math.Min(track, k);
+                long trexDur = 0;
+                int mvex = Child(b, moov + 8, mEnd, "mvex"), p;
+                if (mvex >= 0)
+                    for (p = mvex + 8; (p = Child(b, p, mvex + (int)BE32(b, mvex), "trex")) >= 0; p += (int)BE32(b, p))
+                        if ((int)BE32(b, p + 12) == track) trexDur = BE32(b, p + 20);
+                long total = 0;
+                p = mEnd;
+                while ((p = Child(b, p, b.Length, "moof")) >= 0)
+                {
+                    int fEnd = p + (int)BE32(b, p), t = p + 8;
+                    while ((t = Child(b, t, fEnd, "traf")) >= 0)
+                    {
+                        int tEnd = t + (int)BE32(b, t), tfhd = Child(b, t + 8, tEnd, "tfhd"), trun = Child(b, t + 8, tEnd, "trun");
+                        if (tfhd >= 0 && trun >= 0 && (int)BE32(b, tfhd + 12) == track)
+                        {
+                            int tf = (int)(BE32(b, tfhd + 8) & 0xFFFFFF), q = tfhd + 16;
+                            if ((tf & 0x1) != 0) q += 8;
+                            if ((tf & 0x2) != 0) q += 4;
+                            long def = (tf & 0x8) != 0 ? BE32(b, q) : trexDur;
+                            int rf = (int)(BE32(b, trun + 8) & 0xFFFFFF);
+                            long n = BE32(b, trun + 12);
+                            int r = trun + 16 + ((rf & 0x1) != 0 ? 4 : 0) + ((rf & 0x4) != 0 ? 4 : 0);
+                            int per = ((rf & 0x100) != 0 ? 4 : 0) + ((rf & 0x200) != 0 ? 4 : 0) + ((rf & 0x400) != 0 ? 4 : 0) + ((rf & 0x800) != 0 ? 4 : 0);
+                            for (long i = 0; i < n; i++) total += (rf & 0x100) != 0 ? BE32(b, r + (int)i * per) : def;
+                        }
+                        t = tEnd;
+                    }
+                    p = fEnd;
+                }
+                return total / (double)ts[track];
+            }
+            catch { return -1; }
+        }
+
+        // Moves every fragment of a media part (moof + mdat ...) later by the given seconds: each traf's decode
+        // time (tfdt) gets seconds x its track's timescale added. The recorder's segments each start at 0; HLS
+        // plays consecutive segments of one recording run as one timeline when they carry the run's own times.
+        public static void ShiftDecodeTimes(byte[] media, Dictionary<int, long> timescales, double seconds)
+        {
+            int p = 0;
+            while (p + 8 <= media.Length)
+            {
+                long size = BE32(media, p);
+                if (size < 8) return;
+                if (media[p + 4] == 'm' && media[p + 5] == 'o' && media[p + 6] == 'o' && media[p + 7] == 'f')
+                {
+                    int mEnd = (int)Math.Min(media.Length, p + size), t = p + 8;
+                    while ((t = Child(media, t, mEnd, "traf")) >= 0)
+                    {
+                        int tEnd = t + (int)BE32(media, t);
+                        int tfhd = Child(media, t + 8, tEnd, "tfhd"), tfdt = Child(media, t + 8, tEnd, "tfdt");
+                        long ts;
+                        if (tfhd >= 0 && tfdt >= 0 && timescales.TryGetValue((int)BE32(media, tfhd + 12), out ts))
+                        {
+                            long add = (long)Math.Round(seconds * ts);
+                            if (media[tfdt + 8] == 1) PutBE64(media, tfdt + 12, (ulong)((long)BE64(media, tfdt + 12) + add));
+                            else { long v = BE32(media, tfdt + 12) + add; if (v <= uint.MaxValue) PutBE32(media, tfdt + 12, (uint)v); }
+                        }
+                        t = tEnd;
+                    }
+                }
+                p += (int)size;
+            }
+        }
+
+        static void PutBE32(byte[] b, int i, uint v) { b[i] = (byte)(v >> 24); b[i + 1] = (byte)(v >> 16); b[i + 2] = (byte)(v >> 8); b[i + 3] = (byte)v; }
+        static void PutBE64(byte[] b, int i, ulong v) { PutBE32(b, i, (uint)(v >> 32)); PutBE32(b, i + 4, (uint)v); }
 
         // offset of the first child box of this type between start and end, or -1
         static int Child(byte[] b, int start, int end, string type)

@@ -18,6 +18,7 @@ namespace CamWall.Nvr
         void StartRecording()
         {
             Encoders.Log = Log;
+            Encoders.VaapiDevice = U.S(Cfg, "vaapiDevice", Encoders.VaapiDevice);   // e.g. /dev/dri/renderD129 with two GPUs
             var lim = U.O(Cfg, "encoderSessions");
             if (lim != null) foreach (var kv in lim) Encoders.SessionLimit[kv.Key] = (int)U.L(lim, kv.Key, 8);
             if (Ff.Ffmpeg == null) return;
@@ -263,7 +264,7 @@ namespace CamWall.Nvr
         }
 
         // ---- the segment index
-        public bool IndexSegment(Recorder r, string tmpFile, long startUtc, long endUtc)
+        public bool IndexSegment(Recorder r, string tmpFile, long startUtc, long endUtc, double mediaStart = double.NaN)
         {
             var spec = r.Spec;
             try
@@ -281,14 +282,28 @@ namespace CamWall.Nvr
                 string codec = Mp4.CodecName(mime) ?? r.ProbedCodec;
                 long bitrate = bytes * 8000 / Math.Max(1, endUtc - startUtc);
                 int held = spec.Stream == "Main" && MainWhen(spec.CamId) != "always" ? 1 : 0;
-                long id = Db.Insert("INSERT INTO segments(camera_id,stream,start_utc,end_utc,path,bytes,codec,mime,width,height,keyframes,init_bytes,source,encoder,bitrate,held,audio) " +
-                                    "VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,'nvr',@p12,@p13,@p14,@p15)",
-                                    spec.CamId, spec.Stream, startUtc, endUtc, RelPath(path), bytes, codec, mime, r.ProbedW, r.ProbedH, frags, initBytes, r.Encoder, bitrate, held, Mp4.AudioOf(mime));
+                bool known = !double.IsNaN(mediaStart) && initBytes > 0;
+                long id = Db.Insert("INSERT INTO segments(camera_id,stream,start_utc,end_utc,path,bytes,codec,mime,width,height,keyframes,init_bytes,source,encoder,bitrate,held,audio,run_id,media_start,init_hash) " +
+                                    "VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,'nvr',@p12,@p13,@p14,@p15,@p16,@p17,@p18)",
+                                    spec.CamId, spec.Stream, startUtc, endUtc, RelPath(path), bytes, codec, mime, r.ProbedW, r.ProbedH, frags, initBytes, r.Encoder, bitrate, held, Mp4.AudioOf(mime),
+                                    known ? r.RunId : null, known ? (object)mediaStart : null, known ? InitHash(path, initBytes) : null);
                 Db.Exec("UPDATE gaps SET end_utc=@p2 WHERE camera_id=@p0 AND stream=@p1 AND end_utc IS NULL", spec.CamId, spec.Stream, startUtc);
                 motionQueue.Add(new MotionJob { SegId = id, Path = path, Cam = spec.CamId, Stream = spec.Stream, Start = startUtc, End = endUtc });
                 return true;
             }
             catch (Exception e) { Log("index " + spec.Key + ": " + e.Message); return false; }
+        }
+
+        // a short hash of a segment's init part (ftyp + moov): equal for segments one encoder session made alike
+        static string InitHash(string path, long initBytes)
+        {
+            try
+            {
+                var b = new byte[Math.Min(initBytes, 1 << 20)];
+                using (var f = File.OpenRead(path)) f.ReadAtLeast(b, b.Length, false);
+                return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).Substring(0, 16).ToLowerInvariant();
+            }
+            catch { return null; }
         }
 
         // paths are stored relative to the recordings folder, so the folder can move
@@ -459,14 +474,14 @@ namespace CamWall.Nvr
             int cap = EncoderPool.CapKbps(U.S(seg, "stream"), w, h, quality, "av1", (int)U.L(cc, "maxKbps", 0));
             string tmp = src + ".av1.tmp";
             Func<bool, ProcResult> run = soft => Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc, soft) + "-i " + Ff.Q(src) + " -map 0:v:0 -map 0:a? -c:a copy " +
-                           Encoders.Args(enc, quality, cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 120000);
+                           EncoderPool.Filter(enc, "") + Encoders.Args(enc, quality, cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 120000);
             var r = run(false);
             if (r.Exit != 0 && Encoders.InputArgs(enc).Contains("-hwaccel")) r = run(true);   // hardware decoding failed: software decoding
             if (r.Exit != 0)
             {
                 // ffmpeg failed: the segment stays a copy and is tried again (3 tries at most)
                 try { File.Delete(tmp); } catch { }
-                string err = Ff.LastLine(r.Err);
+                string err = Ff.FirstError(r.Err, enc);
                 if (err.Length == 0) err = "exit code " + Ff.ExitText(r.Exit);
                 int n; transcodeFails.TryGetValue(id, out n); transcodeFails[id] = ++n;
                 if (n >= 3) { Db.Exec("UPDATE segments SET transcoded=-1 WHERE id=@p0", id); transcodeFails.Remove(id); }

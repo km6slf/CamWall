@@ -306,8 +306,9 @@ namespace CamWall.Nvr
                     audioArgs = ac == null ? "-an " : "-map 0:a:0 " + (ac == "aac" || ac == "opus" ? "-c:a copy " : Ff.AudioArgs + " ");
                 }
                 string frag = "+frag_keyframe+empty_moov+default_base_moof";
-                string args = "-hide_banner -loglevel error -nostdin -fflags +genpts -i " + Ff.Q(file) + " -map 0:v:0 " + audioArgs +
-                              (copyVideo ? "-c:v copy " + (codec == "hevc" ? "-tag:v hvc1 " : "") : Encoders.Args(venc, U.S(Cfg, "quality", "Normal"), EncoderPool.CapKbps(stream, w, h, U.S(Cfg, "quality", "Normal"), EncoderPool.CodecOf(venc), 0)) + " ") +
+                // re-encoding: the encoder's device before -i (VA-API) and its filter chain (upload to the GPU); software decoding
+                string args = "-hide_banner -loglevel error -nostdin " + (copyVideo ? "" : Encoders.InputArgs(venc, true)) + "-fflags +genpts -i " + Ff.Q(file) + " -map 0:v:0 " + audioArgs +
+                              (copyVideo ? "-c:v copy " + (codec == "hevc" ? "-tag:v hvc1 " : "") : EncoderPool.Filter(venc, "") + Encoders.Args(venc, U.S(Cfg, "quality", "Normal"), EncoderPool.CapKbps(stream, w, h, U.S(Cfg, "quality", "Normal"), EncoderPool.CodecOf(venc), 0)) + " ") +
                               "-f segment " + (cuts.Count > 0 ? "-segment_times " + string.Join(",", cuts.Select(x => x.ToString("0.###", U.Inv))) + " " : "-segment_time 86400 ") +
                               "-segment_format mp4 -segment_format_options movflags=" + frag + " -reset_timestamps 1 -segment_list list.csv -segment_list_type csv -y part_%05d.mp4";
                 var r = Ff.Run(Ff.Ffmpeg, args, (int)Math.Max(120000, dur * 4000), false, work);

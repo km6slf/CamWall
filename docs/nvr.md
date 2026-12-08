@@ -36,9 +36,12 @@ access to that folder.
 - **A video encoder.** The NVR always compresses. At startup it tests every encoder by re-encoding a short 1080p30
   H.264 clip (and an H.265 one when ffmpeg can make it) with the real recording arguments, first decoding in
   software, then with each hardware decoder that suits the encoder (NVENC: `cuda`, `d3d11va`; Quick Sync: `qsv`,
-  `d3d11va`; AMF: `d3d11va`, `dxva2`; Linux: `cuda`, `qsv`, `vaapi`). Recordings use the first hardware decoder
+  `d3d11va`; AMF: `d3d11va`, `dxva2`; Linux: `cuda`, `qsv`, `vaapi`; VA-API: `vaapi`, with the pictures kept on
+  the GPU from decoder to encoder). Recordings use the first hardware decoder
   that passed (`-hwaccel cuda`, never `auto`, which crashed ffmpeg under a Windows service account), or software
-  decoding. A recorder whose hardware decoding fails twice in a row decodes in software, still encoding in
+  decoding. VA-API encoders use quality-capped VBR (QVBR) where the driver has it, else capped VBR (Intel's driver
+  has no QVBR for AV1); the Status page says which, and why an encoder failed (ffmpeg's first error line). A
+  recorder whose hardware decoding fails twice in a row decodes in software, still encoding in
   hardware, before it falls back to copying the camera stream. The Status page shows the encoders, the decoder
   each uses and what was tried. Its order of preference:
   1. AV1 in hardware: NVIDIA RTX 40 series or later (`av1_nvenc`), Intel Arc or Core Ultra (`av1_qsv`), AMD
@@ -54,7 +57,10 @@ access to that folder.
 - **Disk.** At `Normal` quality, AV1 is capped at 300 kbit/s for a sub stream (about 3.2 GB a day) and 1.3 Mbit/s
   for a 1080p main stream (about 14 GB a day). H.265 takes 1.4 times that and H.264 twice that. `Low` is 0.6
   times and `High` 1.8 times. Retention (days, size and a free-space guard) is in `config.json` under
-  `"retention"`.
+  `"retention"`. By default footage is kept 30 days and **at most half of the recordings drive in total**
+  (`retention.totalGb`; `0` = no total limit), so a default install on the system disk can't fill it. The top of
+  the Status page shows what the settings come to at the current recording rate: the size of 30 days of footage,
+  and how many days the limit actually leaves room for.
 
 ## Network and ports
 
@@ -268,7 +274,9 @@ treats this computer as a mesh viewer (for testing).
 
 **Burn in name and time** re-encodes the clip (H.264) with the camera name and the NVR's time (UTC, local or both)
 drawn on each frame. The sidecar records `stamp`. Clips include sound when every piece has it. `stampFont` picks the
-font file.
+font file. The NVR checks that the stamp is really in the picture (the clip's first frame against the recording, in
+the stamp's corner; the sidecar's `stamp.stampCheck` is the difference found) and doesn't keep a clip without it.
+If the hardware encoder fails or loses the stamp, the clip is made with `libx264` instead.
 
 The **ICS 214** draft comes as PDF, editable text and HTML (deployment page, and in the evidence package). It includes
 CamWall AI's shift summary and hourly summaries, SD imports and the time source.
@@ -321,10 +329,11 @@ The header's **Search** link opens CamWall AI's `/search.html?deployment=<id>&ca
 | `encoder` | `auto` | force one encoder (`av1_nvenc`, `libsvtav1`, `copy`, ...) |
 | `quality` | `Normal` | `Low`, `Normal` or `High` |
 | `encoderSessions` | per family | session limits per encoder family |
+| `vaapiDevice` | `/dev/dri/renderD128` | the VA-API device (Linux), e.g. `/dev/dri/renderD129` when a second GPU comes first |
 | `motion` / `motionFraction` | `auto` / 0.02 | motion marks on the timeline |
 | `clockSync` | true | set camera clocks that are more than 2 s off |
 | `clockKeeper` | false | keep camera clocks even while not paired |
-| `retention` | 30 days | `days`, `maxGb`, `eventDays`, `diskGuardPercent` |
+| `retention` | 30 days | `days`, `maxGb` (per camera), `totalGb` (all footage; default half the drive, `0` = none), `eventDays`, `diskGuardPercent` |
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |
 | `meshNetworks` | `10.0.0.0/8` | addresses treated as mesh (RF) rather than LAN |
 | `aiBoxLagMs` | 0 | manual trim for playback overlays: ms taken off CamWall AI's times (raise if boxes trail) |
