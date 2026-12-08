@@ -9,6 +9,13 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 Found by testing on a second Linux host (AMD, Docker), a Windows workstation with three NVIDIA GPUs (built from
 source, and with the Windows installers as services) and the development laptop.
 
+- **AI boxes trailed moving people** (live and in playback) by 1.3-1.7 s: frames were stamped when the decoder released
+  them, after its reordering wait, and the wall and the NVR guessed the video's delay. Now CamWall AI, the NVR and
+  CamWall all stamp a picture by when its packets arrived (new `StreamClock`, from ffmpeg's packet times), the wall
+  matches boxes to the picture it is showing, and playback interpolates boxes between analysed frames. Measured: about
+  65 ms over RTSP, the same for NVR segments. The NVR's `aiBoxLagMs` default is now 0, and each camera has an overlay
+  timing trim for manual correction. `CamWallAI --timing-test` measures it. Running speed uses a fit over 1.5 s of
+  frame timestamps, so repeated frames don't fake a runner.
 - **Windows installers and services**
   - ffmpeg installed by the installer's winget option couldn't be run by the services' accounts. All three installers
     now set up a shared copy in `C:\Program Files\CamWall ffmpeg` that the services can read, and the NVR and AI
