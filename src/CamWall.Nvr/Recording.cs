@@ -170,6 +170,7 @@ namespace CamWall.Nvr
                             .OrderBy(s => string.IsNullOrEmpty(U.S(s, "rtsp")) ? 1 : 0).FirstOrDefault()
                        ?? (want == "Sub" ? cands.OrderBy(px).FirstOrDefault() : cands.OrderByDescending(px).FirstOrDefault());
             if (mode == "Both" && want == "Sub" && cands.Count == 1) return null;   // one stream only: record it once, as Main
+            string note = SubTooBig(id, want, pick, cands, px);
 
             var cc = CamCfg(id);
             var spec = new RecSpec {
@@ -177,7 +178,7 @@ namespace CamWall.Nvr
                 Width = (int)U.L(pick, "width"), Height = (int)U.L(pick, "height"), Fps = U.D(pick, "fps"),
                 Quality = U.S(cc, "quality", U.S(c, "quality", U.S(Cfg, "quality", "Normal"))),
                 EncoderPref = U.S(cc, "encoder", U.S(c, "encoder", U.S(Cfg, "encoder", "auto"))),
-                MaxKbps = (int)U.L(cc, "maxKbps", U.L(c, "maxKbps", 0)), Audio = U.B(c, "recordAudio") };
+                MaxKbps = (int)U.L(cc, "maxKbps", U.L(c, "maxKbps", 0)), Audio = U.B(c, "recordAudio"), Note = note };
             string user = U.S(c, "user"), pass = U.S(c, "pass");
             string rtsp = U.S(pick, "rtsp"), mjpeg = U.S(pick, "mjpeg"), devIn = dev ? U.S(pick, "devInput") : null;
             if (!string.IsNullOrEmpty(devIn))
@@ -195,6 +196,21 @@ namespace CamWall.Nvr
                 spec.InputArgs = "-use_wallclock_as_timestamps 1 -rw_timeout 15000000 -f mjpeg -i " + Ff.Q(WithLogin(mjpeg, user, pass));
             }
             return spec;
+        }
+
+        // Safety net for multi-channel devices (NVRs, hubs) whose stream roles were ranked across channels: a "Sub" of
+        // 1280x720 or more while the camera has a smaller stream, among many streams or next to another of the same size,
+        // is probably another channel's main stream.
+        readonly HashSet<string> subWarned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string SubTooBig(string id, string want, Dictionary<string, object> pick, List<Dictionary<string, object>> cands, Func<Dictionary<string, object>, long> px)
+        {
+            if (want != "Sub" || px(pick) < 1280L * 720) return null;
+            var small = cands.Where(s => px(s) > 0 && px(s) < px(pick)).OrderBy(px).FirstOrDefault();
+            if (small == null || (cands.Count < 4 && cands.Count(s => px(s) == px(pick)) < 2)) return null;
+            string note = "\"Sub\" is " + U.L(pick, "width") + "x" + U.L(pick, "height") + " but the camera also has a " + U.L(small, "width") + "x" + U.L(small, "height") +
+                          " stream: if this is one channel of an NVR or hub, split it into channels in CamWall (camera's Edit page)";
+            lock (subWarned) if (subWarned.Add(id + "|" + note)) Log("WARNING: recorder " + id + "/Sub: " + note);
+            return note;
         }
 
         static string WithLogin(string url, string user, string pass)

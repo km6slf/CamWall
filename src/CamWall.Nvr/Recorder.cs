@@ -22,6 +22,7 @@ namespace CamWall.Nvr
     {
         public string CamId, CamName, Stream, Mode;      // Stream: "Main" or "Sub"; Mode: "Sub", "Main", "Both"
         public string InputArgs;                          // everything up to and including -i "<url>"
+        public string Note;                               // a warning for the Status page (e.g. "Sub" looks like a main stream)
         public bool Mjpeg, Dev, DevEncodeOnly, DevBreakEncoder;   // DevBreakEncoder: dev-mode test of the copy fallback
         public bool RawInput;                             // dev mode: InputArgs are a "devInput" (no hardware decoding before it)
         public bool Audio;                                // the camera's "recordAudio": record its audio (as Opus) too
@@ -201,7 +202,7 @@ namespace CamWall.Nvr
                 // an old error is dropped once two minutes have been recorded since
                 { "lastEndUtc", LastEndUtc }, { "error", LastErrorMs > 0 && LastEndUtc > LastErrorMs + 120000 ? "" : LastError }, { "errorUtc", LastErrorMs }, { "relayViewers", Encoded.Viewers + (Source != null ? Source.Viewers : 0) },
                 { "decoding", Encoder == "copy" ? "" : Decoding },
-                { "copyFallbackUntil", encFallbackUntil > DateTime.UtcNow ? (object)new DateTimeOffset(encFallbackUntil).ToUnixTimeMilliseconds() : null } };
+                { "copyFallbackUntil", encFallbackUntil > DateTime.UtcNow ? (object)new DateTimeOffset(encFallbackUntil).ToUnixTimeMilliseconds() : null }, { "note", Spec.Note } };
         }
 
         // Called by the supervisor every 250 ms.

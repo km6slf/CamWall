@@ -961,7 +961,7 @@ async function loadHardware() {
     '</td><td>' + (e.ok ? e.speed + 'x' : '') + '</td><td>' + (e.ok ? e.probeKbps + ' kbit/s' : '') + '</td><td>' + e.inUse + '</td><td class="dim small">' + esc(e.error) + '</td></tr>').join('');
   const rec = (h.recorders || []).map(r => '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.stream) + '</td><td>' + esc(r.state) + '</td><td>' + esc(r.encoder) + (r.copyFallbackUntil ? ' (copy fallback)' : '') +
     '</td><td>' + esc(r.codec || '') + ' ' + (r.width ? r.width + 'x' + r.height : '') + '</td><td>' + r.segments + '</td><td>' + (r.lastEndUtc ? fmtTime(r.lastEndUtc) : '') + '</td><td class="dim small">' +
-    (r.error && r.state === 'recording' && r.errorUtc ? 'Last error (' + new Date(r.errorUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '): ' : '') + esc(r.error) + '</td></tr>').join('');
+    (r.note ? '<span style="color:#e0a040">' + esc(r.note) + '</span><br>' : '') + (r.error && r.state === 'recording' && r.errorUtc ? 'Last error (' + new Date(r.errorUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '): ' : '') + esc(r.error) + '</td></tr>').join('');
   const off = (clock.offsets || []).map(o => '<tr><td>' + esc(o.camera_id) + '</td><td>' + o.offset_ms + ' ms</td><td>' + esc(o.method) + '</td><td>' + esc(o.keeper) + '</td><td>' + fmtTime(o.measured_utc) + '</td></tr>').join('');
   const sg = h.storage || {}, usedPct = sg.totalGb ? Math.round(100 * (sg.totalGb - sg.freeGb) / sg.totalGb) : 0;
   const storage = '<h3 style="margin-top:0">Storage</h3>' + (sg.warning ? '<p class="pf-warn small">' + esc(sg.warning) + '</p>' : '') +

@@ -8,6 +8,7 @@
 // code CamWall uses while it keeps the clocks itself.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 
 namespace CamWall.Nvr
@@ -41,6 +42,8 @@ namespace CamWall.Nvr
         {
             var readings = new List<object>();
             bool syncOn = U.B(Cfg, "clockSync", true);
+            // channels of one NVR or hub share the device's clock: read and set it once, the others take that reading
+            var byDevice = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var c in Cameras())
             {
                 if (RecordModeOf(c) == null || U.B(c, "dev")) continue;
@@ -58,6 +61,9 @@ namespace CamWall.Nvr
                     }
                     url = "http://" + ip + "/onvif/device_service";
                 }
+                string leader;
+                if (byDevice.TryGetValue(url, out leader)) { SharedReading(id, leader, readings); continue; }
+                byDevice[url] = id;
                 string user = U.S(c, "user"), pass = U.S(c, "pass");
                 long lastOff = Db.Long("SELECT offset_ms FROM clock_offsets WHERE camera_id=@p0 ORDER BY measured_utc DESC LIMIT 1", id);
                 var r = Onvif.ReadClock(SoapFor(url, user, pass, lastOff), () => DateTime.UtcNow);
@@ -99,6 +105,19 @@ namespace CamWall.Nvr
                 if (!res.Ok) ClockStatus += "; CamWall did not take them (" + (res.Error ?? "HTTP " + res.Status) + ")";
             }
             return readings;
+        }
+
+        // Another channel of a device already read this pass: this camera takes the same reading.
+        void SharedReading(string id, string leader, List<object> readings)
+        {
+            var last = readings.OfType<Dictionary<string, object>>().LastOrDefault(r => U.S(r, "camera") == leader);
+            if (last == null) return;
+            var copy = new Dictionary<string, object>(last);
+            copy["camera"] = id;
+            readings.Add(copy);
+            if (U.S(last, "error") == null)
+                Db.Exec("INSERT INTO clock_offsets(camera_id,measured_utc,offset_ms,method,interval_id,keeper,synced,tz) VALUES(@p0,@p1,@p2,@p3,(SELECT COALESCE(MAX(interval_id),1) FROM clock_offsets WHERE camera_id=@p0),'nvr',0,@p4)",
+                        id, U.L(last, "measuredUtc"), U.L(last, "offsetMs"), U.S(last, "method"), U.S(last, "tz"));
         }
 
         // SOAP to one camera; the WS-Security timestamp is in the camera's time (our clock plus its last known offset).

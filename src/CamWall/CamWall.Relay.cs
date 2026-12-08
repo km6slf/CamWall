@@ -88,7 +88,7 @@ namespace CamWall
                 lock (c.Lock)
                     foreach (var s in c.Streams)
                     {
-                        if (s.Rtsp == null || (s.Encoding != "H.264" && s.Encoding != "H.265") || string.IsNullOrEmpty(s.Role)) continue;
+                        if (s.Rtsp == null || (s.Encoding != "H.264" && s.Encoding != "H.265") || string.IsNullOrEmpty(s.Role) || s.Role == OtherChannelRole) continue;
                         bool dup = false;
                         foreach (var e in entries) if (SameRole(S(e, "stream", ""), s.Role)) dup = true;
                         if (dup) continue;

@@ -27,6 +27,32 @@
 Write RTSP addresses without the login: CamWall keeps the camera's login separately (encrypted) and adds it when
 it connects. A login written into an address (`rtsp://user:pass@...`) is taken out and used as the camera's login.
 
+## NVRs and hubs with channels
+
+An NVR, DVR or camera hub (for example the Reolink Home Hub) is one ONVIF device with several **channels**: each
+channel is a physical camera with its own main and sub-stream. CamWall tells them apart by the ONVIF **video
+source** each media profile belongs to, and treats each channel as its own camera:
+
+- **Inspect** lists the channels (Channel 1, 2, ...) with their picture size and PTZ, and the streams with the
+  channel they belong to. Tick the channels to add and name them (by default "<device> ch1", "ch2", ...);
+  **Add selected** adds one camera per channel. A channel already on the wall shows its camera's name instead.
+- **Main and Sub** are ranked within a channel only. Each channel's camera records, relays and is analysed with
+  its own sub-stream, and full screen uses its own main stream.
+- **PTZ** and presets use the channel's own PTZ profile; channels without PTZ have no PTZ controls.
+- **Re-check streams** on a channel's camera takes only that channel's streams again.
+- **Clock**: the channels share the device's clock, so CamWall (and the NVR, when it keeps the clocks) reads and
+  sets it once per device and gives every channel the same reading. The device's clock is kept right if any of
+  its channels has **Keep this camera's clock right** on.
+
+**Cameras added before CamWall knew channels** (2.1 and the first 2.2 builds) hold every channel's streams in one camera, with
+Main and Sub ranked across all of them: its "Sub" can be another channel's main stream, which the NVR then records
+at main-stream size. CamWall logs a warning at start for such a camera, and its **Edit** page shows it with
+**Split into channels**: CamWall checks the device again, you pick the channel this camera keeps (it keeps its
+name, settings and recordings) and the ones to add as new cameras ("<name> ch2", ...; with this camera's
+settings, recording off until you turn it on). Until it is split, such a camera uses its first channel's streams
+once the device has been checked again. The NVR also warns on its Status page (recorders table) and in its log
+when a camera's "Sub" is 1280×720 or more while a smaller stream exists and the camera has many streams.
+
 ## RTSP-only cameras
 
 A camera that offers only RTSP video (no snapshot, no MJPEG) works like any other:

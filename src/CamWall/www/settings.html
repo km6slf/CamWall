@@ -537,6 +537,10 @@ function renderCameras() {
           '<label title="Overlays are timed from the picture\'s own time and should line up without this. If boxes trail moving people, try -100 to -300; if they lead, a positive value.">Overlay timing trim (ms) ' +
           '<input name="overlayDelayMs" type="number" min="-2000" max="2000" step="50" style="width:90px" value="' + (c.overlayDelayMs || 0) + '"></label>' : '') +
         '</div></details>' +
+      (c.channelWarning ? '<div class="msg err" style="width:100%">' + esc(c.channelWarning) +
+        ' <button class="btn small" type="button" data-split="' + esc(c.id) + '" title="Check the device for its channels and make each one its own camera">Split into channels</button>' +
+        '<div data-splitbox="' + esc(c.id) + '"></div></div>' : '') +
+      (c.channelName ? '<div class="muted" style="width:100%">' + esc(c.channelName) + ' of a multi-channel device (NVR or hub): it shares the device\'s login and clock.</div>' : '') +
       '<button class="btn primary">Save</button> <button class="btn" type="button" data-cancel>Cancel</button> ' +
       '<button class="btn" type="button" data-recheck="' + esc(c.id) + '" title="Inspect the camera again to find its streams (main, sub, live...)">Re-check streams</button>' +
       '<div class="muted" style="width:100%">Direct link: <span class="mono">' + esc(location.origin + '/?cam=' + encodeURIComponent(c.id)) + '</span> ' +
@@ -601,6 +605,8 @@ $('camRows').addEventListener('click', async e => {
       await load();
     } catch (err) { say('camMsg', err.message); t.disabled = false; }
   }
+  else if (t.dataset.split) splitStart(t);
+  else if (t.dataset.splitgo) splitGo(t);
   else if (t.dataset.remove) {
     const c = S.cameras.find(x => x.id === t.dataset.remove);
     if (!confirm('Remove "' + c.name + '" from the wall?' + (c.origin === 'mesh' ? '\n\nIt will also be hidden from mesh discovery (you can restore it under Network).' : ''))) return;
@@ -626,6 +632,43 @@ $('camRows').addEventListener('submit', async e => {
   }, 'Saved.');
   if (ok) { editing = null; renderCameras(); }
 });
+
+// "Split into channels": inspect the device, then pick the channel this camera keeps and the ones added as new cameras.
+let splitJob = null;
+async function splitStart(t) {
+  const c = S.cameras.find(x => x.id === t.dataset.split), box = document.querySelector('[data-splitbox="' + CSS.escape(c.id) + '"]');
+  t.disabled = true;
+  say('camMsg', 'Checking ' + c.name + ' for channels (this can take up to a minute)...', true);
+  try {
+    const st = await api('inspect', { host: c.host, cameraId: c.id });
+    const j = await poll(st.data.job, j => say('camMsg', j.log[j.log.length - 1] || '...', true));
+    if (j.error) throw new Error(j.error);
+    splitJob = st.data.job;
+    const chs = j.result.channels || [];
+    if (chs.length < 2) {
+      await api('camera-streams', { id: c.id, job: splitJob });
+      say('camMsg', 'The device reports one channel only; its streams were checked again and Main/Sub set from that channel.', true);
+      return load();
+    }
+    say('camMsg', 'Found ' + chs.length + ' channels. Pick the one "' + c.name + '" keeps, and the ones to add as new cameras.', true);
+    box.innerHTML = '<table style="margin:8px 0"><thead><tr><th>Channel</th><th>Picture</th><th>This camera</th><th>Add as new camera</th></tr></thead><tbody>' +
+      chs.map((ch, i) => '<tr><td>' + esc(ch.name) + (ch.ptz ? ' <span class="tag">PTZ</span>' : '') + '</td><td>' + esc(ch.width ? ch.width + '×' + ch.height : '?') + ' ' + esc(ch.encoding || '') +
+        '</td><td><input type="radio" name="splitKeep" value="' + esc(ch.source) + '"' + (i === 0 ? ' checked' : '') + '></td><td>' +
+        (ch.knownAs ? '<span class="muted">on wall: ' + esc(ch.knownAs) + '</span>' : '<input type="checkbox" name="splitAdd" value="' + esc(ch.source) + '"' + (i > 0 ? ' checked' : '') + '>') + '</td></tr>').join('') +
+      '</tbody></table><button class="btn primary" type="button" data-splitgo="' + esc(c.id) + '">Split</button>' +
+      ' <span class="muted">New cameras are named "' + esc(c.name) + ' ch2" and so on, with this camera\'s settings; recording is off until you turn it on.</span>';
+  } catch (err) { say('camMsg', err.message); t.disabled = false; }
+}
+async function splitGo(t) {
+  const f = t.closest('form'), keep = (f.querySelector('input[name=splitKeep]:checked') || {}).value;
+  const add = [...f.querySelectorAll('input[name=splitAdd]:checked')].map(x => x.value).filter(v => v !== keep);
+  t.disabled = true;
+  try {
+    const r = await api('camera-split', { id: t.dataset.splitgo, job: splitJob, keep, add });
+    say('camMsg', 'Split: this camera is now ' + r.data.kept + (r.data.added.length ? '; added ' + r.data.added.join(', ') : '') + '.', true);
+    editing = null; await load();
+  } catch (err) { say('camMsg', err.message); t.disabled = false; }
+}
 
 // Clipboard API only works on https or localhost; on a LAN address fall back to the old copy command.
 async function copyText(text) {
@@ -680,11 +723,22 @@ function showInspect(j) {
   }
   res.className = 'result good';
   const streams = r.streams || [];
-  const profiles = streams.map(s => '<tr><td><b>' + esc(s.role) + '</b></td><td>' + esc(s.width ? s.width + '×' + s.height : '?') +
+  const chOf = s => { const ch = (r.channels || []).find(x => x.source === s.source); return ch ? ch.name + ' · ' : ''; };
+  const profiles = streams.map(s => '<tr><td><b>' + esc(chOf(s) + s.role) + '</b></td><td>' + esc(s.width ? s.width + '×' + s.height : '?') +
     (s.encoding ? ' · ' + esc(s.encoding) : '') + '</td><td>' + esc(s.name || s.key) + '</td><td>' +
     (s.snapshot ? 'yes' + (s.snapKB ? ' (' + s.snapKB + ' KB)' : '') : '-') + '</td><td>' + (s.mjpeg ? '<span class="tag cam">yes</span>' : '-') +
     '</td><td class="mono">' + esc(s.rtsp || '') + '</td></tr>').join('');
   const device = [r.manufacturer, r.model].filter(Boolean).join(' ');
+  const chs = r.channels || [], base = r.suggestedName || r.host;
+  // NVR or hub: one camera per channel
+  const chForm = '<p>This device has <b>' + chs.length + ' channels</b> (separate cameras). Each one you pick becomes its own camera on the wall, with its own Main and Sub stream.</p>' +
+    '<form class="form" id="addForm"><table style="margin-bottom:8px"><thead><tr><th>Add</th><th>Channel</th><th>Picture</th><th>Name on the wall</th></tr></thead><tbody>' +
+    chs.map(ch => '<tr><td>' + (ch.knownAs ? '' : '<input type="checkbox" name="chAdd" value="' + esc(ch.source) + '" checked>') + '</td><td>' + esc(ch.name) +
+      (ch.ptz ? ' <span class="tag">PTZ</span>' : '') + '</td><td>' + esc(ch.width ? ch.width + '×' + ch.height : '?') + ' ' + esc(ch.encoding || '') + '</td><td>' +
+      (ch.knownAs ? '<span class="muted">on wall: ' + esc(ch.knownAs) + '</span>' : '<input name="chName" data-source="' + esc(ch.source) + '" size="22" value="' + esc(base + ' ch' + ch.index) + '">') + '</td></tr>').join('') +
+    '</tbody></table>' + speedSelect('aSpeed', r.suggestedSpeed) +
+    (r.ptzAvailable || chs.some(ch => ch.ptz) ? '<label class="check"><input type="checkbox" id="aPtz" checked> PTZ controls (channels that have PTZ)</label>' : '') +
+    '<button class="btn primary">Add selected</button></form><div class="msg" id="aMsg"></div>';
   res.innerHTML =
     '<b>Camera found' + (r.knownAs ? ' (already on the wall as "' + esc(r.knownAs) + '")' : '') + '</b>' +
     '<dl class="kv">' +
@@ -698,7 +752,7 @@ function showInspect(j) {
       '<dt>Live video</dt><dd>' + (streams.some(s => s.mjpeg) ? 'yes (MJPEG)' : streams.some(s => s.rtsp) ? 'RTSP' + (streams.some(s => s.snapshot) ? '' : ' only: wall pictures come from the video stream') + ' (shown as video when CamWall\'s encoder is available)' : 'no: snapshots only') + '</dd>' +
     '</dl>' +
     (profiles ? '<table style="margin-bottom:12px"><thead><tr><th>Stream</th><th>Size · codec</th><th>Camera calls it</th><th>Snapshot</th><th>Live MJPEG</th><th>RTSP video</th></tr></thead><tbody>' + profiles + '</tbody></table>' : '') +
-    (r.knownAs ? '' :
+    (r.knownAs ? '' : chs.length > 1 ? chForm :
     '<form class="form" id="addForm"><label>Name on the wall <input id="aName" required size="24" value="' + esc(r.suggestedName || r.host) + '"></label>' +
     speedSelect('aSpeed', r.suggestedSpeed) +
     (streams.length > 1 ? '<label>On the wall ' + streamSelect('aWall', streams, r.wallStream) + '</label>' +
@@ -709,6 +763,13 @@ function showInspect(j) {
   if (f) f.addEventListener('submit', async e => {
     e.preventDefault();
     const el = f.elements;
+    if (chs.length > 1) {
+      const channels = [...f.querySelectorAll('input[name=chAdd]:checked')].map(x => ({ source: x.value, name: f.querySelector('input[name=chName][data-source="' + CSS.escape(x.value) + '"]').value }));
+      const ok = await act('aMsg', () => api('camera-add', { job: inspectJob, channels, speed: el.aSpeed.value, ptz: $('aPtz') ? $('aPtz').checked : false }),
+                           'Added ' + channels.length + ' camera(s). They will appear on the wall within a few seconds.');
+      if (ok) f.querySelector('button').disabled = true;
+      return;
+    }
     const ok = await act('aMsg', () => api('camera-add', { job: inspectJob, name: $('aName').value, ptz: $('aPtz') ? $('aPtz').checked : false,
                                                            speed: el.aSpeed.value, wallStream: el.aWall ? el.aWall.value : undefined,
                                                            focusStream: el.aFull ? el.aFull.value : undefined }),

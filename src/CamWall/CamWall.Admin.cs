@@ -40,6 +40,7 @@ namespace CamWall
                     case "camera-update": error = UpdateCamera(b); break;
                     case "camera-remove": error = RemoveCamera(b); break;
                     case "camera-streams": error = UpdateStreamsFromInspect(b); break;
+                    case "camera-split": error = SplitCamera(b, out data); break;   // CamWall.Channels.cs
                     case "camera-rtsp": error = AdminCameraRtsp(b, out data); break;
                     case "url-test": error = AdminUrlTest(b, out data); break;
                     case "network": error = AdminNetwork(b, ctx.Request.RemoteAddress, out data); break;
@@ -101,7 +102,8 @@ namespace CamWall
                         { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
                         { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
                         { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays }, { "overlayDelayMs", c.OverlayDelayMs },
-                        { "relays", RelaysFor(c.Id).Count }, { "snapshotOnly", SnapshotOnly(c) } });
+                        { "relays", RelaysFor(c.Id).Count }, { "snapshotOnly", SnapshotOnly(c) },
+                        { "channel", c.Channel }, { "channelName", c.ChannelName }, { "channelWarning", ChannelWarning(c) } });
                 }
             }
             return new Dictionary<string, object> {
@@ -291,6 +293,7 @@ namespace CamWall
         {
             var j = GetJob(S(b, "job", ""));
             if (j == null || j.Kind != "inspect" || !j.Done || j.Cam == null) return "Inspect the camera first (the result may have expired; inspect it again).";
+            if (SourcesOf(j.Cam.Streams).Count > 1) return AddChannels(b, j);   // NVR or hub: one camera per channel
             string name = S(b, "name", "").Trim();
             string bad = CheckName(name);
             if (bad != null) return bad;
@@ -326,11 +329,19 @@ namespace CamWall
             if (j == null || j.Kind != "inspect" || !j.Done || j.Cam == null) return "The stream check didn't succeed; nothing changed.";
             var s = j.Cam;
             bool hadLive = c.GridMjpeg != null || c.HiMjpeg != null;
+            // one channel of a multi-channel device: only that channel's streams and PTZ profile
+            string ptzToken = s.PtzToken;
+            if (c.Channel != null)
+            {
+                if (!SourcesOf(s.Streams).Contains(c.Channel)) return "The device no longer reports this camera's channel (" + (c.ChannelName ?? c.Channel) + "); nothing changed.";
+                ptzToken = ChannelPtzToken(s, c.Channel);
+            }
             lock (c.Lock)
             {
                 c.Streams = new List<StreamInfo>();
-                foreach (var x in s.Streams) c.Streams.Add(StreamInfo.FromDict(x.ToDict()));
-                if (s.MediaUrl != null) { c.DeviceUrl = s.DeviceUrl; c.MediaUrl = s.MediaUrl; c.PtzUrl = s.PtzUrl; c.PtzToken = s.PtzToken; }
+                foreach (var x in s.Streams) if (c.Channel == null || x.Source == c.Channel) c.Streams.Add(StreamInfo.FromDict(x.ToDict()));
+                AssignRoles(c.Streams);
+                if (s.MediaUrl != null) { c.DeviceUrl = s.DeviceUrl; c.MediaUrl = s.MediaUrl; c.PtzUrl = s.PtzUrl; c.PtzToken = ptzToken; }
                 bool liveNow = false;
                 foreach (var x in c.Streams) if (x.Mjpeg != null) liveNow = true;
                 if (liveNow && !hadLive && c.Speed == "fast") c.Speed = "live";   // new live stream on a fast camera: use it

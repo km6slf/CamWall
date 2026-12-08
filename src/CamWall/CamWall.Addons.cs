@@ -596,6 +596,7 @@ namespace CamWall
                     {
                         var streams = new List<object>();
                         foreach (var s in c.Streams)
+                            if (s.Role != OtherChannelRole)   // another channel's streams aren't this camera's
                             streams.Add(new Dictionary<string, object> {
                                 { "key", s.Key }, { "role", s.Role }, { "encoding", s.Encoding },
                                 { "width", s.Width }, { "height", s.Height }, { "rtsp", s.Rtsp }, { "mjpeg", s.Mjpeg }, { "snapshot", s.Snapshot } });
@@ -603,7 +604,7 @@ namespace CamWall
                             { "id", c.Id }, { "name", c.Name }, { "ip", c.Ip }, { "ptz", c.Ptz }, { "tz", c.ClockTz }, { "source", c.Source },
                             { "onvif", c.DeviceUrl }, { "deviceUrl", c.DeviceUrl }, { "media", c.MediaUrl }, { "clockApi", c.ClockApi }, { "clockSync", c.ClockSync }, { "hideOsd", c.HideOsd },
                             { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "speed", c.Speed },
-                            { "recordAudio", c.RecordAudio },
+                            { "recordAudio", c.RecordAudio }, { "channel", c.Channel },
                             { "wallStream", c.WallStream }, { "focusStream", c.FocusStream }, { "streams", streams } };
                         // Camera logins only on a local LAN: across a routed link they would travel in clear.
                         if (logins) { d["user"] = c.User; d["pass"] = c.Pass; }
