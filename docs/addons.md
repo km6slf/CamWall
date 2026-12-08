@@ -238,7 +238,12 @@ default and saved per browser. Overlays draw CamWall AI's boxes, labels, zones a
   uses for pictures and video. The subscription closes 10 seconds after the last viewer leaves.
 - Zones come from `GET <ai>/api/svc/zones?cam=<id>` (`{ zones:[{ name, kind ("zone"|"line"|"door"), points }] }`).
   CamWall reads them again every 5 minutes.
-- The browser draws on a canvas over the picture. It delays the boxes by the picture's own measured delay so that
-  they line up.
+- The browser draws on a canvas over the picture, for the moment the picture on screen was taken. CamWall AI stamps
+  each analysed frame with when its packets came off the network (ffmpeg's `-debug_ts` packet times, so decoder and
+  filter delays don't count), and CamWall tells the browser the same for its video: each video record carries the
+  UTC of the video's media time 0, each picture record when the picture arrived. Between two analysed frames each
+  box is moved in proportion; boxes more than 0.6 s older than the picture aren't drawn.
+- Admins can trim the timing per camera (**Overlay timing trim**, -2000 to 2000 ms, default 0) if a camera's boxes
+  still trail (negative) or lead (positive) moving people.
 - Mesh viewers get at most 2 updates a second.
 - Admins can turn overlays off for one camera in its editor: **Allow CamWall AI overlays on this camera**.

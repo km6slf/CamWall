@@ -2,6 +2,7 @@
 //
 //   CamWallAI [--home <dir>] [--backend auto|memryx|onnx-cpu|onnx] [--port <n>]   run (as a service, or in a terminal)
 //   CamWallAI --selftest [--selftest-out <dir>]      deterministic test of the event rules and helpers (SelfTest.cs)
+//   CamWallAI --timing-test [bar | <url>] [seconds] [fps]   frame stamps against a moving-bar picture (TimingTest.cs)
 //   CamWallAI --llm-metadata <kind> <url> <model>    what a language model server says about a model
 //   CamWallAI --version
 //
@@ -45,6 +46,7 @@ namespace CamWall.Ai
             // diagnostics: what a model server says about a model (LlmCaps.cs): --llm-metadata <kind> <url> <model>
             int mi = a.IndexOf("--llm-metadata");
             if (mi >= 0 && mi + 3 < a.Count) { Console.WriteLine(new JsonCompat().Serialize(Narrator.Metadata(a[mi + 1], a[mi + 2], null, a[mi + 3]))); return 0; }
+            if (a.Contains("--timing-test")) return TimingTest.Run(a);   // frame stamps against a moving-bar picture (TimingTest.cs)
             if (a.Contains("--selftest")) { int oi = a.IndexOf("--selftest-out"); return SelfTest.Run(oi >= 0 && oi + 1 < a.Count ? a[oi + 1] : null); }   // SelfTest.cs
             string appDir = AppContext.BaseDirectory;
             string home = ResolveHome(a, appDir);

@@ -307,6 +307,10 @@ namespace CamWall.Ai
             Check("Single runner", "1 runner (logged only)", true, Run("event_space", null, runners(1, 2.5), 6), "single_runner");
             Check("Single runner", "4 runners (that is a group)", false, Run("event_space", null, runners(4, 2.5), 6), "single_runner");
             Check("Single runner", "1 walker", false, Run("event_space", null, runners(1, 0.8), 6), "single_runner");
+            // a walking pace seen through a feed that repeats frames (the picture changes every third frame, then jumps):
+            // speed comes from the frames' times, so the jumps don't read as running
+            Func<Actor, double, Actor> jerky = (w, every) => new Actor { Label = w.Label, At = t => w.At(Math.Floor(t / every + 1e-9) * every) };
+            Check("Single runner", "1 walker (1.3 bh/s) through a feed repeating frames", false, Run("event_space", null, new List<Actor> { jerky(Walker(0.1, 0.4, 1.3, 0, 0.12), 0.6) }, 8), "single_runner");
             // sensitivity
             Check("Sensitivity", "3 runners, group running at normal (needs 3)", true, Run("event_space", null, runners(3, 2.5), 6), "group_running");
             Check("Sensitivity", "3 runners, group running at low (needs 4)", false, Run("event_space", null, runners(3, 2.5), 6, sens: D("group_running", "low")), "group_running");

@@ -130,16 +130,22 @@ namespace CamWall.Ai
             var b = t.Box;
             t.History.Add(new Track.Sample { T = now, Foot = b.Foot, H = b.H, Aspect = b.H > 0 ? b.W / b.H : 0 });
             while (t.History.Count > 2 && now - t.History[0].T > 10000) t.History.RemoveAt(0);
-            // speed over the last ~1.5 s, in body heights per second (scene independent)
+            // speed over the last ~1.5 s, in body heights per second (scene independent): the least-squares slope of the
+            // foot against each frame's own time (its capture stamp), not a frame count, so uneven frames, a frame that
+            // repeats the one before (no motion, then a jump) or one jittery box move it far less than two end points
             Track.Sample a = t.History[0];
             for (int i = t.History.Count - 1; i >= 0; i--) if (now - t.History[i].T >= 1500) { a = t.History[i]; break; }
             double dt = (now - a.T) / 1000.0;
             if (dt >= 0.4)
             {
-                double hs = 0; int n = 0;
-                foreach (var s in t.History) if (s.T >= a.T) { hs += s.H; n++; }
+                double hs = 0, st = 0, sx = 0, sy = 0; int n = 0;
+                foreach (var s in t.History) if (s.T >= a.T) { hs += s.H; st += (s.T - a.T) / 1000.0; sx += s.Foot.X; sy += s.Foot.Y; n++; }
                 double bh = Math.Max(1e-3, hs / Math.Max(1, n));
-                double dx = b.Foot.X - a.Foot.X, dy = b.Foot.Y - a.Foot.Y;
+                double mt = st / n, mx = sx / n, my = sy / n, stt = 0, stx = 0, sty = 0;
+                foreach (var s in t.History)
+                    if (s.T >= a.T) { double u = (s.T - a.T) / 1000.0 - mt; stt += u * u; stx += u * (s.Foot.X - mx); sty += u * (s.Foot.Y - my); }
+                double vx = stt > 0 ? stx / stt : 0, vy = stt > 0 ? sty / stt : 0;   // picture widths / heights per second
+                double dx = vx * dt, dy = vy * dt;
                 // pictures are wider than tall: x is in picture widths, so scale it to heights by the aspect of the frame
                 double dist = Math.Sqrt(dx * dx * Aspect * Aspect + dy * dy);
                 t.SpeedBh = dist / bh / dt;

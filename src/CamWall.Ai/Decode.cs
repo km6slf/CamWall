@@ -4,6 +4,12 @@
 // Source, best first: the NVR's relay of the camera (variant "source", the untouched camera stream; any other
 // variant if that one is missing), else the camera's sub-stream from CamWall's camera list. H.264, H.265 and AV1
 // all decode; hardware decoding (NVDEC, QSV, D3D11VA, VAAPI, VideoToolbox) is used when ffmpeg has one that works.
+//
+// Frame times: each frame is stamped with when it came off the network (its stream time mapped with Core's
+// StreamClock, from ffmpeg's -debug_ts), not when the decoder delivered it: decoders hold pictures back (about a
+// second for an H.264 stream that doesn't declare "no B-frames"), and CamWall and the NVR stamp their video the same
+// way, so the boxes line up with the picture. Frames are thinned to the analysis rate with "select", which keeps each
+// frame's own time (the "fps" filter moved times onto its grid and held every frame until the next one arrived).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -135,7 +141,7 @@ namespace CamWall.Ai
         public Func<SourceSpec> Refresh;       // the current address (fresh relay token) before each (re)connect
         public Action OnForbidden = delegate { };
         public string State = "starting", LastError = "";
-        public long Frames;
+        public long Frames, Repeats;      // Repeats: frames identical to the one before, not passed on
         public double MeasuredFps;
         public bool NoUpscale;          // only shrink to fit (the face watch wants the main stream's own pixels)
 
@@ -175,26 +181,31 @@ namespace CamWall.Ai
 
         string Args()
         {
-            var a = new StringBuilder("-hide_banner -loglevel info -nostats -nostdin ");   // info: showinfo reports each frame's timestamp
+            // info: showinfo reports each frame's timestamp; -debug_ts each packet's (StreamClock)
+            var a = new StringBuilder("-hide_banner -loglevel info -nostats -nostdin -debug_ts ");
             string url = Spec.Url;
             string input;
             if (url.StartsWith("lavfi:")) { a.Append("-re -f lavfi "); input = url.Substring(6); }
             else if (url.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase))
             {
                 a.Append(Ffmpeg.HwArgs(Ffmpeg.HwAccel));
-                a.Append("-probesize 1000000 -analyzeduration 1000000 -timeout 15000000 -rtsp_transport tcp ");
+                a.Append("-flags low_delay -probesize 1000000 -analyzeduration 1000000 -timeout 15000000 -rtsp_transport tcp ");   // low_delay: no reorder wait (as CamWall's live video)
                 input = WithLogin(url, Spec.User, Spec.Pass);
             }
             else if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             {
-                a.Append(Ffmpeg.HwArgs(Ffmpeg.HwAccel)).Append("-rw_timeout 15000000 ");
+                a.Append(Ffmpeg.HwArgs(Ffmpeg.HwAccel)).Append("-flags low_delay -rw_timeout 15000000 ");
                 input = WithLogin(url, Spec.User, Spec.Pass);
             }
             else { a.Append(Ffmpeg.HwArgs(Ffmpeg.HwAccel)).Append("-re -stream_loop -1 "); input = url; }   // local file (development)
             a.Append("-i \"").Append(input.Replace("\"", "%22")).Append("\" -an -sn -dn ");
             string size = NoUpscale ? "'min(" + maxW + ",iw)':'min(" + maxH + ",ih)'" : maxW + ":" + maxH;
-            a.Append("-vf \"fps=" + Fps.ToString("0.###", CultureInfo.InvariantCulture) + ",scale=" + size + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,showinfo\" ");
-            a.Append("-pix_fmt bgr24 -f rawvideo pipe:1");
+            // the first frame in each 1/fps slot, with its own time (after a jump back in time, the next frame); every
+            // frame when the stream has no times. passthrough: each filtered frame is written once, never repeated.
+            string f = Fps.ToString("0.###", CultureInfo.InvariantCulture);
+            a.Append("-vf \"select='if(isnan(prev_selected_t)+isnan(t),1,gt(floor(t*" + f + "),floor(prev_selected_t*" + f + "))+lt(t,prev_selected_t))'");
+            a.Append(",scale=" + size + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,showinfo\" ");
+            a.Append("-fps_mode passthrough -pix_fmt bgr24 -f rawvideo pipe:1");
             return a.ToString();
         }
 
@@ -238,6 +249,8 @@ namespace CamWall.Ai
             sizeKnown.Reset();
             while (ptsQueue.TryDequeue(out _)) { }
             offsetMs = double.NaN; lastPtsMs = double.NaN; lastPt = double.NaN; Interlocked.Exchange(ref skipLines, 0);
+            Clock.Reset();
+            Clock.HttpInput = (Spec.Url ?? "").StartsWith("http", StringComparison.OrdinalIgnoreCase);
             proc = ChildProcesses.Start(new ProcessStartInfo {
                 FileName = Ffmpeg.Path, Arguments = Args(), UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true });
@@ -254,6 +267,7 @@ namespace CamWall.Ai
                     }
                     return;
                 }
+                if (Clock.Feed(ev.Data, Crypto.NowMs())) return;   // -debug_ts packet times
                 if (outputSection && !sizeKnown.IsSet)
                 {
                     // "    Stream #0:0: Video: rawvideo (BGR[24] ...), bgr24(...), 640x360, ..." under "Output #0": the frame size
@@ -273,6 +287,7 @@ namespace CamWall.Ai
             var st = proc.StandardOutput.BaseStream;
             int size = OutW * OutH * 3;
             long windowStart = Crypto.NowMs(); int windowFrames = 0;
+            byte[] prev = null;
             while (running)
             {
                 var buf = new byte[size];
@@ -280,6 +295,13 @@ namespace CamWall.Ai
                 long now = Crypto.NowMs();
                 Frames++; windowFrames++; LastFrameUtc = now;
                 long capture = CaptureTime(now);
+                // a frame identical to the one before is a repeat (a camera or encoder filling in frames): what it shows
+                // happened at the earlier frame's time, so it isn't analysed again (it would read as "stopped, then jumped")
+                // (a copy is kept: the frame handler paints privacy masks into the buffer)
+                bool repeat = prev != null && buf.AsSpan().SequenceEqual(prev);
+                if (prev == null) prev = new byte[size];
+                Buffer.BlockCopy(buf, 0, prev, 0, size);
+                if (repeat) { Repeats++; continue; }
                 if (now - windowStart >= 5000) { MeasuredFps = windowFrames * 1000.0 / (now - windowStart); windowStart = now; windowFrames = 0; }
                 try { if (OnFrame != null) OnFrame(buf, OutW, OutH, capture); } catch (Exception e) { Log("frame handler " + CameraId + ": " + e.Message); }
             }
@@ -287,9 +309,11 @@ namespace CamWall.Ai
             try { proc.WaitForExit(2000); } catch { }
         }
 
-        // Capture time of a frame: its presentation time from the stream, mapped to this computer's UTC clock with the
-        // smallest arrival-minus-PTS seen (the frame that arrived fastest). The mapping may slide 1 ms per second, so it
-        // follows clock drift and a restarted stream without jumping.
+        // Capture time of a frame: its presentation time from the stream, mapped to this computer's UTC clock by the
+        // StreamClock (when its packet arrived). Until the clock knows (or with an ffmpeg that doesn't log packet times),
+        // the smallest frame-arrival-minus-PTS seen stands in; that mapping may slide 1 ms per second, so it follows
+        // clock drift and a restarted stream without jumping, but it includes the decoder's delay.
+        public readonly StreamClock Clock = new StreamClock();
         static readonly Regex OutSize = new Regex(@", (\d{2,5})x(\d{2,5})[, \[]");
         readonly ManualResetEventSlim sizeKnown = new ManualResetEventSlim(false);
         volatile bool outputSection;
@@ -321,7 +345,8 @@ namespace CamWall.Ai
                 if (off < offsetMs) offsetMs = off;
             }
             lastPtsMs = ptsMs; lastOffsetUtc = arrival;
-            long t = (long)Math.Round(ptsMs + offsetMs);
+            long t = Clock.Utc(pt, arrival);
+            if (t == long.MinValue) t = (long)Math.Round(ptsMs + offsetMs);
             return t > arrival ? arrival : t;
         }
 

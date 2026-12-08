@@ -461,7 +461,10 @@ namespace CamWall
         //   ?fq=1                  full quality even from a mesh address      ?ov=1  CamWall AI overlays
         //   ?as=<seq>              Alerts sidebar: alerts changed after <seq>, then each new one (CamWall.Alerts.cs)
         // Records: "O <camera> <length>\n" + detection JSON, "Z <camera> <length>\n" + zones JSON (CamWall.Overlay.cs),
-        //          "A <length>\n" + alerts JSON { nowMs, seq, alerts }
+        //          "A <length>\n" + alerts JSON { nowMs, seq, alerts },
+        //          "F <camera> <seq> <utc> <length>\n" + JPEG (utc: when CamWall got the picture),
+        //          "V <camera> [<utc0>] <length>\n" + fMP4 fragment (utc0: UTC ms of media time 0, see MediaZeroUtc;
+        //          the browser draws overlays for the picture's own time). The length is always the last field.
         static void ServeFeed(WebContext ctx)
         {
             var q = ctx.Request.QueryString;
@@ -559,8 +562,8 @@ namespace CamWall
                         }
                         if (fc.Video != null)
                         {
-                            byte[] init; List<byte[]> frags; long fragBase;
-                            lock (VideoLock) { init = fc.Video.Init; frags = new List<byte[]>(fc.Video.Frags); fragBase = fc.Video.FragBase; }
+                            byte[] init; List<byte[]> frags; List<long> utc0s; long fragBase;
+                            lock (VideoLock) { init = fc.Video.Init; frags = new List<byte[]>(fc.Video.Frags); utc0s = new List<long>(fc.Video.FragUtc0); fragBase = fc.Video.FragBase; }
                             if (!fc.InitSent && init != null && frags.Count > 0)
                             {
                                 Write(output, "I " + c.Id + " " + fc.Video.CodecString + " " + init.Length + "\n", init);
@@ -573,8 +576,10 @@ namespace CamWall
                                 if (fc.NextFrag < fragBase) fc.NextFrag = fragBase;   // fell behind: skip ahead
                                 for (; fc.NextFrag < fragBase + frags.Count; fc.NextFrag++)
                                 {
-                                    var f = frags[(int)(fc.NextFrag - fragBase)];
-                                    Write(output, "V " + c.Id + " " + f.Length + "\n", f);
+                                    int fi = (int)(fc.NextFrag - fragBase);
+                                    var f = frags[fi];
+                                    long u0 = fi < utc0s.Count ? utc0s[fi] : long.MinValue;
+                                    Write(output, "V " + c.Id + " " + (u0 != long.MinValue ? u0.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " : "") + f.Length + "\n", f);
                                     lastWrite = now;
                                 }
                                 continue;
@@ -589,11 +594,11 @@ namespace CamWall
                             focus.FocusUntil = now.AddSeconds(8);
                             focus.HdUntil = hd ? now.AddSeconds(8) : DateTime.MinValue;
                         }
-                        byte[] jpg; int seq;
-                        lock (c.Lock) { jpg = c.Jpeg; seq = c.Seq; }
+                        byte[] jpg; int seq; DateTime got;
+                        lock (c.Lock) { jpg = c.Jpeg; seq = c.Seq; got = c.LastOk; }
                         if (jpg == null || seq == fc.SentSeq) continue;
                         if ((now - fc.SentAt).TotalMilliseconds < gapMs) { waiting = true; continue; }
-                        Write(output, "F " + c.Id + " " + seq + " " + jpg.Length + "\n", jpg);
+                        Write(output, "F " + c.Id + " " + seq + " " + UnixMs(got) + " " + jpg.Length + "\n", jpg);
                         fc.SentSeq = seq; fc.SentAt = now; lastWrite = now;
                     }
                     if ((now - lastWrite).TotalSeconds >= 10) { Write(output, "H\n", null); lastWrite = now; }   // heartbeat: notices closed browsers
@@ -614,6 +619,9 @@ namespace CamWall
             if (fc.Video != null) { ReleaseVideo(fc.Video); fc.Video = null; }
             if (fc.Ov != null) { ReleaseOverlay(fc.Ov); fc.Ov = null; }
         }
+
+        // UTC milliseconds of a DateTime kept in UTC (0 for "never")
+        static long UnixMs(DateTime utc) { return utc == DateTime.MinValue ? 0 : (long)(utc - DateTime.UnixEpoch).TotalMilliseconds; }
 
         static void Write(Stream output, string head, byte[] body)
         {

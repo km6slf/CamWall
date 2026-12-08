@@ -450,6 +450,13 @@ quiet for a look-alike), the recent-activity comparison and its pause, cool-down
 storyboard and numbered boxes, JSON replies, citations and question time windows. It prints a table and exits with the
 number of failures. With `--selftest-out` it writes the storyboard and a masked frame as PNG.
 
+`CamWallAI --timing-test [bar | <url>] [seconds] [fps] [--no-hw | --hw <name>]` checks frame times: it decodes a
+"moving bar" picture whose position is the time it was made, through the real decoder, and prints the stamp error
+(stamp minus when the frame was made). `bar` makes the picture locally; to test a camera-like path, publish the same
+picture to an RTSP server (the command is in `TimingTest.cs`). Frames are stamped with when their packets came off
+the network, the way CamWall and the NVR stamp their video, so the error is the source's own encode and network
+delay (tens of milliseconds), whatever the decoder holds back.
+
 ## Network and ports
 
 | Direction | Port | What for |

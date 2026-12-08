@@ -158,6 +158,7 @@ namespace CamWall.Nvr
         public string TmpDir;
         int listConsumed;
         long anchor = long.MinValue;
+        readonly StreamClock clock = new StreamClock();   // when packets came off the network (-debug_ts), for segment times
         public long LastEndUtc;
         public string State = "starting", LastError = "";
         DateTime nextStart = DateTime.MinValue, runStarted;
@@ -215,6 +216,7 @@ namespace CamWall.Nvr
                         N.OpenGap(Spec.CamId, Spec.Stream, LastEndUtc, "not recording (NVR stopped, or the camera was not set to record)");
                 }
                 listConsumed = 0; anchor = long.MinValue; gotSegment = false; runStarted = DateTime.UtcNow;
+                clock.Reset();
                 lock (errLines) errLines.Clear();
 
                 // encoder: the pool's choice, or copy while the encoder is in its 10-minute penalty
@@ -225,7 +227,8 @@ namespace CamWall.Nvr
 
                 string codec = EncoderPool.CodecOf(Encoder);
                 int cap = EncoderPool.CapKbps(Spec.Stream, ProbedW > 0 ? ProbedW : Spec.Width, ProbedH > 0 ? ProbedH : Spec.Height, Spec.Quality, codec, Spec.MaxKbps);
-                var a = new StringBuilder("-hide_banner -loglevel warning -nostats ");
+                // level-tagged info lines carry -debug_ts packet times (StreamClock); only warnings and errors are kept
+                var a = new StringBuilder("-hide_banner -loglevel level+info -debug_ts -nostats ");
                 bool encode = Encoder != "copy";
                 if (encode && !Spec.Dev) a.Append(N.Encoders.InputArgs(Encoder));
                 else if (encode && EncoderPool.FamilyOf(Encoder) == "vaapi") a.Append(N.Encoders.InputArgs(Encoder));
@@ -268,9 +271,14 @@ namespace CamWall.Nvr
                 {
                     try
                     {
-                        string line;
+                        string line, rest; bool keep = false;
                         while ((line = proc.StandardError.ReadLine()) != null)
-                            lock (errLines) { errLines.Enqueue(line); while (errLines.Count > 20) errLines.Dequeue(); }
+                        {
+                            string level = StreamClock.Level(line, out rest);
+                            if (level != "") keep = level == "warning" || level == "error" || level == "fatal" || level == "panic";
+                            if (!keep) { clock.Feed(rest, Crypto.NowMs()); continue; }
+                            lock (errLines) { errLines.Enqueue(rest); while (errLines.Count > 20) errLines.Dequeue(); }
+                        }
                     }
                     catch { }
                 }) { IsBackground = true, Name = "ffmpeg-err " + Spec.Key }.Start();
@@ -339,12 +347,14 @@ namespace CamWall.Nvr
                 if (parts.Length < 3 || !double.TryParse(parts[1], NumberStyles.Float, U.Inv, out s) || !double.TryParse(parts[2], NumberStyles.Float, U.Inv, out e)) continue;
                 string file = Path.Combine(TmpDir, parts[0].Trim('"'));
                 if (!File.Exists(file)) continue;
-                // The list line is written when the segment closes, i.e. when the next segment's first keyframe
-                // arrives, so "now" is the end of this segment. Delivery is never early, so the smallest
-                // (now - stream time) seen is the best anchor; a stall of more than 3 s re-anchors.
+                // Stream times map to UTC by when the camera's packets arrived (StreamClock), so a segment's times
+                // don't include the decoder's and encoder's delay; CamWall AI stamps its boxes the same way.
+                // Without packet times: the list line is written when the segment closes, i.e. when the next segment's
+                // first keyframe leaves the encoder, so "now" is the end of this segment. Delivery is never early, so
+                // the smallest (now - stream time) seen is the best anchor; a stall of more than 3 s re-anchors.
                 long now = Crypto.NowMs();
-                long est = now - (long)Math.Round(e * 1000);
-                if (anchor == long.MinValue || est < anchor || est > anchor + 3000) anchor = est;
+                long est = clock.Known(now) ? clock.Utc(e, now) - (long)Math.Round(e * 1000) : now - (long)Math.Round(e * 1000);
+                if (anchor == long.MinValue || est < anchor || est > anchor + 3000 || clock.Known(now)) anchor = est;
                 long startUtc = anchor + (long)Math.Round(s * 1000), endUtc = anchor + (long)Math.Round(e * 1000);
                 if (LastEndUtc > 0 && startUtc < LastEndUtc && LastEndUtc - startUtc < 2000) startUtc = LastEndUtc;   // no overlaps from jitter
                 Finish(file, startUtc, endUtc);

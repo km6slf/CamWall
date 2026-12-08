@@ -100,7 +100,7 @@ namespace CamWall
                         { "gridRtsp", c.GridRtsp }, { "hiRtsp", c.HiRtsp }, { "recordAudio", c.RecordAudio },
                         { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
                         { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
-                        { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays },
+                        { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays }, { "overlayDelayMs", c.OverlayDelayMs },
                         { "relays", RelaysFor(c.Id).Count } });
                 }
             }
@@ -469,6 +469,7 @@ namespace CamWall
                 c.LiveViaNvr = B(b, "liveViaNvr", c.LiveViaNvr);
                 c.RecordAudio = B(b, "recordAudio", c.RecordAudio);
                 c.Overlays = B(b, "overlays", c.Overlays);
+                c.OverlayDelayMs = Math.Max(-2000, Math.Min(2000, I(b, "overlayDelayMs", c.OverlayDelayMs)));
                 string vc = S(b, "videoCodec", c.VideoCodec ?? "");
                 c.VideoCodec = vc == "auto" || vc == "av1" || vc == "hevc" || vc == "h264" || vc == "original" ? vc : "";
                 c.Failures = Math.Min(c.Failures, 1);
