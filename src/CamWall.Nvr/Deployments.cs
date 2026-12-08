@@ -469,7 +469,7 @@ namespace CamWall.Nvr
                     csv.Append(string.Join(",", U.S(o, "camera_id"), U.Iso(U.L(o, "measured_utc")), U.L(o, "offset_ms"), U.S(o, "method"), U.L(o, "interval_id"), U.S(o, "keeper"), U.L(o, "synced"), "\"" + (U.S(o, "tz") ?? "") + "\"")).Append('\n');
             File.WriteAllText(Path.Combine(work, "clock-offsets.csv"), csv.ToString());
             string icsText, icsHtml; byte[] icsPdf;
-            Ics214(d, kit, events, notes, SummariesFor(id), z, s.User, out icsText, out icsHtml, out icsPdf);
+            Ics214(d, kit, events, notes, SummariesFor(id), z, out icsText, out icsHtml, out icsPdf);
             File.WriteAllText(Path.Combine(work, "ics214.txt"), icsText);
             File.WriteAllText(Path.Combine(work, "ics214.html"), icsHtml);
             File.WriteAllBytes(Path.Combine(work, "ics214.pdf"), icsPdf);

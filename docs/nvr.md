@@ -260,6 +260,10 @@ font file.
 
 The **ICS 214** draft comes as PDF, editable text and HTML (deployment page, and in the evidence package). It includes
 CamWall AI's shift summary and hourly summaries, SD imports and the time source.
+The NVR fills in the incident, operational period and activity log (start and close, events marked Reviewed or
+Escalated, operator notes, SD imports, CamWall AI's summaries). The people boxes are left blank for the operator:
+3-5 (name, ICS position, home agency), 6 (resources assigned) and 8 (prepared by, position, signature, date). The
+cameras and their positions are listed in an attachment after box 8.
 
 ## Handing data to the agency
 
