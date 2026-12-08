@@ -47,3 +47,4 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
 .tag.cloud { background: var(--high); border-color: var(--high); color: #fff; }
 .tag.vision { color: var(--accent); border-color: var(--accent); }
 .warnbox { border: 1px solid var(--high); border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+#gpuTable tr.on td { font-weight: 600; }

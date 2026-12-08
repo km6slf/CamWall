@@ -1,9 +1,9 @@
 // CamWall AI - ONNX Runtime backend.
 //
-// The package referenced is the CPU build of ONNX Runtime, which runs everywhere. Execution providers are picked
-// from what the loaded native library reports (OrtEnv.GetAvailableProviders): DirectML on Windows, CUDA/TensorRT,
-// OpenVINO, CoreML. A GPU build dropped in next to CamWallAI (or a platform package such as
-// Microsoft.ML.OnnxRuntime.DirectML in a Windows-only build) is therefore used without code changes.
+// The ONNX Runtime package depends on the platform (CamWall.Ai.csproj): DirectML on Windows (any DirectX 12 GPU), the
+// CPU build on Linux (or the CUDA build with -p:CamWallOnnxRuntime=cuda) and macOS (which includes CoreML). Execution
+// providers are picked from what the loaded native library reports (OrtEnv.GetAvailableProviders), on the GPU chosen
+// in Gpu.cs (config.json "gpu").
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -33,7 +33,7 @@ namespace CamWall.Ai
             string provider = "CPU";
             var available = new List<string>();
             try { available = OrtEnv.Instance().GetAvailableProviders().ToList(); } catch { }
-            if (preferGpu) provider = TryGpu(so, available, log) ?? "CPU";
+            if (preferGpu) provider = TryGpu(so, available, log, "detector") ?? "CPU";
             if (provider == "CPU")
             {
                 // one session, several threads per frame; frames from different cameras run one after another
@@ -52,29 +52,14 @@ namespace CamWall.Ai
             var outDims = session.OutputMetadata.First().Value.Dimensions;
             decoded = false;
             Name = "ONNX Runtime (" + provider + ")";
-            Device = provider == "CPU" ? Environment.ProcessorCount + " CPU threads (" + so.IntraOpNumThreads + " per frame)" : provider;
+            Device = provider == "CPU" ? Environment.ProcessorCount + " CPU threads (" + so.IntraOpNumThreads + " per frame)" : Gpus.DeviceText(provider);
             log("backend: " + Name + ", model " + Model + " " + InputWidth + "x" + InputHeight + ", providers available: " + string.Join(", ", available));
         }
 
-        // Ask for the best execution provider the native library has. Returns its name, or null for CPU.
-        internal static string TryGpu(SessionOptions so, List<string> available, Action<string> log)
-        {
-            try
-            {
-                if (available.Contains("CUDAExecutionProvider")) { so.AppendExecutionProvider_CUDA(0); return "CUDA"; }
-                if (OperatingSystem.IsWindows() && available.Contains("DmlExecutionProvider"))
-                {
-                    so.EnableMemoryPattern = false;                      // DirectML requirements
-                    so.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
-                    so.AppendExecutionProvider_DML(0);
-                    return "DirectML";
-                }
-                if (available.Contains("OpenVINOExecutionProvider")) { so.AppendExecutionProvider_OpenVINO("AUTO"); return "OpenVINO"; }
-                if (available.Contains("CoreMLExecutionProvider")) { so.AppendExecutionProvider_CoreML(); return "CoreML"; }
-            }
-            catch (Exception e) { log("backend: GPU execution provider failed, using CPU: " + e.Message); }
-            return null;
-        }
+        // Ask for the best execution provider the native library has, on the chosen GPU (Gpu.cs). Returns its name, or null
+        // for CPU. purpose: what the session is for ("detector", "pose", "face", ...), shown on the Hardware page.
+        internal static string TryGpu(SessionOptions so, List<string> available, Action<string> log) { return TryGpu(so, available, log, "other"); }
+        internal static string TryGpu(SessionOptions so, List<string> available, Action<string> log, string purpose) { return Gpus.Append(so, available, log, purpose); }
 
         [ThreadStatic] static float[] buf;
 

@@ -16,7 +16,7 @@
 // Service API (signed, paired peers only):
 //   GET  /api/svc/detections?cams=         live detections, text/event-stream (LiveFeed.cs)
 //   GET  /api/svc/zones?cam=               {zones:[{name, kind: zone|line|door, role, points:[[x,y],...]}]} (0..1)
-//   GET  /api/svc/health                   {ok, backend, cameras, fps, ...} for the NVR and CamWall
+//   GET  /api/svc/health                   {ok, backend, cameras, fps, gpus, ...} for the NVR and CamWall
 //   GET  /api/svc/boxes?camera=&from=&to=  recorded detection boxes for the NVR's playback overlays (BoxHistory.cs);
 //                                          times in this host's UTC ms, span capped at 2 minutes
 //   POST /api/svc/relays                   the NVR pushes its relay list (same shape as its GET /api/svc/relays)
@@ -25,6 +25,7 @@
 //   POST /api/facewatch {camera, on} marks a face watch camera, {threshold, government} changes the site settings.
 // Language model (Narrator.cs, Llm.cs): /api/llm... - AI descriptions of Medium/High events and periodic summaries from
 //   a Strata, LM Studio, Ollama or OpenAI-compatible server (admin settings; GET /api/llm/summaries for everyone).
+// GPUs (Gpu.cs, GpuStatus.cs): GET /api/gpu, POST /api/gpu {gpu} | {restart:true} (admins) - the GPU the ONNX models use.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -96,6 +97,7 @@ namespace CamWall.Ai
             Models.Init(home, appDir);
             Ffmpeg.Init(Cfg(a.config, "ffmpeg"), appDir, a.S.DataDir, a.Log);
             string poseChoice = Environment.GetEnvironmentVariable("CAMWALL_AI_POSE") ?? Cfg(a.config, "pose") ?? "auto";
+            Gpus.Configure(Cfg(a.config, "gpu"), a.Log);   // before any ONNX session: they all use the chosen GPU
             a.Backend = Backends.Create(backendChoice ?? Cfg(a.config, "backend"), a.Log, a.backendNotes, poseChoice);
             if (a.Backend == null) a.Log("no detector is available: " + string.Join("; ", a.backendNotes) + ". The service runs, but analyses nothing.");
             else { a.Queue = new InferenceQueue(a.Backend) { Log = a.Log }; a.Scheduler = new Scheduler(a.Queue); }
@@ -448,6 +450,7 @@ namespace CamWall.Ai
             if (path == "/app.js") { SendFile(ctx, "app.js", "text/javascript; charset=utf-8"); return true; }
             if (path == "/style.css") { SendFile(ctx, "style.css", "text/css; charset=utf-8"); return true; }
             if (path == "/llm.js") { SendFile(ctx, "llm.js", "text/javascript; charset=utf-8"); return true; }
+            if (path == "/gpu.js") { SendFile(ctx, "gpu.js", "text/javascript; charset=utf-8"); return true; }
             if (path == "/api/status") { S.Json200(ctx, PublicStatus()); return true; }
             if (!path.StartsWith("/api/")) return false;
             var s = Who(ctx);
@@ -459,6 +462,7 @@ namespace CamWall.Ai
             {
                 case "/api/whoami": S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "user", s.User }, { "role", s.Role }, { "canEdit", s.Can("manage_analysis") }, { "admin", s.Admin } }); return true;
                 case "/api/overview": S.Json200(ctx, Overview()); return true;
+                case "/api/gpu": GpuStatus.Route(this, ctx, s, post); return true;
                 case "/api/catalog": S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "profiles", ProfileCatalog.Describe(Pose.Available) }, { "pose", Poses == null ? null : Poses.Health() } }); return true;
                 case "/api/profile":
                     if (!post) { S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "profile", ProfileOf(cam ?? "").ToDict() } }); return true; }
@@ -589,6 +593,7 @@ namespace CamWall.Ai
             d["queueLatencyMs"] = Queue == null ? 0 : Math.Round(Queue.LatencyMs);
             d["schedulerLevel"] = Scheduler == null ? 0 : Scheduler.Level;
             if (Poses != null) d["pose"] = Poses.Health();
+            d["gpus"] = GpuStatus.Devices(this, false);
             return d;
         }
 
@@ -623,6 +628,7 @@ namespace CamWall.Ai
                 { "nvrRelayError", nvrRelays.Error }, { "camwallRelayError", cwRelays.Error }, { "liveSubscribers", Bus.Count } };
             hw["faceModels"] = Watch.ModelNote;
             if (Poses != null) hw["pose"] = Poses.Status();
+            hw["gpus"] = GpuStatus.Devices(this, true); hw["gpu"] = GpuStatus.Summary();
             delivery["boxHistory"] = Boxes.Status();
             var faceCams = new List<string>(Watch.FaceCameras());
             return new Dictionary<string, object> {

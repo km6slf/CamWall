@@ -21,6 +21,14 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 - **CamWall AI**: YuNet and SFace face models (OpenCV Zoo; MIT and Apache-2.0) are fetched by `tools/get-models`
   with SHA-256 checks. They run on ONNX Runtime (CPU).
 - **CamWall AI: language model** ([docs/ai.md](docs/ai.md#language-model-event-descriptions-and-summaries)): short descriptions of Medium and High events and a summary every 5-60 minutes (default 15) from Strata, LM Studio, Ollama or any OpenAI-compatible server. **Find** detects servers on their default ports here and on listed computers. Cloud models (off-network servers, Ollama `:cloud` models) are refused unless an admin allows them. The NVR gets `POST /api/svc/summaries` and shows the summaries on the deployment page, and AI descriptions in its event list.
+- **CamWall AI: GPUs** ([docs/ai.md](docs/ai.md#gpus)): the Windows build ships ONNX Runtime with DirectML, so any
+  DirectX 12 GPU (NVIDIA, AMD, Intel) runs detection, pose and the face models; Linux stays on the CPU package (a
+  CUDA build with `-p:CamWallOnnxRuntime=cuda`), macOS on the CPU package with CoreML. The order is MemryX MX3, then
+  the discrete GPU with the most memory, then the CPU. GPUs are found without ONNX Runtime (DXGI, `/sys/bus/pci`,
+  `nvidia-smi`, `system_profiler`). The Hardware page lists each GPU with its memory and driver, what CamWall AI uses
+  it for or why not, its model time a second and (Windows) how busy it is. Admins choose the GPU (`"gpu"`: `auto`, a
+  number, part of a name, or `off`; applies after a restart). `/api/overview` and `/api/svc/health` gain `gpus`.
+  Before this, DirectML (when present) always used adapter 0, which on hybrid laptops is the integrated GPU.
 - **CamWall NVR**: `POST /api/svc/audit` (CamWall AI's audit rows) and `GET /api/svc/deployment` (the running
   deployment and its government agency flag).
 

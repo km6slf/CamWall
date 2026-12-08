@@ -59,10 +59,12 @@ namespace CamWall.Ai
         // The five-point template SFace was trained with (112 x 112).
         static readonly double[] Template = { 38.2946, 51.6963, 73.5318, 51.5014, 56.0252, 71.7366, 41.5493, 92.3655, 70.7299, 92.2041 };
 
-        FaceModels(string detPath, string recPath)
+        FaceModels(string detPath, string recPath, bool gpu, Action<string> log)
         {
             var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
             so.IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));
+            // the chosen GPU (Gpu.cs) when there is one; FaceWatch runs these under a lock, so one run at a time (DirectML)
+            string provider = gpu ? OnnxBackend.TryGpu(so, null, log, "face") ?? "CPU" : "CPU";
             det = new InferenceSession(detPath, so);
             rec = new InferenceSession(recPath, so);
             // SFace lists its weights as graph inputs too: take the picture input by name
@@ -71,7 +73,7 @@ namespace CamWall.Ai
             var d = det.InputMetadata[detIn].Dimensions;
             detH = d.Length == 4 && d[2] > 0 ? d[2] : 640;
             detW = d.Length == 4 && d[3] > 0 ? d[3] : 640;
-            Note = "YuNet " + detW + "x" + detH + " and SFace on ONNX Runtime (CPU, " + so.IntraOpNumThreads + " threads)";
+            Note = "YuNet " + detW + "x" + detH + " and SFace on ONNX Runtime (" + (provider == "CPU" ? "CPU, " + so.IntraOpNumThreads + " threads" : Gpus.DeviceText(provider)) + ")";
         }
 
         // null (with a note) when the model files are missing; tools/get-models fetches them.
@@ -79,7 +81,10 @@ namespace CamWall.Ai
         {
             string d = Models.Find(DetectorFile), r = Models.Find(RecognizerFile);
             if (d == null || r == null) { note = "face models missing (models/" + DetectorFile + ", models/" + RecognizerFile + "): run tools/get-models"; log("face watch: " + note); return null; }
-            try { var m = new FaceModels(d, r); note = m.Note; log("face watch: " + note); return m; }
+            try { var m = new FaceModels(d, r, true, log); note = m.Note; log("face watch: " + note); return m; }
+            catch (Exception e) when (!Gpus.Off) { log("face watch: face models failed on the GPU (" + e.Message + "), trying the CPU"); Gpus.Failed("face", e.Message); }
+            catch (Exception e) { note = "face models failed to load: " + e.Message; log("face watch: " + note); return null; }
+            try { var m = new FaceModels(d, r, false, log); note = m.Note; log("face watch: " + note); return m; }
             catch (Exception e) { note = "face models failed to load: " + e.Message; log("face watch: " + note); return null; }
         }
 
@@ -109,8 +114,10 @@ namespace CamWall.Ai
                 }
             }
             var t = new DenseTensor<float>(input, new[] { 1, 3, detH, detW });
+            long t0 = Stopwatch.GetTimestamp();
             using (var outs = det.Run(new[] { NamedOnnxValue.CreateFromTensor(detIn, t) }))
             {
+                Gpus.AddBusy("face", (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency);
                 var byName = new Dictionary<string, float[]>();
                 foreach (var o in outs) byName[o.Name] = o.AsTensor<float>().ToArray();
                 foreach (int stride in new[] { 8, 16, 32 })
@@ -215,8 +222,10 @@ namespace CamWall.Ai
                 input[2 * plane + i] = aligned[i * 3];       // B
             }
             var t = new DenseTensor<float>(input, new[] { 1, 3, 112, 112 });
+            long t0 = Stopwatch.GetTimestamp();
             using (var outs = rec.Run(new[] { NamedOnnxValue.CreateFromTensor(recIn, t) }))
             {
+                Gpus.AddBusy("face", (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency);
                 var e = outs.First().AsTensor<float>().ToArray();
                 double n = 0; foreach (var v in e) n += v * v;
                 n = Math.Sqrt(Math.Max(n, 1e-12));

@@ -52,6 +52,13 @@ uses H.265 or H.264 instead (`av1ExtraLatencyLimitMs`). All encoders use low-lat
 codec: about 350 kbit/s for AV1, 450 for H.265 and 600 for H.264. A mesh viewer can press **Full quality** in the
 full-screen view to get the full size for that camera.
 
+### CamWall AI: detection hardware
+
+[CamWall AI](ai.md) detects people with a MemryX MX3 module first, then a GPU, then the CPU. The Windows build uses
+any DirectX 12 GPU (NVIDIA, AMD, Intel) through DirectML, with no extra install. The Linux build uses the CPU unless
+it is built for CUDA (NVIDIA, with CUDA 12 and cuDNN 9 installed). The macOS build uses CoreML. Its Hardware page
+lists the GPUs it found and what it uses each for; see [GPUs](ai.md#gpus).
+
 ## Viewers (browsers)
 
 Any current browser: Chrome, Edge, Firefox, Safari (macOS, iOS 17.1+, iPadOS), Android browsers. Nothing to

@@ -34,10 +34,45 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.*" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.*" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
-    <!-- CPU build of ONNX Runtime for every platform. GPU execution providers (DirectML, CUDA, OpenVINO, CoreML) are
-         requested at run time and used when the native library present supports them; see OnnxBackend.cs. -->
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.*" />
   </ItemGroup>
+
+  <!-- ONNX Runtime, per platform (CamWallOnnxRuntime: directml | cpu | cuda; Gpu.cs picks the GPU at run time):
+         Windows (win-* or a build on Windows): directml - Microsoft.ML.OnnxRuntime.DirectML (MIT), any DirectX 12 GPU
+           (NVIDIA, AMD, Intel) and the CPU. Its versions trail the CPU package (1.24 while the CPU package is at 1.32).
+         Linux and macOS: cpu - Microsoft.ML.OnnxRuntime (the macOS build includes CoreML).
+         cuda - Microsoft.ML.OnnxRuntime.Gpu (CUDA 12 and cuDNN 9 must be installed; the linux-x64 file grows from 66 to 357 MB):
+           dotnet publish -c Release -r linux-x64 -p:CamWallOnnxRuntime=cuda -->
+  <PropertyGroup>
+    <CamWallOnnxRuntime Condition="'$(CamWallOnnxRuntime)' == '' and '$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win'))">directml</CamWallOnnxRuntime>
+    <CamWallOnnxRuntime Condition="'$(CamWallOnnxRuntime)' == '' and '$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">directml</CamWallOnnxRuntime>
+    <CamWallOnnxRuntime Condition="'$(CamWallOnnxRuntime)' == ''">cpu</CamWallOnnxRuntime>
+    <CamWallDirectMLVersion Condition="'$(CamWallDirectMLVersion)' == ''">[1.24.4]</CamWallDirectMLVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- DirectML: the managed API and the native library must be the same version (a 1.32 managed package over the
+         1.24 native library fails: API 31 against 24), so both are pinned; raise them together -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="$(CamWallDirectMLVersion)" Condition="'$(CamWallOnnxRuntime)' == 'directml'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="$(CamWallDirectMLVersion)" Condition="'$(CamWallOnnxRuntime)' == 'directml'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Gpu" Version="1.*" Condition="'$(CamWallOnnxRuntime)' == 'cuda'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.*" Condition="'$(CamWallOnnxRuntime)' != 'directml' and '$(CamWallOnnxRuntime)' != 'cuda'" />
+    <AssemblyMetadata Include="OnnxRuntime" Value="$(CamWallOnnxRuntime)" />
+    <!-- Microsoft.AI.DirectML copies DirectML.dll only for an x64/arm64 platform target (publish -r win-*); a plain
+         dotnet build on Windows needs it next to the program too, or the older one in System32 would be used -->
+    <None Include="$(Microsoft_AI_DirectML_Bin_Dir_Windows_x64)\DirectML.dll" Link="DirectML.dll" CopyToOutputDirectory="PreserveNewest"
+          Condition="'$(CamWallOnnxRuntime)' == 'directml' and '$(RuntimeIdentifier)' == '' and '$(Microsoft_AI_DirectML_Bin_Dir_Windows_x64)' != '' and '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'X64'" />
+    <None Include="$(Microsoft_AI_DirectML_Bin_Dir_Windows_Arm64)\DirectML.dll" Link="DirectML.dll" CopyToOutputDirectory="PreserveNewest"
+          Condition="'$(CamWallOnnxRuntime)' == 'directml' and '$(RuntimeIdentifier)' == '' and '$(Microsoft_AI_DirectML_Bin_Dir_Windows_Arm64)' != '' and '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'" />
+  </ItemGroup>
+
+  <!-- the native packages also bring link libraries and DirectML's debug symbols (about 12 MB with DirectML, 22 MB with
+       the CPU package), and ONNX Runtime's props copy its Windows DLLs into Linux and macOS x64 output too: nothing at
+       run time needs them -->
+  <Target Name="CamWallDropNativeExtras" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.lib' or '%(Filename)%(Extension)' == 'DirectML.pdb' or '%(Filename)%(Extension)' == 'DirectML.Debug.pdb'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'$(RuntimeIdentifier)' != '' and !$(RuntimeIdentifier.StartsWith('win')) and '%(Extension)' == '.dll' and ($([System.String]::Copy('%(Filename)').StartsWith('onnxruntime')) or '%(Filename)' == 'memx_shim' or '%(Filename)' == 'DirectML')" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <ProjectReference Include="..\CamWall.Core\CamWall.Core.csproj" />
