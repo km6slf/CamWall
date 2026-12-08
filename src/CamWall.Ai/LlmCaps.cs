@@ -2,7 +2,7 @@
 // results are cached per model in ai_models and an admin can override them.
 //
 //   Metadata   Ollama: POST /api/show (capabilities contains "vision", model_info "<arch>.context_length").
-//              LM Studio: GET /api/v0/models (type "vlm", max_context_length).
+//              LM Studio: GET /api/v0/models (type "vlm", loaded_context_length, else max_context_length).
 //              vLLM and other OpenAI-compatible servers: GET /v1/models (max_model_len); llama.cpp: GET /props
 //              (modalities.vision, default_generation_settings.n_ctx) when it answers.
 //              Strata: GET /v1/models (architecture.input_modalities, max_model_len) and GET /health (images, max_context).
@@ -180,7 +180,8 @@ namespace CamWall.Ai
                             var x = o as Dictionary<string, object>;
                             if (AddonServer.Str(x, "id") != model) continue;
                             d["type"] = AddonServer.Str(x, "type"); d["vision"] = AddonServer.Str(x, "type") == "vlm";
-                            int c; if (int.TryParse(AddonServer.Str(x, "max_context_length"), out c)) d["contextLen"] = c;
+                            // the context the model is loaded with (what a request may use), else the most it can be loaded with
+                            int c; if ((int.TryParse(AddonServer.Str(x, "loaded_context_length"), out c) && c > 0) || int.TryParse(AddonServer.Str(x, "max_context_length"), out c)) d["contextLen"] = c;
                             d["source"] = "GET /api/v0/models";
                         }
                     if (!d.ContainsKey("source")) d["error"] = err ?? "the model is not in /api/v0/models";
