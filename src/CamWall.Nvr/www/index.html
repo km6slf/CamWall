@@ -565,7 +565,7 @@ function onTime(utc) {
   $('pp').textContent = player.playing() ? 'Pause' : 'Play';
 }
 // CamWall AI's description of an event (its language model), when it sent one
-const aiDesc = e => { let t = ''; try { const a = e.ai_json ? JSON.parse(e.ai_json) : null; t = a && typeof a === 'object' ? a.description || '' : ''; } catch (x) { } return t ? '<br><span class="small">AI: ' + esc(t) + '</span>' : ''; };
+const aiDesc = e => { let t = ''; try { const a = e.ai_json ? JSON.parse(e.ai_json) : null; t = a && typeof a === 'object' ? a.description || '' : ''; if (a && a.check && a.check.answer) t += (t ? ' · ' : '') + 'AI double check (' + (a.check.question || '') + '): ' + a.check.answer; } catch (x) { } return t ? '<br><span class="small">AI: ' + esc(t) + '</span>' : ''; };
 async function loadEvents() {
   const q = new URLSearchParams();
   if (!$('fallcams').checked) q.set('camera', curCam());

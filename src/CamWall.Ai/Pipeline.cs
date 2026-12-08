@@ -57,6 +57,16 @@ namespace CamWall.Ai
             builder = new EventBuilder(id);
             tracker.OnRemoved = TrackDone;
             RuleEngine.PoseNeeds(profile, out poseAny, out poseEveryFrame);
+            masks = new PrivacyMask.Spans(PrivacyMask.Polygons(profile));
+        }
+
+        // privacy masks (Masks.cs): blacked out of every picture first thing; a second set for the face watch's stream
+        volatile PrivacyMask.Spans masks, otherMasks;
+        public void ApplyMasksOther(byte[] bgr, int w, int h)
+        {
+            var m = otherMasks;
+            if (m == null) { var p = Profile; otherMasks = m = new PrivacyMask.Spans(PrivacyMask.Polygons(p)); }
+            m.Apply(bgr, w, h);
         }
 
         bool poseAny, poseEveryFrame;   // the profile has a rule reading poses; aggression (needs every analysed frame)
@@ -67,6 +77,9 @@ namespace CamWall.Ai
         public void SetProfile(ProfileRow p)
         {
             lock (stateLock) { Profile = p; rules.SetProfile(p); RuleEngine.PoseNeeds(p, out poseAny, out poseEveryFrame); }
+            var nm = new PrivacyMask.Spans(PrivacyMask.Polygons(p));
+            if (masks == null || !masks.SameAs(nm)) { latest = null; if (host.Media != null) host.Media.Forget(Id); }   // nothing from before the change is kept
+            masks = nm; otherMasks = null;
             if (src != null && Math.Abs(src.Fps - ProfileFps) > 0.01) Restart("frame rate changed");
         }
 
@@ -101,9 +114,15 @@ namespace CamWall.Ai
                     for (int i = 0; i < cur; i++)
                         if (!RecentlyFailed(cands[i].Tier, now)) { betterWaitingSince = 0; Switch(cands, now, cands[i].Tier + " is available again", i); return; }
             }
-            // close events that stopped getting hits while the motion gate is shut
+            // close events that stopped getting hits while the motion gate is shut; with nothing tracked and pictures
+            // still coming, the rules get an idle tick (time-based alerts, zero people for the recent-activity comparison)
             List<(AiEvent, bool)> evs;
-            lock (stateLock) evs = builder.Process(new List<AlertHit>(), now, Profile.Profile, Tier, TrackKey);
+            lock (stateLock)
+            {
+                var idle = new List<AlertHit>();
+                if (now - lastDetUtc > 1500 && !tracker.AnyAlive && now - src.LastFrameUtc < 2000) idle = rules.Idle(now, builder.HighOpen, latest, lw, lh);
+                evs = builder.Process(idle, now, Profile.Profile, Tier, TrackKey);
+            }
             foreach (var (e, isNew) in evs) host.Events.Publish(e, isNew);
         }
 
@@ -161,7 +180,9 @@ namespace CamWall.Ai
         // ---- frames (decoder thread)
         void OnFrame(byte[] bgr, int w, int h, long utc)
         {
+            var m = masks; if (m != null) m.Apply(bgr, w, h);
             latest = bgr; lw = w; lh = h; latestUtc = utc;
+            if (host.Media != null) host.Media.OnFrame(Id, bgr, w, h, utc);
             if (Profile != null && !Profile.Enabled) return;
             bool alive; lock (stateLock) alive = tracker.AnyAlive;
             if (!gate.Check(bgr, w, h, utc, alive)) return;
@@ -183,8 +204,11 @@ namespace CamWall.Ai
                 var tracks = tracker.Update(dets, utc);
                 foreach (var t in tracks) if (!trackStart.ContainsKey(t.Id)) trackStart[t.Id] = t.StartUtc;
                 if (poseAny && host.Poses != null && host.Poses.Available) host.Poses.Offer(Id, frame, w, h, utc, tracks, poseEveryFrame, rules.Aspect);
+                rules.Frame = frame; rules.FrameW = w; rules.FrameH = h;
                 var hits = rules.Evaluate(tracks, utc, builder.HighOpen);
+                rules.Frame = null;
                 evs = builder.Process(hits, utc, Profile.Profile, Tier, TrackKey);
+                if (host.Media != null) host.Media.OnAnalysed(Id, frame, w, h, utc, tracks, hits);
                 lastDets = dets; lastTracks = tracks;
                 if (host.Bus.Wanted(Id)) live = LiveMessage(tracks, hits, utc, w, h);
                 host.Boxes.Add(Id, utc, tracks, hits, ProfileFps);   // copies the boxes; written to ai.db later (BoxHistory.cs)

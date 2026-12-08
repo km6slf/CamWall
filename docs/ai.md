@@ -170,38 +170,184 @@ CamWall AI refuses to send anything to a CLOUD model. The refusal shows as the p
 keeps its rule text. An admin can tick **Allow models that send data off this network**. Do this only if the
 deployment allows it. Every call to such a model is then written to `ai.log`.
 
+### Choosing a model for each deployment
+
+There is no standard model. Hardware differs from one deployment to the next, so an admin chooses the server and
+model for each deployment on the **Language model** page and presses **Test** before every deployment. Test sends a
+one-word request, then runs the capability check below. The NVR's preflight reads the result from
+`GET /api/svc/health` (`llm`, see [Service API](#service-api-behaviour-and-language-model)).
+
+### Capability check
+
+The check runs when the settings are saved and from **Test**, one request at a time:
+
+1. **Metadata**: Ollama `POST /api/show` (`capabilities`, `<arch>.context_length`); LM Studio `GET /api/v0/models`
+   (`type: "vlm"`, `max_context_length`); vLLM and other OpenAI-compatible servers `GET /v1/models` (`max_model_len`);
+   llama.cpp and Strata `GET /props` (`modalities.vision`, `n_ctx`); Strata also `GET /health` (`images`).
+2. **One picture**: a 64 x 64 picture of one colour; the model must name the colour.
+3. **Several pictures**: 2, 4 and 8 pictures of different colours in one request; at least half must be named. It
+   stops at the first failure.
+4. **Video**: a 1-second MP4 as a `video_url` part; the model must name its colour. A server that ignores the part
+   and answers anyway counts as no video.
+
+The results (`accepts_video`, `max_images`, `context_len`, `avg_sec` = average seconds a request, and each step) are
+kept per model in `ai.db` (`ai_models`) and shown under **What this model accepts**. An admin can override video and
+pictures a request when the check is wrong for a server. `GET /api/llm/caps`; `POST /api/llm/caps {run: true}` or
+`{acceptsVideo: auto|yes|no, maxImages: auto|0|1|2|4|8}`. `CamWallAI --llm-metadata <kind> <url> <model>` prints step 1.
+
 ### Event descriptions
 
 With **Describe Medium and High events** on (the default once a model is chosen), each new Medium or High event is
-queued with its facts: the alert and its rule, the camera, zone and profile, the scene text, the time, how long it
-has lasted, how many tracks it involves, the people and vehicles in view and the fastest speeds. With **Send a
-picture of the moment** on, and only for a model with vision, the analysed frame goes too, shrunk to at most 640 px.
+queued with its facts: the alert and its rule, the camera, zone and profile, the scene text ("What's normal here"),
+the profile's usual activity, the time, how long it has lasted, the tracks, people and vehicles in view and the
+fastest speeds.
+
+With **Send pictures of the event** on, and only for a model with vision, the event's pictures go too, in the best
+form the model accepts (privacy masks are already blacked out):
+
+| Tier | When | What is sent |
+|---|---|---|
+| Video | the model accepts video | a short MP4 clip of the event (from the 10-second buffer onwards) |
+| Frames | 4 or more pictures a request | 4-8 numbered pictures with their UTC times: 2 from before the event (a 10-second in-memory buffer), the onset, the peak, the best crop of each main track, and 1 after |
+| Storyboard | 1-3 pictures a request | the same pictures in one 2 x 3 grid with numbered panels |
+| Text only | no vision | the facts alone |
+
+Pictures go at most 384 px wide (320 px for the double check) and the storyboard at 960 x 360: a local vision model
+takes far longer on big pictures (Strata with a 35B model on a laptop: 4-60 s for a 320 px frame, 40-160 s for 480 px,
+depending on load). Each request is allowed its base time plus 30 s a picture (at most 5 minutes).
+
+With **Number the people and vehicles** on, the event's tracks get thin numbered boxes; the model is asked for JSON
+(`description`, `objects` by number), and the numbers match. A reply that is not JSON is retried once with a stricter
+instruction; after that, plain text is used. A tier that fails (other than a timeout) falls back to the next one. The
+pictures wait at most 12 seconds after the event starts (8 for High) so the "after" picture can be taken.
+Development: `CAMWALL_AI_LLM_DUMP=<folder>` keeps a copy of every picture sent to the model.
 
 The model is told to write one or two plain sentences, to treat the event as a behaviour alert for a person to
 review, and never to guess anyone's identity, ethnicity, age, gender, health or intentions. The description is kept
-with the event (`ai_json`), replaces the event's text on CamWall's wall and Alerts list (marked "AI description;
-behaviour alert for a person to review"), and goes to the NVR's event list.
+with the event (`ai_json`), replaces the event's text on CamWall's wall and Alerts list, and goes to the NVR's event
+list. Detection never waits for the model.
 
-Detection never waits for the model. Requests are made one at a time, at most one every 2 seconds, with a 60-second
-timeout. At most 20 wait; older ones, and any waiting more than 5 minutes, are skipped. If the model is slow,
-unreachable or refused, the event simply keeps the rule's text.
+### High-alert double check
+
+With **Double-check High alerts** on, every High event also gets a short yes/no question about its pictures, adapted
+to the alert: "Is there physical aggression?", "Is a person lying on the ground?", "Are people standing in a ring
+around someone?", "Is a vehicle inside a restricted area?" and so on, answered *yes*, *no* or *unclear*. The answer is
+shown beside the alert in CamWall AI's events, the NVR's event list and CamWall's Alerts sidebar ("AI double check
+(Is there physical aggression?): no."). It never hides, lowers or closes an alert. Stored as `ai_json.check`
+`{question, answer, raw, model, tier, images, latencyMs, utc}`.
 
 ### Summaries
 
 Every 5, 10, 15 (default), 30 or 60 minutes on the clock, the AI summarises the period's events across all cameras:
-counts by alert and camera, the High events (with their descriptions), review states, and the change from the
-previous period. Periods without events are skipped. If the model can't be used, a facts-only summary is stored
-instead. Summaries are kept 7 days, shown on the AI's Status page, and sent to the NVR, which shows them on the
-running deployment's page. **Summarise now** writes one for the last period at once.
+counts by alert and camera, up to 30 events (High first) with their descriptions and double checks, review states and
+the change from the previous period. The summary cites events by id, `[ai-...]`; the AI pages show them as links.
+A period without events gets a one-line "No activity from 14:00 to 14:15." without calling the model. If the model
+can't be used, a facts-only summary is stored instead. If a periodic summary took more than half its period, the
+Language model page says so (choose a longer period or a faster model).
 
-Optionally, each summary is also listed in CamWall's Alerts sidebar as a Low, logged-only event. CamWall files
-every alert under a camera, so it appears under the period's busiest camera.
+**Hourly roll-ups and shift summaries.** With a period under an hour, each full hour also gets an hourly roll-up
+written only from that hour's period summaries. A shift summary is written only from the hourly roll-ups (made on
+the spot from the period summaries, or from the events when none exist), so each level reads only the level below.
+Every level cites event ids. Summaries are kept 7 days, shown on the AI's Status page and sent to the NVR (levels
+`5min` ... `60min`, `hourly`).
+
+**Summarize the last N minutes** (Status and Events tabs, any signed-in user; `POST /api/assist/summarize
+{minutes}`): up to an hour from the events, longer as a shift summary.
+
+### Questions
+
+The **Ask about the events** box (Status and Events tabs; `POST /api/assist/ask {question, tz}`) answers questions
+such as "what happened at the restroom area after 21:00?" from the stored events and summaries. The time window comes
+from the question (after/before/between clock times, the last N minutes or hours, today, yesterday; otherwise the
+last 24 hours), and words such as fall, fight, crowd, vehicle or lingering, camera names and zone names narrow the
+events. The answer cites event ids, shown as links to the events. With no matching events the answer says so
+without calling the model.
 
 ### Status
 
 The page shows the server and model, whether it was reachable at the last check (every minute, `GET /v1/models`),
 the last call's time, latency and tokens per second (from the server, or estimated), the queue length, how many
-descriptions were written, kept the rule text or were refused, and the last error.
+descriptions were written, kept the rule text or were refused, the last error, what the model accepts, and the
+slow-summary warning.
+
+### Service API (behaviour and language model)
+
+Signed calls (CamWall's add-on signing):
+
+- `GET /api/svc/health` adds `llm`: `{configured, kind, url, model, reachable, capabilities: {acceptsVideo,
+  maxImages, contextLength, avgSeconds, checked, checkedUtc}}` (`capabilities` is null with no model).
+- `POST /api/svc/shift-summary {deployment, name, fromUtc, toUtc, tz}` (NVR or CamWall) ->
+  `{ok, text, eventIds: [...], hourly: [{fromUtc, toUtc, text}], model, error}`. Times are the caller's clock (the
+  AI converts with the pairing's clock offset); `tz` is an IANA zone (else the AI's local zone). The answer comes
+  within 5 minutes: hours that can't be rolled up in time fall back to facts.
+- `POST /api/svc/ask {question, tz, fromUtc?, toUtc?}` -> the same answer as the Questions box.
+
+## Event profiles
+
+Each camera has one profile. Its alerts, and the zones its rules read:
+
+| Profile | Usual activity | Alerts (severity) | Zones |
+|---|---|---|---|
+| Event space | people walking in all directions, groups at booths | Aggressive pose (High), Ring forming (High), Scatter (High), Fallen person (High), Density change (Medium), Group running (Medium), Single runner (Low, logged) | Zone (density per zone) |
+| Restroom area | queues, waiting, single people in and out | Medical emergency (High), Behind the units (Medium), Lingering (Medium), Tipping or damage (Medium), Following in (Low), After hours (Medium) | Door, Unit outline, Out of sight, Zone (near the units) |
+| Parade route | crowds along the route, marchers moving along it | Crowd surge onto route (High), Scatter (High), Fallen person (High) | Route |
+| Race course and finish | runners in one direction, spectators at the sides | Fallen runner (High), Wrong-way runner (Medium), Crowd crossing course (Medium) | Route |
+| Shelter entrance | people arriving and leaving, short waits | Aggressive pose (High), Lingering at night (Medium), Fallen person (High) | Zone (entrance) |
+| Staging and parking | vehicles arriving and parking, crews walking | People after hours (Medium), Vehicle in restricted zone (High) | Restricted |
+| Perimeter at night | nobody | Person or vehicle (High) | Zone (optional) |
+
+The newer rules:
+
+- **Crowd surge onto route**: 4 or more people (sensitivity-scaled, never under 3) who stood outside every Route zone
+  for 1.5 s or more step onto it within 5 s.
+- **Wrong-way runner**: someone on the course moving at 1 body height a second or more against the course direction
+  for 2 s. The direction is the **Runners go** setting, or learned from the runners (known after 30 fast samples).
+- **Crowd crossing course**: 3 or more people step onto the course within 10 s, not counting those moving with the
+  flow.
+- **Fallen runner**: the fallen-person rule inside Route zones, after 10 s (setting).
+- **Lingering at night**: one person in view (or in a Zone) more than 10 minutes during the night hours (default
+  22:00-06:00).
+- **People after hours**: anyone on foot outside the opening hours (seen 3 s or more).
+- **Vehicle in restricted zone**: a car, truck, bus or motorcycle in a Restricted zone for 2 s.
+- **Person or vehicle**: any person, or any vehicle that moves, in view (or in a Zone), within the watch hours if set.
+- **Tipping or damage** (restroom area): each Unit outline (or door zone) keeps a picture signature (edge directions
+  and an 8 x 8 grid) learned over the first 10 checks; a change of 0.25 or more held for 3 s raises the alert, while
+  nobody stands in front of it. A change that lasts a minute becomes the new usual look.
+
+The Restroom area profile shows a notice when chosen: aim the camera so restroom interiors are never visible (only
+the outside of the units, the doors and the area around them), and follow the local rules on camera placement near
+restrooms.
+
+**Recent-activity comparison** (Density change): the last 45 s against the median of the last 10 minutes, per zone.
+Learning pauses while a High alert is open, so an incident does not become the new normal. With nobody in view the
+rules still tick once a second, so a quiet scene learns its baseline too.
+
+**Cool-down**: an alert in the same zone does not open a new event until 2 minutes after its last hit; an event
+closes 30 s after its last hit.
+
+### Privacy masks
+
+Draw a **Privacy mask** zone over anything that must never be analysed or sent: a window into a home, a restroom
+door that opens inwards. Masked areas are blacked out in every picture as it is decoded, before detection, poses,
+face watch, snapshots, event pictures and anything sent to the language model. A tracked person whose box is
+mostly inside a mask can be told with `PrivacyMask.Covers` (used to keep crops for search out of masked areas). When a
+camera's masks change, pictures buffered from before are dropped.
+
+### Describe this scene
+
+On the profile page, **Describe this scene** sends one picture (masks blacked out) to the language model with the
+profile's usual activity, and gets back a short description and suggested zones for the profile (`POST
+/api/assist/scene?cam=`, *manage analysis*). **Use this text** puts the description into **What's normal here**
+(used in every later prompt for the camera). Suggested zones are drawn dashed; drag their corners to adjust them,
+then **Accept** or **Discard** each one. Nothing is saved until **Save**.
+
+### Self-test
+
+`CamWallAI --selftest [--selftest-out <folder>]` drives the real tracker, rules and event builder with synthetic
+people, vehicles and poses on a simulated clock and checks every alert both ways (it fires for the behaviour and stays
+quiet for a look-alike), the recent-activity comparison and its pause, cool-downs, sensitivity, privacy masks, the
+storyboard and numbered boxes, JSON replies, citations and question time windows. It prints a table and exits with the
+number of failures. With `--selftest-out` it writes the storyboard and a masked frame as PNG.
 
 ## Network and ports
 

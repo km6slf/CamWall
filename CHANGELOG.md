@@ -21,6 +21,33 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 - **CamWall AI**: YuNet and SFace face models (OpenCV Zoo; MIT and Apache-2.0) are fetched by `tools/get-models`
   with SHA-256 checks. They run on ONNX Runtime (CPU).
 - **CamWall AI: language model** ([docs/ai.md](docs/ai.md#language-model-event-descriptions-and-summaries)): short descriptions of Medium and High events and a summary every 5-60 minutes (default 15) from Strata, LM Studio, Ollama or any OpenAI-compatible server. **Find** detects servers on their default ports here and on listed computers. Cloud models (off-network servers, Ollama `:cloud` models) are refused unless an admin allows them. The NVR gets `POST /api/svc/summaries` and shows the summaries on the deployment page, and AI descriptions in its event list.
+- **CamWall AI: event profiles** ([docs/ai.md](docs/ai.md#event-profiles)): Parade route (crowd surge onto the route,
+  scatter, fallen person), Race course and finish (fallen runner, wrong-way runner, crowd crossing the course),
+  Shelter entrance (aggressive pose, lingering at night, fallen person), Staging and parking (people after hours,
+  vehicle in a restricted zone) and Perimeter at night (any person or moving vehicle). New zone kinds: Route,
+  Restricted, Unit outline and Privacy mask. Tipping or damage (restroom area) now works, from Unit outlines or door
+  zones. The Restroom area profile shows a camera placement notice.
+- **CamWall AI: privacy masks**: masked areas are blacked out of every picture before detection, poses, face watch,
+  snapshots and anything sent to a language model.
+- **CamWall AI: rule fixes** found by the new `CamWallAI --selftest` (synthetic tracks and poses through the real
+  tracker and rules): people coming out of a unit were never counted, so Medical emergency could fire for an empty
+  unit; the cool-down counted from an event's start, so a long event had none; quiet scenes never learned their
+  density baseline and time-based alerts waited for the 10-second heartbeat (the rules now tick once a second with
+  nobody in view); Lingering counted time in view, not time near the units; a fall that made the tracker start a new
+  track was never seen by the box-shape fallback; an arm move landing on the other person's body did not count as
+  towards them; Group running's sensitivity leaked into Single runner.
+- **CamWall AI: language model**: the model is chosen per deployment; a capability check on save and from Test
+  (metadata from Ollama, LM Studio, vLLM, llama.cpp and Strata; 1, 2, 4 and 8 pictures; a 1-second video) stores
+  what it accepts, with an admin override, and `GET /api/svc/health` reports it (`llm`). Event descriptions get the
+  best pictures the model takes: a video clip, numbered frames from before, during and after (a 10-second buffer), a
+  2 x 3 storyboard, or text, with optional numbered boxes and JSON replies. High alerts get a yes/no **double check**
+  shown beside the alert (never hiding it). **Describe this scene** suggests the scene text and zones. Summaries cite
+  event ids, periods without events get a one-line entry, hourly roll-ups and shift summaries read only the level
+  below (`POST /api/svc/shift-summary`), a warning shows when a summary takes more than half its period, and
+  **Summarize the last N minutes** and an **Ask about the events** box are on the Status and Events tabs.
+- **CamWall NVR**: shows CamWall AI's double check beside the AI description.
+- **Service calls**: a call's own timeout now decides how long it waits (the shared client cut every call off at
+  30 s, so a shift summary could never be answered).
 - **CamWall NVR**: `POST /api/svc/audit` (CamWall AI's audit rows) and `GET /api/svc/deployment` (the running
   deployment and its government agency flag).
 - **CamWall NVR** ([docs/nvr.md](docs/nvr.md)):

@@ -32,6 +32,8 @@
         card("Last call", ms(st.lastLatencyMs), st.lastCallUtc ? agoT(st.lastCallUtc) + (st.tokensPerSec ? " · " + st.tokensPerSec + " tokens/s" + (st.tokensApprox ? " (approx.)" : "") : "") : ""),
         card("Descriptions", st.described + " written", "queue " + st.queue + " · " + st.fallbacks + " kept the rule text" + (st.refused ? " · " + st.refused + " refused" : "")),
         card("Summaries", s.summaries ? "every " + s.summaryMinutes + " min" : "off", st.nextSummaryUtc ? "next at " + time(st.nextSummaryUtc) : "")),
+      el("p", { class: "hint" }, "There is no standard model: choose the model for each deployment to suit the computer it runs on, and run Test before every deployment."),
+      st.slowSummary ? el("p", { class: "warnbox" }, "The last periodic summary took more than half its period (" + s.summaryMinutes + " min). Choose a longer period or a faster model.") : "",
       st.refusing ? el("p", { class: "warnbox" }, "This model sends data off this network (" + st.cloudReason + "). It is refused: nothing is sent to it unless you allow cloud models below.") : "",
       st.lastError ? el("p", { class: "err" }, "Last error " + agoT(st.lastErrorUtc) + ": " + st.lastError) : "",
 
@@ -51,13 +53,18 @@
 
       el("h2", {}, "Use"),
       el("div", { class: "row" }, chk("lDescribe", s.describe, "Describe Medium and High events", "a short description from the event's facts, shown in CamWall and the NVR instead of the rule text")),
-      el("div", { class: "row" }, chk("lPictures", s.sendPictures, "Send a picture of the moment to the model (vision models only, at most 640 px)")),
+      el("div", { class: "row" }, chk("lPictures", s.sendPictures, "Send pictures of the event to the model (vision models only; privacy masks are blacked out)")),
+      el("div", { class: "row" }, chk("lCheck", s.doubleCheck, "Double-check High alerts", "asks the model a yes/no question about the event pictures (e.g. \"Is there physical aggression?\"); the answer is shown beside the alert and never hides it"),
+        chk("lBoxes", s.drawBoxes, "Number the people and vehicles in the pictures", "thin numbered boxes that match the description's objects")),
       el("div", { class: "row" }, chk("lSummaries", s.summaries, "Write a summary every"), minutes,
         chk("lToWall", s.summaryToWall, "also list it in CamWall's Alerts", "as a Low, logged-only event under the period's busiest camera")),
       el("div", { class: "row" }, chk("lCloud", s.allowCloud, "Allow models that send data off this network")),
       el("p", { class: "hint" }, "Off by default: camera event text and pictures stay on this network (this computer, 10.x mesh, 172.16-31.x, 192.168.x, 169.254.x, fc00::/7, *.local.mesh). " +
         "Allowing it sends them to an outside service, such as Ollama's cloud models; every such call is logged."),
       el("div", { class: "row" }, el("button", { class: "primary", onclick: save }, "Save"), el("button", { onclick: test }, "Test"), el("span", { id: "lMsg" })),
+
+      el("h2", {}, "What this model accepts"),
+      capsBox(st.caps),
 
       el("h2", {}, "Recent summaries"),
       el("div", { class: "row" }, el("button", { onclick: summarizeNow }, "Summarise the last " + s.summaryMinutes + " minutes now"), el("span", { id: "lSumMsg", class: "hint" })),
@@ -74,7 +81,7 @@
   }
 
   const summaryLine = x => el("li", {}, el("strong", {}, time(x.start_utc) + " - " + time(x.end_utc)), " ", el("span", { class: "hint" }, x.model ? x.model + (x.latency_ms ? ", " + ms(x.latency_ms) : "") : "facts only"),
-    el("div", {}, x.text));
+    el("div", {}, ...(typeof citeLinks === "function" ? citeLinks(x.text || "", []) : [x.text])));   // event ids as links (behaviour.js)
 
   function showFound() {
     const box = $("#lFound");
@@ -116,7 +123,7 @@
     const b = {
       kind: $("#lKind").value, url: $("#lUrl").value.trim(), model: ($("#lModelText").value.trim() || $("#lModel").value || ""),
       describe: $("#lDescribe").checked, sendPictures: $("#lPictures").checked, summaries: $("#lSummaries").checked, summaryMinutes: +$("#lMinutes").value,
-      summaryToWall: $("#lToWall").checked, allowCloud: $("#lCloud").checked, hosts: $("#lHosts").value.split(/[\s,;]+/).filter(x => x) };
+      summaryToWall: $("#lToWall").checked, allowCloud: $("#lCloud").checked, doubleCheck: $("#lCheck").checked, drawBoxes: $("#lBoxes").checked, hosts: $("#lHosts").value.split(/[\s,;]+/).filter(x => x) };
     if ($("#lKey").value) b.apiKey = $("#lKey").value;
     if ($("#lClearKey") && $("#lClearKey").checked) b.clearKey = true;
     return b;
@@ -137,10 +144,34 @@
   }
 
   async function test() {
-    $("#lMsg").textContent = "Calling the model..."; $("#lMsg").className = "";
+    $("#lMsg").textContent = "Calling the model, then checking pictures and video (one request at a time; can take a few minutes)..."; $("#lMsg").className = "";
     const r = await api("/api/llm/test", {});
-    $("#lMsg").textContent = r.ok ? "Answered \"" + r.text + "\" in " + ms(r.latencyMs) + (r.tokensPerSec ? ", " + r.tokensPerSec + " tokens/s" : "") : (r.error || "failed");
+    if (r.ok) { cfg.status = r.status; render(); }
+    $("#lMsg").textContent = r.ok ? "Answered \"" + r.text + "\" in " + ms(r.latencyMs) + (r.tokensPerSec ? ", " + r.tokensPerSec + " tokens/s" : "") +
+      (r.check && r.check.ok ? ". Capability check done." : r.check ? ". Capability check: " + r.check.error : "") : (r.error || "failed");
     $("#lMsg").className = r.ok ? "ok" : "err";
+  }
+
+  // capabilities from the check (LlmCaps.cs), with the admin's override
+  function capsBox(c) {
+    if (!c) return el("p", { class: "muted" }, "Choose a model first.");
+    const yn = v => v ? "yes" : "no";
+    const tierText = { video: "a short video clip", frames: "numbered pictures before, during and after", storyboard: "one storyboard picture (6 panels)", text: "text only" };
+    const vSel = el("select", { id: "lOvVideo" }, ...["auto", "yes", "no"].map(v => el("option", v === c.videoOverride ? { value: v, selected: "" } : { value: v }, v === "auto" ? "as checked" : v)));
+    const iSel = el("select", { id: "lOvImages" }, ...["auto", "0", "1", "2", "4", "8"].map(v => el("option", v === String(c.imagesOverride) ? { value: v, selected: "" } : { value: v }, v === "auto" ? "as checked" : v)));
+    const steps = c.last && c.last.steps ? c.last.steps : [];
+    return el("div", {},
+      el("div", { class: "cards" },
+        el("div", { class: "card" }, el("div", { class: "k" }, "Pictures"), el("div", { class: "v" }, c.vision ? "up to " + c.maxImages : "no"), el("div", { class: "s" }, "per request")),
+        el("div", { class: "card" }, el("div", { class: "k" }, "Video"), el("div", { class: "v" }, yn(c.acceptsVideo)), el("div", { class: "s" }, "video_url")),
+        el("div", { class: "card" }, el("div", { class: "k" }, "Context"), el("div", { class: "v" }, c.contextLen ? Math.round(c.contextLen / 1024) + "k" : "-"), el("div", { class: "s" }, "tokens")),
+        el("div", { class: "card" }, el("div", { class: "k" }, "Speed"), el("div", { class: "v" }, c.avgSec ? c.avgSec + " s" : "-"), el("div", { class: "s" }, "average per request")),
+        el("div", { class: "card" }, el("div", { class: "k" }, "Events get"), el("div", { class: "v" }, tierText[c.tier] || c.tier), el("div", { class: "s" }, c.checked ? "checked " + agoT(c.checkedUtc) : "not checked yet: run Test"))),
+      steps.length ? el("ul", { class: "hint" }, ...steps.map(x => el("li", {}, x.probe + ": " + (x.ok ? "ok" : x.inconclusive ? "inconclusive" : x.probe === "result" ? "note" : "no") + (x.answer ? " (\"" + x.answer + "\")" : "") + (x.error ? " - " + x.error : "") + (x.note ? " - " + x.note : "")))) : "",
+      el("div", { class: "row" }, el("label", {}, "Video ", vSel), el("label", {}, "Pictures per request ", iSel),
+        el("button", { onclick: async () => { const r = await api("/api/llm/caps", { acceptsVideo: $("#lOvVideo").value, maxImages: $("#lOvImages").value }); $("#lCapsMsg").textContent = r.ok ? "Saved." : r.error; if (r.ok) load(); } }, "Override"),
+        el("span", { id: "lCapsMsg", class: "hint" })),
+      el("p", { class: "hint" }, "Override only when the check is wrong for this server (for example a server that takes video but did not show it in the test)."));
   }
 
   async function summarizeNow() {

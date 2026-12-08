@@ -189,6 +189,9 @@ namespace CamWall.Ai
             return ": " + (body.Length > 120 ? body.Substring(0, 120) : body);
         }
 
+        // For the capability check (LlmCaps.cs): one JSON request, no proxy.
+        public static Dictionary<string, object> Request(HttpMethod m, string url, string key, object body, int timeoutMs, out int status, out string error) { return Call(m, url, key, body, timeoutMs, out status, out error); }
+
         static Dictionary<string, object> Get(string url, string key, int timeoutMs) { int s; string e; return Call(HttpMethod.Get, url, key, null, timeoutMs, out s, out e); }
 
         static List<Dictionary<string, object>> Items(Dictionary<string, object> d, string k)

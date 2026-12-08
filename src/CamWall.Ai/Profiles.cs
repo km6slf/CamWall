@@ -2,9 +2,10 @@
 // heights per second, counts per zone) from the first minute, plus a recent-activity comparison (last 45 s against
 // the median of the previous 10 minutes) once there is enough history.
 //
-// Profiles in this milestone: Event space and Restroom area. Every alert has a sensitivity (off, low, normal, high),
-// a severity and a 2-minute cool-down per alert and zone (EventBuilder in Events.cs). All triggers are behaviour,
-// never appearance.
+// Profiles: Event space, Restroom area, Parade route, Race course and finish, Shelter entrance, Staging and parking,
+// Perimeter at night (the rules the later five add are in Rules.cs). Every alert has a sensitivity (off, low, normal,
+// high), a severity and a 2-minute cool-down per alert and zone (EventBuilder in Events.cs). All triggers are
+// behaviour, never appearance.
 //
 // Rules that need body pose (aggression, ring forming) read it through IPoseSource (PoseService in Pose.cs, RTMPose)
 // and stay off while no pose model is available. "Fallen person" uses the pose's torso when there is one, else the box
@@ -57,19 +58,28 @@ namespace CamWall.Ai
     public static class ProfileCatalog
     {
         public static readonly Dictionary<string, string> Names = new Dictionary<string, string> {
-            { "event_space", "Event space" }, { "restroom_area", "Restroom area" } };
+            { "event_space", "Event space" }, { "restroom_area", "Restroom area" }, { "parade_route", "Parade route" },
+            { "race_course", "Race course and finish" }, { "shelter_entrance", "Shelter entrance" }, { "staging_parking", "Staging and parking" },
+            { "perimeter_night", "Perimeter at night" } };
+
+        // What is normal for each profile (the spec's Profiles table), shown at setup and given to the language model.
+        public static readonly Dictionary<string, string> Normal = new Dictionary<string, string> {
+            { "event_space", "People walking in all directions, groups at booths" }, { "restroom_area", "Queues, waiting, single people in and out" },
+            { "parade_route", "A dense, mostly still crowd along a line; a moving parade" }, { "race_course", "Runners in one direction, spectators at the sides" },
+            { "shelter_entrance", "Small groups, slow, two-way" }, { "staging_parking", "Vehicles and few people" }, { "perimeter_night", "Nobody" } };
 
         static AlertDef A(string k, string l, string s, string icon, string d, bool pose = false, bool notBuilt = false, bool logOnly = false)
         { return new AlertDef { Key = k, Label = l, Severity = s, Icon = icon, Description = d, NeedsPose = pose, NotBuilt = notBuilt, LogOnly = logOnly }; }
 
         static readonly AlertDef Aggression = A("aggression", "Aggressive pose", "high", "alert", "Fast arm movements towards another person close by, repeated over 2 s or more (hitting, shoving, grappling)", pose: true);
         static readonly AlertDef Fallen = A("fallen_person", "Fallen person", "high", "fall", "A person lying down for 30 s or more");
+        static readonly AlertDef Scatter = A("scatter", "Scatter", "high", "scatter", "Many people accelerate away from one point at the same time");
 
         public static readonly Dictionary<string, List<AlertDef>> Alerts = new Dictionary<string, List<AlertDef>> {
             { "event_space", new List<AlertDef> {
                 Aggression,
                 A("ring_forming", "Ring forming", "high", "ring", "People converge on one point, stop in a ring around it and face it, within about 10 s", pose: true),
-                A("scatter", "Scatter", "high", "scatter", "Many people accelerate away from one point at the same time"),
+                Scatter,
                 Fallen,
                 A("density_change", "Density change", "medium", "crowd", "Zone density in the last 45 s differs from the 10-minute median"),
                 A("group_running", "Group running", "medium", "run", "3 or more people running, especially in one direction"),
@@ -80,12 +90,34 @@ namespace CamWall.Ai
                 Fallen,
                 A("behind_units", "Behind the units", "medium", "hidden", "A person in a zone marked out of sight"),
                 A("lingering", "Lingering", "medium", "clock", "Near the units more than 10 minutes without entering"),
-                A("tipping", "Tipping or damage", "medium", "warning", "A unit's outline suddenly changes or leans", notBuilt: true),
+                A("tipping", "Tipping or damage", "medium", "warning", "A unit's outline suddenly changes or leans (draw a Unit outline, or door zones are used)"),
                 A("following_in", "Following in", "low", "door", "A second person enters a unit right behind someone"),
                 A("after_hours", "After hours", "medium", "moon", "Any activity outside the opening hours") } },
+            { "parade_route", new List<AlertDef> {
+                A("crowd_surge", "Crowd surge onto route", "high", "crowd", "Several people move from the sides onto the route within a few seconds (needs a Route zone)"),
+                Scatter,
+                Fallen } },
+            { "race_course", new List<AlertDef> {
+                A("fallen_runner", "Fallen runner", "high", "fall", "A person on the course lying down for 10 s or more"),
+                A("wrong_way", "Wrong-way runner", "medium", "run", "Someone moving along the course against the runners' direction"),
+                A("crowd_crossing", "Crowd crossing course", "medium", "crowd", "Several people cross the course within 10 s (needs a Route zone)") } },
+            { "shelter_entrance", new List<AlertDef> {
+                Aggression,
+                A("lingering_night", "Lingering at night", "medium", "clock", "A person stays more than 10 minutes during night hours"),
+                Fallen } },
+            { "staging_parking", new List<AlertDef> {
+                A("people_after_hours", "People after hours", "medium", "moon", "A person outside the opening hours"),
+                A("vehicle_restricted", "Vehicle in a restricted zone", "high", "car", "A vehicle inside a zone marked restricted") } },
+            { "perimeter_night", new List<AlertDef> {
+                A("any_presence", "Person or vehicle", "high", "alert", "Any person or vehicle (during the watch hours, or at any time if none are set)") } },
         };
 
         public static bool Known(string p) { return Alerts.ContainsKey(p ?? ""); }
+
+        // Shown when an admin chooses the profile on a camera's page, and part of the profile's description.
+        public static readonly Dictionary<string, string> Notice = new Dictionary<string, string> {
+            { "restroom_area", "Aim the camera so restroom interiors are never visible: only the outside of the units, the doors and the area around them. " +
+                               "Follow the local rules on camera placement near restrooms." } };
 
         public static List<object> Describe(bool poseReady = false)
         {
@@ -94,17 +126,19 @@ namespace CamWall.Ai
             {
                 var al = new List<object>();
                 foreach (var a in kv.Value) al.Add(a.ToDict(poseReady));
-                l.Add(new Dictionary<string, object> { { "key", kv.Key }, { "name", Names[kv.Key] }, { "alerts", al } });
+                l.Add(new Dictionary<string, object> { { "key", kv.Key }, { "name", Names[kv.Key] }, { "normal", Normal[kv.Key] }, { "notice", Notice.ContainsKey(kv.Key) ? Notice[kv.Key] : null }, { "alerts", al } });
             }
             return l;
         }
 
-        // Alerts that read poses: the pose-only ones plus fallen person (torso angle).
-        public static readonly HashSet<string> UsesPose = new HashSet<string> { "aggression", "ring_forming", "fallen_person" };
+        // Alerts that read poses: the pose-only ones plus fallen person and fallen runner (torso angle).
+        public static readonly HashSet<string> UsesPose = new HashSet<string> { "aggression", "ring_forming", "fallen_person", "fallen_runner" };
+
+        public static string NameOf(string profile) { string n; return profile != null && Names.TryGetValue(profile, out n) ? n : profile; }
     }
 
     // Per-camera rule state. Evaluate() is called after every tracker update, on the camera's own thread.
-    public class RuleEngine
+    public partial class RuleEngine
     {
         public readonly string CameraId;
         public ProfileRow Profile;
@@ -127,7 +161,7 @@ namespace CamWall.Ai
         {
             bool zonesChanged = Profile == null || Profile.Profile != p.Profile || ZoneKey(Profile) != ZoneKey(p);
             Profile = p;
-            if (zonesChanged) { density.Clear(); doors.Clear(); }
+            if (zonesChanged) { density.Clear(); doors.Clear(); ResetExtra(); }
         }
 
         static string ZoneKey(ProfileRow p) { var s = new System.Text.StringBuilder(); foreach (var z in p.Zones) s.Append(z.Id).Append(z.Kind).Append(z.Points.Count).Append(';'); return s.ToString(); }
@@ -203,6 +237,7 @@ namespace CamWall.Ai
                     case "lingering": Lingering(people, now, f.Value, d, hits); break;
                     case "following_in": Following(now, d, hits); break;
                     case "after_hours": AfterHours(active, now, d, hits); break;
+                    default: EvaluateExtra(d, active, people, now, f.Value, hits); break;   // Rules.cs
                 }
             }
             lock (pendingFromRemoval) { hits.AddRange(pendingFromRemoval); pendingFromRemoval.Clear(); }
@@ -240,7 +275,9 @@ namespace CamWall.Ai
                     {
                         t.ZoneSince[z.Id] = now; t.ZonesVisited.Add(z.Name ?? (z.Kind + " " + z.Id));
                         t.ZoneEvents.Add(new ZoneEventRec { ZoneId = z.Id, Kind = "enter" });
-                        if (z.Kind == "door" && t.History.Count <= 1) t.FirstDoorId = z.Id;   // appeared in a doorway: came out of the unit
+                        // appeared in a doorway: came out of the unit. (A track reaches the rules only once confirmed, two
+                        // frames in, so "first seen" is where it started, not this frame.)
+                        if (z.Kind == "door" && t.FirstDoorId == -1 && now - t.StartUtc <= 2500 && Geo.InPolygon(t.FirstFoot, z.Points)) t.FirstDoorId = z.Id;
                     }
                     else if (!inside && was)
                     {
@@ -292,17 +329,25 @@ namespace CamWall.Ai
         }
 
         // ---- running (group and single)
-        bool IsRunning(Track t, long now, double f)
+        // per alert: group running and single runner can have different sensitivities, so each keeps its own
+        // "running since" (with one shared value the lower threshold's hysteresis leaked into the other alert)
+        readonly Dictionary<string, Dictionary<int, long>> runningSince = new Dictionary<string, Dictionary<int, long>>();
+        bool IsRunning(Track t, long now, double f, string alert)
         {
-            if (t.Hits < 5 || t.Box.H < 0.04) { t.RunningSinceUtc = 0; return false; }
-            if (t.SpeedBh >= 1.8 * f) { if (t.RunningSinceUtc == 0) t.RunningSinceUtc = now; }
-            else if (t.SpeedBh < 1.4 * f) t.RunningSinceUtc = 0;
-            return t.RunningSinceUtc > 0 && now - t.RunningSinceUtc >= 1000;
+            Dictionary<int, long> rs; if (!runningSince.TryGetValue(alert, out rs)) runningSince[alert] = rs = new Dictionary<int, long>();
+            long since; rs.TryGetValue(t.Id, out since);
+            if (t.Hits < 5 || t.Box.H < 0.04) since = 0;
+            else if (t.SpeedBh >= 1.8 * f) { if (since == 0) since = now; }
+            else if (t.SpeedBh < 1.4 * f) since = 0;
+            if (since == 0) rs.Remove(t.Id); else rs[t.Id] = since;
+            t.RunningSinceUtc = since;
+            return since > 0 && now - since >= 1000;
         }
 
         void Running(List<Track> people, long now, double f, AlertDef d, List<AlertHit> hits, bool group)
         {
-            var runners = people.FindAll(t => IsRunning(t, now, f));
+            var runners = people.FindAll(t => IsRunning(t, now, f, d.Key));
+            if (runningSince.TryGetValue(d.Key, out var rsAll) && rsAll.Count > people.Count + 50) { var live = new HashSet<int>(people.ConvertAll(p => p.Id)); foreach (var k in new List<int>(rsAll.Keys)) if (!live.Contains(k)) rsAll.Remove(k); }
             int need = Math.Max(2, (int)Math.Round(3 * f));
             if (group && runners.Count >= need)
             {
@@ -323,13 +368,15 @@ namespace CamWall.Ai
         const double EdgeMargin = 0.02, UprightMaxAspect = 0.75, LyingMinAspect = 1.4;
         const long FallWindowMs = 15000;
 
-        void FallenPerson(List<Track> people, long now, double f, AlertDef d, List<AlertHit> hits)
+        // seconds: how long lying counts (30 s; a fallen runner 10 s). within: only people standing in these zones.
+        void FallenPerson(List<Track> people, long now, double f, AlertDef d, List<AlertHit> hits, double seconds = 30, List<ZoneRow> within = null)
         {
             foreach (var t in people)
             {
+                if (within != null && !within.Exists(z => Geo.InPolygon(t.Box.Foot, z.Points))) { t.LyingSinceUtc = 0; continue; }
                 double aspectPx = t.Box.W / Math.Max(1e-6, t.Box.H) * Aspect;
                 bool clipped = t.Box.X1 < EdgeMargin || t.Box.Y1 < EdgeMargin || t.Box.X2 > 1 - EdgeMargin || t.Box.Y2 > 1 - EdgeMargin;
-                if (!clipped && aspectPx <= UprightMaxAspect) t.UprightSeenUtc = now;
+                if (!clipped && aspectPx <= UprightMaxAspect) { t.UprightSeenUtc = now; NoteUpright(t, now); }
                 bool lying = false;
                 long pu;
                 var pose = Pose != null && Pose.Available ? Pose.Get(CameraId, t.Id, out pu) : null;
@@ -349,13 +396,14 @@ namespace CamWall.Ai
                 else
                 {
                     bool shape = !clipped && aspectPx >= LyingMinAspect && t.Box.H > 0.02;
+                    if (shape && t.UprightSeenUtc == 0) t.UprightSeenUtc = UprightNear(t, now);   // the tracker lost the person as they fell (Rules.cs)
                     // starting to lie down needs a recent upright sighting; once lying, the shape alone keeps it going
                     lying = t.LyingSinceUtc == 0 ? shape && t.UprightSeenUtc > 0 && now - t.UprightSeenUtc <= FallWindowMs : shape;
                 }
                 if (lying && t.SpeedBh < 0.6) { if (t.LyingSinceUtc == 0) t.LyingSinceUtc = now; }
                 else t.LyingSinceUtc = 0;
-                if (t.LyingSinceUtc > 0 && now - t.LyingSinceUtc >= 30000 * f)
-                    hits.Add(Hit(d, pose != null ? 0.8 : 0.6, "", new[] { t.Id }));
+                if (t.LyingSinceUtc > 0 && now - t.LyingSinceUtc >= seconds * 1000 * f)
+                    hits.Add(Hit(d, pose != null ? 0.8 : 0.6, within != null ? (within[0].Name ?? "") : "", new[] { t.Id }));
             }
         }
 
@@ -479,8 +527,14 @@ namespace CamWall.Ai
             foreach (var t in people)
             {
                 if (t.FirstDoorId != -1) continue;   // came out of, or went through, a door
-                if (near.Count > 0 && !near.Exists(z => t.ZoneSince.ContainsKey(z.Id))) continue;
-                if (now - t.StartUtc >= limit) hits.Add(Hit(d, 0.5, near.Count > 0 ? near.Find(z => t.ZoneSince.ContainsKey(z.Id)).Name : "", new[] { t.Id }));
+                long since = t.StartUtc; string zone = "";
+                if (near.Count > 0)
+                {
+                    var z = near.Find(x => t.ZoneSince.ContainsKey(x.Id));
+                    if (z == null) continue;
+                    since = t.ZoneSince[z.Id]; zone = z.Name ?? "";   // the time near the units, not in view
+                }
+                if (now - since >= limit) hits.Add(Hit(d, 0.5, zone, new[] { t.Id }));
             }
         }
 
@@ -551,7 +605,9 @@ namespace CamWall.Ai
                     {
                         double vx = (rx - st.Rel[2 * s]) / dt, vy = (ry - st.Rel[2 * s + 1]) / dt, v = Math.Sqrt(vx * vx + vy * vy);
                         // over 1.5 body heights between two poses is a keypoint jumping, not an arm
-                        if (v >= 1.0 && v * dt <= 1.5) st.Moves.Add((pu, vx, vy, v, p.X[k] * Aspect, p.Y[k]));
+                        // recorded at where the wrist started: a blow ends on (or past) the other body's centre, so the
+                        // direction to that centre is only meaningful from the start of the move
+                        if (v >= 1.0 && v * dt <= 1.5) st.Moves.Add((pu, vx, vy, v, p.X[k] * Aspect - vx * dt * bh, p.Y[k] - vy * dt * bh));
                     }
                     st.Seen[s] = ok;
                     if (ok) { st.Rel[2 * s] = rx; st.Rel[2 * s + 1] = ry; }

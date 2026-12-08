@@ -2,7 +2,7 @@
 //
 // EventBuilder (one per camera) turns rule hits into events: a hit opens an event, further hits for the same alert
 // and zone extend it, and it closes 30 s after the last hit. A new event for the same alert and zone is held back
-// for the cool-down (2 minutes); hits inside it extend the previous event instead.
+// for the cool-down (2 minutes after the previous one's last hit); hits inside it extend the previous event instead.
 //
 // EventHub delivers them:
 //   CamWall  POST /api/svc/events {events:[{camera, label, severity:"Low"|"Medium"|"High", utc, id, icon, text, logOnly}]}
@@ -31,6 +31,7 @@ namespace CamWall.Ai
         public double Score;
         public bool LogOnly, Closed;
         public string AiText;   // the language model's description, once there is one (Narrator.cs)
+        public string AiCheck, AiCheckQuestion;   // High alerts: the double check's answer (yes|no|unclear) and question (NarratorMedia.cs)
         public HashSet<string> TrackIds = new HashSet<string>();
     }
 
@@ -56,7 +57,7 @@ namespace CamWall.Ai
             {
                 string key = h.Alert + "|" + h.Zone;
                 AiEvent e;
-                if (!open.TryGetValue(key, out e) && lastByKey.TryGetValue(key, out e) && now - e.StartUtc < CooldownMs)
+                if (!open.TryGetValue(key, out e) && lastByKey.TryGetValue(key, out e) && now - e.LastHitUtc < CooldownMs)
                 { e.Closed = false; open[key] = e; }   // inside the cool-down: grow the previous event
                 else if (e == null || !open.ContainsKey(key))
                 {
@@ -82,7 +83,7 @@ namespace CamWall.Ai
                     res.Add((kv.Value, false));
                 }
             foreach (var kv in new List<KeyValuePair<string, AiEvent>>(lastByKey))
-                if (!open.ContainsKey(kv.Key) && now - kv.Value.StartUtc > CooldownMs * 2) lastByKey.Remove(kv.Key);
+                if (!open.ContainsKey(kv.Key) && now - kv.Value.LastHitUtc > CooldownMs * 2) lastByKey.Remove(kv.Key);
             return res;
         }
     }
@@ -125,10 +126,12 @@ namespace CamWall.Ai
         public void Resend(AiEvent e) { lock (toCamWall) toCamWall.Enqueue((e, Crypto.NowMs())); }
 
         // The text CamWall and the NVR show: the AI description when there is one, else the rule's sentence.
-        public static string TextOf(string aiText, string alert, string label, string zone, string source)
+        public static string TextOf(string aiText, string alert, string label, string zone, string source, string check = null, string checkQuestion = null)
         {
-            if (string.IsNullOrEmpty(aiText)) return Describe(alert, label, zone, source);
-            return aiText + " (AI description; behaviour alert for a person to review.)";
+            string t = string.IsNullOrEmpty(aiText) ? Describe(alert, label, zone, source) : aiText + " (AI description; behaviour alert for a person to review.)";
+            // the High-alert double check, beside the alert; it never changes or suppresses it
+            if (!string.IsNullOrEmpty(check)) t += " AI double check" + (string.IsNullOrEmpty(checkQuestion) ? "" : " (" + checkQuestion.TrimEnd('?') + "?)") + ": " + check + ".";
+            return t;
         }
 
         public static string SeverityName(string s) { return s == "high" ? "High" : s == "medium" ? "Medium" : "Low"; }
@@ -147,7 +150,7 @@ namespace CamWall.Ai
         {
             return new Dictionary<string, object> {
                 { "camera", e.CameraId }, { "label", e.Label }, { "severity", SeverityName(e.Severity) }, { "utc", e.StartUtc }, { "id", e.Id },
-                { "icon", e.Icon }, { "text", TextOf(e.AiText, e.Alert, e.Label, e.Zone, e.Source) }, { "logOnly", e.LogOnly } };
+                { "icon", e.Icon }, { "text", TextOf(e.AiText, e.Alert, e.Label, e.Zone, e.Source, e.AiCheck, e.AiCheckQuestion) }, { "logOnly", e.LogOnly } };
         }
 
         // NVR: the same shape, plus the spec's event fields (optional keys for the NVR).
@@ -159,9 +162,11 @@ namespace CamWall.Ai
             string alert = g("alert") as string, label = g("label") as string, zone = g("zone") as string, source = g("source") as string;
             Dictionary<string, object> ai = null;
             try { if (g("ai_json") is string aj && aj.Length > 0) ai = new JsonCompat().Deserialize<Dictionary<string, object>>(aj); } catch { }
+            object ck = null; if (ai != null) ai.TryGetValue("check", out ck);
+            var check = ck as Dictionary<string, object>;
             var d = new Dictionary<string, object> {
                 { "camera", g("camera_id") }, { "label", label }, { "severity", SeverityName(g("severity") as string) }, { "utc", g("start_utc") },
-                { "id", g("id") }, { "icon", g("icon") }, { "text", TextOf(AddonServer.Str(ai, "description"), alert, label, zone, source) },
+                { "id", g("id") }, { "icon", g("icon") }, { "text", TextOf(AddonServer.Str(ai, "description"), alert, label, zone, source, AddonServer.Str(check, "answer"), Narrator.CheckQuestion(alert)) },
                 { "alert", alert }, { "score", g("score") }, { "trackIds", tl }, { "eventId", g("id") }, { "endUtc", g("end_utc") },
                 { "zone", zone }, { "profile", g("profile") }, { "source", source }, { "deploymentId", g("deployment_id") }, { "reviewState", g("review_state") },
                 { "origin", "ai" } };

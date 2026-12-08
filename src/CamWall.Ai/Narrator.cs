@@ -38,7 +38,7 @@ using System.Threading;
 
 namespace CamWall.Ai
 {
-    public class Narrator
+    public partial class Narrator
     {
         public static readonly int[] SummaryChoices = { 5, 10, 15, 30, 60 };
         static readonly string[] Kinds = { "strata", "lmstudio", "ollama", "openai" };
@@ -92,6 +92,7 @@ namespace CamWall.Ai
                 keyProtected = AddonServer.Str(d, "apiKey");
                 AllowCloud = B(d, "allowCloud", false); Describe = B(d, "describe", true); SendPictures = B(d, "sendPictures", false);
                 Summaries = B(d, "summaries", true); SummaryToWall = B(d, "summaryToWall", false);
+                DoubleCheck = B(d, "doubleCheck", true); DrawBoxes = B(d, "drawBoxes", true);
                 int m; if (int.TryParse(AddonServer.Str(d, "summaryMinutes"), out m) && Array.IndexOf(SummaryChoices, m) >= 0) SummaryMinutes = m;
                 Hosts = Strings(d, "hosts");
             }
@@ -102,7 +103,8 @@ namespace CamWall.Ai
         {
             Db.Set("llm", Json.Serialize(new Dictionary<string, object> {
                 { "kind", Kind }, { "url", Url }, { "model", Model }, { "apiKey", keyProtected }, { "allowCloud", AllowCloud }, { "describe", Describe },
-                { "sendPictures", SendPictures }, { "summaries", Summaries }, { "summaryMinutes", SummaryMinutes }, { "summaryToWall", SummaryToWall }, { "hosts", Hosts } }));
+                { "sendPictures", SendPictures }, { "summaries", Summaries }, { "summaryMinutes", SummaryMinutes }, { "summaryToWall", SummaryToWall }, { "hosts", Hosts },
+                { "doubleCheck", DoubleCheck }, { "drawBoxes", DrawBoxes } }));
         }
 
         static bool B(Dictionary<string, object> d, string k, bool def) { object v; return d != null && d.TryGetValue(k, out v) && v is bool ? (bool)v : def; }
@@ -117,7 +119,8 @@ namespace CamWall.Ai
         {
             return new Dictionary<string, object> { { "kind", Kind }, { "url", Url }, { "model", Model }, { "hasKey", !string.IsNullOrEmpty(keyProtected) },
                 { "allowCloud", AllowCloud }, { "describe", Describe }, { "sendPictures", SendPictures }, { "summaries", Summaries },
-                { "summaryMinutes", SummaryMinutes }, { "summaryChoices", new List<int>(SummaryChoices) }, { "summaryToWall", SummaryToWall }, { "hosts", Hosts } };
+                { "summaryMinutes", SummaryMinutes }, { "summaryChoices", new List<int>(SummaryChoices) }, { "summaryToWall", SummaryToWall }, { "hosts", Hosts },
+                { "doubleCheck", DoubleCheck }, { "drawBoxes", DrawBoxes } };
         }
 
         // ---- privacy guard: is the active model a cloud one? (the server's address is checked at most once a minute)
@@ -149,19 +152,22 @@ namespace CamWall.Ai
 
         void NoteError(string e) { LastError = e; LastErrorUtc = Crypto.NowMs(); }
 
-        ChatResult Call(List<object> messages, int maxTokens, int timeoutMs, string what)
+        // waitMs: how long to wait for another call to finish first (-1: as long as it takes)
+        ChatResult Call(List<object> messages, int maxTokens, int timeoutMs, string what, int waitMs = -1)
         {
             string cloud;
             string refuse = Guard(out cloud);
             if (refuse != null) { Refused++; NoteError(refuse); return new ChatResult { Error = refuse }; }
             ChatResult r;
-            lock (callGate)
+            if (!Monitor.TryEnter(callGate, waitMs)) return new ChatResult { Error = "busy: another call to the model did not finish in time" };
+            try
             {
                 if (cloud != null) host.Log("llm: sending " + what + " to " + Model + " at " + Url + ", which is off this network (" + cloud + "); allowed by the admin setting");
                 Calls++;
                 r = LlmClient.Chat(Kind, Url, Key, Model, messages, maxTokens, timeoutMs);
                 LastCallUtc = Crypto.NowMs();
             }
+            finally { Monitor.Exit(callGate); }
             LastLatencyMs = r.LatencyMs;
             if (r.Error != null)
             {
@@ -179,8 +185,11 @@ namespace CamWall.Ai
         // EventHub.OnPublished: queue new Medium/High events; never blocks.
         public void OnEvent(AiEvent e, bool isNew)
         {
-            if (!isNew || e.Severity == "low" || e.LogOnly || !Configured || !Describe) return;
+            if (!isNew || e.Severity == "low" || e.LogOnly || !Configured) return;
+            if (!Describe && !(DoubleCheck && e.Severity == "high")) return;
             var job = new Job { E = e, Queued = Crypto.NowMs() };
+            // pictures before, during and after the event (EventMedia.cs); described once they are in (NarratorMedia.cs)
+            try { if (host.Media != null && WantsMedia) host.Media.Begin(e, Tier(Caps()) == "video"); } catch (Exception x) { host.Log("llm: media: " + x.Message); }
             try
             {
                 var pipe = host.PipeOf(e.CameraId);
@@ -197,85 +206,6 @@ namespace CamWall.Ai
                 while (jobs.Count >= QueueMax) { jobs.Dequeue(); Dropped++; Fallbacks++; }
                 jobs.Enqueue(job);
             }
-        }
-
-        const string DescribeSystem =
-            "You write the text of a camera alert for safety volunteers at an event. The alert was raised by automatic " +
-            "behaviour rules; it is a prompt for a person to look, not a finding. Write one or two short, plain sentences " +
-            "(at most 45 words) saying what the alert is about, using only the facts given (and the picture, if there is one). " +
-            "Never guess or mention anyone's identity, name, ethnicity, race, skin colour, age, gender, religion, health, " +
-            "disability or intentions. Do not accuse anyone or say a crime happened. Do not invent details. Describe people " +
-            "only by position, movement and clothing colour if a picture shows it. No lists, no markdown, no quotes.";
-
-        void DescribeJob(Job j)
-        {
-            var e = j.E;
-            if (Crypto.NowMs() - j.Queued > 5 * 60000) { Fallbacks++; return; }
-            var facts = new StringBuilder();
-            string alertDesc = null;
-            foreach (var l in ProfileCatalog.Alerts.Values) foreach (var a in l) if (a.Key == e.Alert) alertDesc = a.Description;
-            var prof = host.ProfileOf(e.CameraId);
-            facts.Append("Alert: ").Append(e.Label).Append(" (").Append(EventHub.SeverityName(e.Severity)).Append(" severity)\n");
-            if (alertDesc != null) facts.Append("Rule: ").Append(alertDesc).Append('\n');
-            facts.Append("Camera: ").Append(host.CameraName(e.CameraId)).Append('\n');
-            facts.Append("Area type: ").Append(prof.Profile == "restroom_area" ? "restroom area" : "event space").Append('\n');
-            if (!string.IsNullOrEmpty(prof.SceneText)) facts.Append("Scene (from the admin): ").Append(Cut(prof.SceneText, 200)).Append('\n');
-            if (!string.IsNullOrEmpty(e.Zone)) facts.Append("Zone: ").Append(e.Zone).Append('\n');
-            facts.Append("Local time: ").Append(DateTimeOffset.FromUnixTimeMilliseconds(e.StartUtc).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)).Append('\n');
-            facts.Append("Duration so far: ").Append(Math.Round((e.EndUtc - e.StartUtc) / 1000.0)).Append(" s\n");
-            facts.Append("Tracked objects in the alert: ").Append(e.TrackIds.Count).Append('\n');
-            facts.Append("Rule confidence: ").Append(Math.Round(e.Score, 2).ToString(CultureInfo.InvariantCulture)).Append('\n');
-            if (j.Live != null)
-            {
-                object tl; j.Live.TryGetValue("tracks", out tl);
-                int people = 0, vehicles = 0; var speeds = new List<double>();
-                if (tl is List<object>)
-                    foreach (var o in (List<object>)tl)
-                    {
-                        var t = o as Dictionary<string, object>;
-                        string lab = AddonServer.Str(t, "label");
-                        if (lab == "person") { people++; double sp; if (double.TryParse(AddonServer.Str(t, "speed"), NumberStyles.Float, CultureInfo.InvariantCulture, out sp)) speeds.Add(sp); }
-                        else if (lab == "car" || lab == "truck" || lab == "bus" || lab == "motorcycle") vehicles++;
-                    }
-                speeds.Sort(); speeds.Reverse();
-                facts.Append("People in view now: ").Append(people).Append('\n');
-                if (vehicles > 0) facts.Append("Vehicles in view now: ").Append(vehicles).Append('\n');
-                if (speeds.Count > 0)
-                {
-                    var top = speeds.GetRange(0, Math.Min(5, speeds.Count)).ConvertAll(x => Math.Round(x, 1).ToString(CultureInfo.InvariantCulture));
-                    int running = speeds.FindAll(x => x >= 1.5).Count;
-                    facts.Append("Fastest walking speeds (body heights per second; about 0.5-1 is walking, 1.5 or more is running): ").Append(string.Join(", ", top)).Append('\n');
-                    facts.Append("People moving at running speed: ").Append(running).Append('\n');
-                }
-            }
-            if (j.Postures != null) AppendPostures(facts, j.Postures, "now");
-            bool picture = false;
-            object content = "Facts about the alert:\n" + facts + "\nWrite the alert text.";
-            if (j.Bmp != null)
-            {
-                var png = SmallPng.FromBmp(j.Bmp, PictureSide);
-                if (png != null)
-                {
-                    picture = true;
-                    content = new List<object> {
-                        new Dictionary<string, object> { { "type", "text" }, { "text", "Facts about the alert:\n" + facts + "\nThe picture is the camera's view when the alert started. Write the alert text." } },
-                        new Dictionary<string, object> { { "type", "image_url" }, { "image_url", new Dictionary<string, object> { { "url", "data:image/png;base64," + Convert.ToBase64String(png) } } } } };
-                }
-            }
-            var msgs = new List<object> {
-                new Dictionary<string, object> { { "role", "system" }, { "content", DescribeSystem } },
-                new Dictionary<string, object> { { "role", "user" }, { "content", content } } };
-            var r = Call(msgs, 120, DescribeTimeoutMs, "event " + e.Id + (picture ? " (facts and a picture)" : " (facts)"));
-            if (r.Error != null) { Fallbacks++; host.Log("llm: no description for " + e.Id + ": " + r.Error); return; }
-            string text = Clean(r.Text, 300);
-            if (text.Length == 0) { Fallbacks++; return; }
-            string cloud = CloudReason();
-            var ai = new Dictionary<string, object> { { "description", text }, { "model", r.Model ?? Model }, { "server", Kind }, { "picture", picture },
-                { "cloud", cloud != null }, { "latencyMs", r.LatencyMs }, { "utc", Crypto.NowMs() } };
-            Db.SetEventAi(e.Id, Json.Serialize(ai));
-            e.AiText = text;
-            host.Events.Resend(e);
-            Described++;
         }
 
         // one line, no markdown, at most max characters (cut at a sentence or word end)
@@ -314,15 +244,31 @@ namespace CamWall.Ai
             long last; long.TryParse(Db.Get("llm.lastSummaryEnd") ?? "0", out last);
             if (end <= last) return;
             Db.Set("llm.lastSummaryEnd", end.ToString(CultureInfo.InvariantCulture));
-            Summarize(end - SummaryMinutes * 60000L, end);
+            var made = Summarize(end - SummaryMinutes * 60000L, end);
+            if (made != null && made["latencyMs"] is long lat && lat > SummaryMinutes * 60000L / 2) SlowSummaryUtc = Crypto.NowMs();
+            RollupTick(end);   // hourly roll-up at each full hour (NarratorSummaries.cs)
         }
 
-        // Summarise [from, to). Returns the stored summary, or null when nothing happened.
-        public Dictionary<string, object> Summarize(long from, long to)
+        // the model took more than half the period for a periodic summary: the settings page warns (until a faster one)
+        public long SlowSummaryUtc;
+
+        // Summarise [from, to) from its events. level: period | hour | request (ai_summaries.level). A period without
+        // events gets a one-line "No activity" entry without calling the model. Events are cited as [<event id>].
+        // timeoutMs under 10 s: facts only (a shift summary running out of time).
+        public Dictionary<string, object> Summarize(long from, long to, string level = "period", int timeoutMs = SummaryTimeoutMs, TimeZoneInfo tz = null)
         {
             var evs = Db.EventsBetween(from, to);
-            if (evs.Count == 0) return null;
             long len = to - from;
+            Func<long, string> hm = ms => TimeZoneInfo.ConvertTimeFromUtc(DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime, tz ?? TimeZoneInfo.Local).ToString("HH:mm", CultureInfo.InvariantCulture);
+            string sid = (level == "period" ? "sum-" : level + "-") + to.ToString(CultureInfo.InvariantCulture) + "-" + (int)Math.Round(len / 60000.0);
+            if (evs.Count == 0)
+            {
+                var s0 = new Dictionary<string, object> {
+                    { "id", sid }, { "startUtc", from }, { "endUtc", to }, { "minutes", (int)Math.Round(len / 60000.0) }, { "text", "No activity from " + hm(from) + " to " + hm(to) + "." },
+                    { "eventIds", "" }, { "counts", Json.Serialize(new Dictionary<string, object> { { "total", 0 } }) }, { "model", null }, { "latencyMs", 0L }, { "error", null } };
+                Db.SaveSummary(s0); Db.SetSummaryLevel(sid, level);
+                return s0;
+            }
             var prev = Db.EventsBetween(from - len, from);
             var byAlert = Count(evs, "label"); var byCam = new SortedDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var bySev = new Dictionary<string, int> { { "high", 0 }, { "medium", 0 }, { "low", 0 } };
@@ -340,7 +286,6 @@ namespace CamWall.Ai
             var prevByAlert = Count(prev, "label");
             int minutes = (int)Math.Round(len / 60000.0);
             var f = new StringBuilder();
-            Func<long, string> hm = ms => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
             f.Append("Period: ").Append(hm(from)).Append(" to ").Append(hm(to)).Append(" local time (").Append(minutes).Append(" minutes)\n");
             f.Append("Events: ").Append(evs.Count).Append(" (High ").Append(bySev["high"]).Append(", Medium ").Append(bySev["medium"]).Append(", Low ").Append(bySev["low"]).Append(")\n");
             f.Append("By alert: ").Append(Join(byAlert)).Append('\n');
@@ -349,15 +294,30 @@ namespace CamWall.Ai
             var reviewText = new Dictionary<string, int>();
             foreach (var kv in review) reviewText[kv.Key == "new" ? "not yet reviewed" : kv.Key] = kv.Value;
             f.Append("Operator review: ").Append(Join(reviewText)).Append('\n');
-            int shown = 0;
-            foreach (var e in evs)
+            // the events, most important first (at most 30), each with a reference the summary cites
+            var cite = new Cite();
+            var ranked = new List<Dictionary<string, object>>(evs);
+            Func<Dictionary<string, object>, int> rank = e => (e["severity"] as string) == "high" ? 0 : (e["severity"] as string) == "medium" ? 1 : 2;
+            ranked.Sort((a, b) => rank(a) != rank(b) ? rank(a).CompareTo(rank(b)) : Convert.ToInt64(a["start_utc"]).CompareTo(Convert.ToInt64(b["start_utc"])));
+            if (ranked.Count > 30) ranked = ranked.GetRange(0, 30);
+            ranked.Sort((a, b) => Convert.ToInt64(a["start_utc"]).CompareTo(Convert.ToInt64(b["start_utc"])));
+            foreach (var e in ranked)
             {
-                if ((e["severity"] as string) != "high" || shown >= 8) continue;
-                shown++;
-                string desc = null;
-                try { if (e["ai_json"] is string aj && aj.Length > 0) desc = AddonServer.Str(Json.Deserialize<Dictionary<string, object>>(aj), "description"); } catch { }
-                f.Append("High event: ").Append(hm(Convert.ToInt64(e["start_utc"]))).Append(", ").Append(host.CameraName(e["camera_id"] as string)).Append(", ").Append(e["label"])
-                 .Append(string.IsNullOrEmpty(e["zone"] as string) ? "" : " in " + e["zone"]).Append(desc != null ? ": " + desc : "").Append('\n');
+                string desc = null, check = null;
+                try
+                {
+                    if (e["ai_json"] is string aj && aj.Length > 0)
+                    {
+                        var ai = Json.Deserialize<Dictionary<string, object>>(aj);
+                        desc = AddonServer.Str(ai, "description");
+                        object ck; if (ai.TryGetValue("check", out ck)) check = AddonServer.Str(ck as Dictionary<string, object>, "answer");
+                    }
+                }
+                catch { }
+                f.Append("[").Append(cite.Ref(e["id"] as string)).Append("] ").Append(hm(Convert.ToInt64(e["start_utc"]))).Append(", ").Append(EventHub.SeverityName(e["severity"] as string))
+                 .Append(", ").Append(host.CameraName(e["camera_id"] as string)).Append(", ").Append(e["label"])
+                 .Append(string.IsNullOrEmpty(e["zone"] as string) ? "" : " in " + e["zone"]).Append((e["review_state"] as string) == "new" ? "" : ", reviewed: " + e["review_state"])
+                 .Append(desc != null ? ": " + desc : "").Append(check != null ? " (AI double check: " + check + ")" : "").Append('\n');
             }
             // body postures per camera over the period (Pose.cs keeps 3 hours of counts in memory)
             if (host.Poses != null && host.Poses.Available)
@@ -375,28 +335,32 @@ namespace CamWall.Ai
                     "You write short situational summaries for the safety coordinator of an event, from the alerts that automatic camera " +
                     "behaviour rules raised in one period. Write 3 to 5 plain sentences (at most 110 words): what happened overall, the " +
                     "cameras and alert types that stood out, any High alerts, and whether activity rose or fell compared with the previous " +
-                    "period. Alerts are prompts for people to review, not findings. Use only the facts given. Never guess anyone's identity, " +
+                    "period. Cite the events you mention by their reference in square brackets, e.g. [E2]. " +
+                    "Alerts are prompts for people to review, not findings. Use only the facts given. Never guess anyone's identity, " +
                     "ethnicity, age, gender or intentions. No lists, no markdown." } },
                 new Dictionary<string, object> { { "role", "user" }, { "content", facts + "\nWrite the summary." } } };
-            var r = Call(msgs, 260, SummaryTimeoutMs, "a summary of " + evs.Count + " events");
+            var r = timeoutMs >= 10000 ? Call(msgs, 320, timeoutMs, "a summary of " + evs.Count + " events", timeoutMs) : new ChatResult { Error = "no time left" };
             string text, err = null;
-            if (r.Error == null && !string.IsNullOrWhiteSpace(r.Text)) text = Clean(r.Text, 1200);
+            if (r.Error == null && !string.IsNullOrWhiteSpace(r.Text)) text = cite.FromModel(Clean(r.Text, 1200));
             else
             {
                 err = r.Error ?? "empty answer";
                 text = evs.Count + " events from " + hm(from) + " to " + hm(to) + " (High " + bySev["high"] + ", Medium " + bySev["medium"] + ", Low " + bySev["low"] + "): " +
-                       Join(byAlert) + ". Cameras: " + Join(byCam) + ". Previous period: " + prev.Count + " events. (Facts only: the language model was not used - " + err + ")";
+                       Join(byAlert) + ". Cameras: " + Join(byCam) + ". Previous period: " + prev.Count + " events." +
+                       (bySev["high"] > 0 ? " High: " + string.Join(" ", evs.FindAll(e => (e["severity"] as string) == "high").ConvertAll(e => "[" + e["id"] + "]")) + "." : "") +
+                       " (Facts only: the language model was not used - " + err + ")";
             }
             var ids = new List<string>(); foreach (var e in evs) ids.Add(e["id"] as string);
             var s = new Dictionary<string, object> {
-                { "id", "sum-" + to.ToString(CultureInfo.InvariantCulture) + "-" + minutes }, { "startUtc", from }, { "endUtc", to }, { "minutes", minutes }, { "text", text },
+                { "id", sid }, { "startUtc", from }, { "endUtc", to }, { "minutes", minutes }, { "text", text },
                 { "eventIds", string.Join(",", ids) },
                 { "counts", Json.Serialize(new Dictionary<string, object> { { "total", evs.Count }, { "severity", bySev }, { "alerts", byAlert }, { "cameras", byCam }, { "previous", prev.Count } }) },
                 { "model", err == null ? (r.Model ?? Model) : null }, { "latencyMs", r.LatencyMs }, { "error", err } };
             Db.SaveSummary(s);
+            Db.SetSummaryLevel(sid, level);
             SummariesMade++;
             host.Log("llm: summary " + hm(from) + "-" + hm(to) + ": " + evs.Count + " events" + (err == null ? ", " + r.LatencyMs + " ms" : ", facts only (" + err + ")"));
-            if (SummaryToWall && busiest != null && host.S.Peers.CamWall() != null)
+            if (level == "period" && SummaryToWall && busiest != null && host.S.Peers.CamWall() != null)
             {
                 var ev = new Dictionary<string, object> { { "camera", busiest }, { "label", "Summary " + hm(from) + "-" + hm(to) }, { "severity", "Low" }, { "utc", to },
                     { "id", s["id"] }, { "icon", "info" }, { "text", Clean(text, 290) }, { "logOnly", true } };
@@ -449,7 +413,8 @@ namespace CamWall.Ai
             {
                 var ev = new List<object>(); string es = r["event_ids"] as string;
                 if (!string.IsNullOrEmpty(es)) foreach (var x in es.Split(',')) ev.Add(x);
-                list.Add(new Dictionary<string, object> { { "id", r["id"] }, { "level", r["minutes"] + "min" }, { "startUtc", r["start_utc"] }, { "endUtc", r["end_utc"] },
+                string lv = r.ContainsKey("level") ? r["level"] as string : null;
+                list.Add(new Dictionary<string, object> { { "id", r["id"] }, { "level", lv == "hour" ? "hourly" : lv == "request" ? "request" : lv == "shift" ? "shift" : r["minutes"] + "min" }, { "startUtc", r["start_utc"] }, { "endUtc", r["end_utc"] },
                     { "text", r["text"] }, { "eventIds", ev }, { "model", r["model"] } });
                 ids.Add(r["id"] as string);
             }
@@ -473,9 +438,8 @@ namespace CamWall.Ai
                     if (now - lastDeliver > 15000) { lastDeliver = now; DeliverSummaries(); }
                     if (Configured && now - lastReach > 60000 && now - LastCallUtc > 60000) { lastReach = now; CheckReach(); }
                     if (now - LastCallUtc < MinGapMs) continue;
-                    Job j = null;
-                    lock (jobs) if (jobs.Count > 0) j = jobs.Dequeue();
-                    if (j != null) DescribeJob(j);
+                    Job j = NextReady(now);
+                    if (j != null) DescribeEvent(j);
                 }
                 catch (Exception e) { host.Log("llm: " + e.Message); }
             }
@@ -497,7 +461,18 @@ namespace CamWall.Ai
                 { "vision", Configured && ModelVision() }, { "lastCallUtc", LastCallUtc }, { "lastOkUtc", LastOkUtc }, { "lastLatencyMs", LastLatencyMs },
                 { "tokensPerSec", LastTps }, { "tokensApprox", LastTpsApprox }, { "queue", QueueLength }, { "calls", Calls }, { "described", Described },
                 { "fallbacks", Fallbacks }, { "refused", Refused }, { "dropped", Dropped }, { "summaries", SummariesMade }, { "lastError", LastError },
-                { "lastErrorUtc", LastErrorUtc }, { "nextSummaryUtc", Configured && Summaries ? NextSummaryUtc : 0 }, { "nvrSummaryError", nvrSummaryError } };
+                { "lastErrorUtc", LastErrorUtc }, { "nextSummaryUtc", Configured && Summaries ? NextSummaryUtc : 0 }, { "nvrSummaryError", nvrSummaryError },
+                { "slowSummary", SlowSummaryUtc > 0 && Crypto.NowMs() - SlowSummaryUtc < 6 * 3600000L }, { "slowSummaryUtc", SlowSummaryUtc },
+                { "checks", checks }, { "checkFails", checkFails }, { "mediaFrames", host.Media == null ? 0 : host.Media.Buffered }, { "caps", Configured ? CapsDict() : null } };
+        }
+
+        // For GET /api/svc/health (the NVR's preflight): the model chosen for this deployment and what it can take.
+        public Dictionary<string, object> HealthInfo()
+        {
+            var c = Configured ? Caps() : null;
+            return new Dictionary<string, object> { { "configured", Configured }, { "kind", Kind }, { "url", Url }, { "model", Model }, { "reachable", Reachable },
+                { "capabilities", c == null ? null : new Dictionary<string, object> { { "acceptsVideo", c.Video }, { "maxImages", c.MaxImages }, { "contextLength", c.ContextLen },
+                    { "avgSeconds", c.AvgSec }, { "checked", c.Checked }, { "checkedUtc", c.CheckedUtc } } } };
         }
 
         // ---- web API
@@ -550,8 +525,10 @@ namespace CamWall.Ai
                     {
                         if (!Configured) { S.WriteJson(ctx, 400, AddonServer.Err("Choose a server and a model first.")); return true; }
                         var r = Call(new List<object> { new Dictionary<string, object> { { "role", "user" }, { "content", "Reply with the single word OK." } } }, 10, 60000, "a test message");
+                        // then the capability check (pictures, several pictures, video), stored for this model
+                        var caps = r.Error == null ? CheckCaps() : null;
                         S.Json200(ctx, new Dictionary<string, object> { { "ok", r.Error == null }, { "error", r.Error }, { "text", r.Text }, { "latencyMs", r.LatencyMs },
-                            { "tokensPerSec", r.TokensPerSec }, { "model", r.Model }, { "status", Status() } });
+                            { "tokensPerSec", r.TokensPerSec }, { "model", r.Model }, { "check", caps }, { "status", Status() } });
                         return true;
                     }
                 case "/api/llm/summarize":
@@ -559,11 +536,11 @@ namespace CamWall.Ai
                         if (!Configured) { S.WriteJson(ctx, 400, AddonServer.Err("Choose a server and a model first.")); return true; }
                         var b = S.Parse(S.ReadBody(ctx));
                         int m; if (!int.TryParse(AddonServer.Str(b, "minutes"), out m) || m < 1 || m > 24 * 60) m = SummaryMinutes;
-                        long to = Crypto.NowMs();
-                        var sum = Summarize(to - m * 60000L, to);
-                        S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "summary", sum }, { "note", sum == null ? "No events in the last " + m + " minutes: nothing to summarise." : null } });
+                        var sum = SummarizeLast(m);
+                        S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "summary", sum } });
                         return true;
                     }
+                case "/api/llm/caps": return CapsRoute(ctx, post);
             }
             S.WriteJson(ctx, 404, AddonServer.Err("unknown: " + path));
             return true;
@@ -587,6 +564,7 @@ namespace CamWall.Ai
             if (B(b, "clearKey", false)) keyProtected = null;
             AllowCloud = B(b, "allowCloud", AllowCloud); Describe = B(b, "describe", Describe); SendPictures = B(b, "sendPictures", SendPictures);
             Summaries = B(b, "summaries", Summaries); SummaryToWall = B(b, "summaryToWall", SummaryToWall);
+            DoubleCheck = B(b, "doubleCheck", DoubleCheck); DrawBoxes = B(b, "drawBoxes", DrawBoxes); wantsMediaUtc = 0;
             if (m != SummaryMinutes) { SummaryMinutes = m; Db.Set("llm.lastSummaryEnd", PeriodEnd(Crypto.NowMs()).ToString(CultureInfo.InvariantCulture)); }
             if (b.ContainsKey("hosts")) Hosts = Strings(b, "hosts");
             Save();
@@ -596,7 +574,7 @@ namespace CamWall.Ai
                      ", cloud models " + (AllowCloud ? "ALLOWED" : "refused"));
             if (AllowCloud && !wasAllow) host.Log("llm: " + user + " allowed models that send camera event text (and pictures, if enabled) off this network");
             if (Configured)
-                new Thread(() => { try { var sv = LlmClient.Probe(Kind, Url, Key, 6000); if (sv.Ok) Db.SaveAiModels(sv.Url, sv.Kind, sv.Models); CheckReach(); } catch { } }) { IsBackground = true }.Start();
+                new Thread(() => { try { var sv = LlmClient.Probe(Kind, Url, Key, 6000); if (sv.Ok) Db.SaveAiModels(sv.Url, sv.Kind, sv.Models); CheckReach(); CheckCaps(); } catch { } }) { IsBackground = true }.Start();   // capability check on save (LlmCaps.cs)
             return null;
         }
     }
