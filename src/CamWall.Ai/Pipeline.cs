@@ -5,8 +5,12 @@
 //                 answered within the last 30 s
 //   2. "camwall"  CamWall's relay of the camera (same shape, variant "source" preferred)
 //   3. "camera"   the camera's own sub-stream (last resort: it crosses the radio link again)
-// When the source in use delivers no frame for 10 s, the next one is used. Every 60 s a better source that is back
-// is taken, at a quiet moment (no open event). A switch keeps the tracker and is treated as a short gap.
+// When the source in use delivers no frame for 25 s (10 s if it never delivered one; the decoder retries meanwhile, so
+// a relay that restarts in a few seconds doesn't move the camera), the next one is used. A source that failed isn't
+// taken back for 3 minutes, doubling with each failure up to 30 minutes (reset once a source has run 10 minutes).
+// Every 60 s a better source that is back is taken, at a quiet moment (no open event). A source that disappears from
+// the candidates is kept for up to 30 s while it still delivers frames. A switch keeps the tracker and is treated as
+// a short gap.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -32,7 +36,9 @@ namespace CamWall.Ai
         public string Tier = "", SourceNote = "";
         int tierIndex = -1;
         readonly Dictionary<string, long> tierFailedUtc = new Dictionary<string, long>();
-        long lastBetterCheck, lastSwitchUtc, betterWaitingSince;
+        readonly Dictionary<string, int> tierFailures = new Dictionary<string, int>();
+        long lastBetterCheck, lastSwitchUtc, betterWaitingSince, goneSince;
+        internal const long SilenceMs = 25000, NeverMs = 10000, HoldOffMs = 3 * 60000, HoldOffMaxMs = 30 * 60000, HealthyMs = 10 * 60000;
         public int Switches;
 
         readonly MotionGate gate = new MotionGate();
@@ -91,17 +97,26 @@ namespace CamWall.Ai
             if (cands.Count == 0) { if (src != null) StopSource("no source"); SourceNote = "no usable source"; return; }
 
             int cur = src == null ? -1 : cands.FindIndex(c => c.Tier == Tier);
-            if (src != null && cur < 0) { Switch(cands, now, "source " + Tier + " went away"); return; }
+            if (src != null && cur < 0)
+            {
+                // gone from the list (the NVR missed a status check, say): keep it while it still delivers, up to 30 s
+                if (goneSince == 0) goneSince = now;
+                if (now - src.LastFrameUtc < 5000 && now - goneSince < 30000) return;
+                goneSince = 0;
+                Switch(cands, now, "source " + Tier + " went away"); return;
+            }
+            goneSince = 0;
             if (src == null) { Switch(cands, now, null); return; }
 
             // the source in use stopped delivering frames
-            long lastGood = Math.Max(src.LastFrameUtc, src.StartedUtc + (src.Frames == 0 ? 15000 : 0));
-            if (now - lastGood > 10000)
+            if (SourceFailed(src.Frames, src.LastFrameUtc, src.StartedUtc, now))
             {
-                tierFailedUtc[Tier] = now;
-                Switch(cands, now, "no frames from " + Tier + " for 10 s" + (src.LastError.Length > 0 ? " (" + src.LastError + ")" : ""));
+                MarkFailed(Tier, now);
+                Switch(cands, now, "no frames from " + Tier + " for " + ((now - Math.Max(src.LastFrameUtc, src.StartedUtc)) / 1000) + " s" + (src.LastError.Length > 0 ? " (" + src.LastError + ")" : ""));
                 return;
             }
+            // healthy for a while: its earlier failures are forgiven
+            if (now - lastSwitchUtc > HealthyMs && tierFailures.ContainsKey(Tier)) tierFailures.Remove(Tier);
             // the relay address changed (NVR or CamWall restarted on another port, say)
             if (cands[cur].Spec.Place != src.Spec.Place) { Switch(cands, now, "source address changed", cur); return; }
             // a better source is back: take it at a quiet moment
@@ -126,7 +141,29 @@ namespace CamWall.Ai
             foreach (var (e, isNew) in evs) host.Events.Publish(e, isNew);
         }
 
-        bool RecentlyFailed(string tier, long now) { long t; return tierFailedUtc.TryGetValue(tier, out t) && now - t < 60000; }
+        bool RecentlyFailed(string tier, long now)
+        {
+            long t; int n;
+            if (!tierFailedUtc.TryGetValue(tier, out t)) return false;
+            tierFailures.TryGetValue(tier, out n);
+            return now - t < HoldOff(n);
+        }
+
+        void MarkFailed(string tier, long now)
+        {
+            int n; tierFailures.TryGetValue(tier, out n);
+            tierFailures[tier] = n + 1; tierFailedUtc[tier] = now;
+        }
+
+        // the source in use has failed: no frame for SilenceMs after it worked, or none within 15 s + NeverMs of starting
+        internal static bool SourceFailed(long frames, long lastFrameUtc, long startedUtc, long now)
+        {
+            if (frames == 0) return now - startedUtc > 15000 + NeverMs;
+            return now - lastFrameUtc > SilenceMs;
+        }
+
+        // how long a source that failed n times in a row is left alone: 3 min, 6, 12, ... up to 30 min
+        internal static long HoldOff(int n) { return Math.Min(HoldOffMaxMs, HoldOffMs << Math.Max(0, Math.Min(4, n - 1))); }
 
         void Switch(List<SourceCandidate> cands, long now, string why, int forced = -1)
         {

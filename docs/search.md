@@ -36,7 +36,9 @@ Each crop is analysed on one worker thread, in batches of up to 8:
 - a **re-identification** embedding for people (256 numbers, float16), if the model is installed;
 - **clothing attributes**: upper and lower colour (black, white, grey, red, orange, yellow, green, blue, purple, pink,
   brown), hat, bag. Colours combine a colour histogram of the torso or legs (60 %) with SigLIP zero-shot prompts
-  ("a photo of a person wearing a red shirt", 40 %). The regions come from the body pose when the track has a fresh one
+  ("a photo of a person wearing a red shirt", 40 %). SigLIP sees the whole crop, so "red pants" fits a person in a red
+  top and blue jeans too; its vote therefore only counts for colours the region's own pixels show (in full from a 10 %
+  share), so a top's colour doesn't leak to the legs. The regions come from the body pose when the track has a fresh one
   (shoulders, hips, ankles), else from fixed parts of the box. Hat and bag: how much better "a person wearing a hat /
   cap" ("carrying a bag", "with a handbag", "wearing a backpack") fits the crop than "a photo of a person"; a bag the
   detector sees on the person counts too. Vehicles get one colour;
@@ -66,16 +68,21 @@ The query (`Search.cs`, `QueryParser`) is read for:
 - **time**: "today", "yesterday", "last night", "this morning / afternoon / evening / night", "last 30 minutes",
   "past 2 hours", "after 2pm", "before 14:30", "between 1 and 3pm" (local time of the AI computer);
 - **cameras and zones** by name ("on the gate camera", "near the stage");
-- **colours** (with synonyms: navy is blue, maroon is red, beige is brown...) and the **garment** they go with: "red
-  top", "blue jeans" (lower), a colour alone counts as the upper body;
+- **colours** and the **garment** they go with: "red top", "blue jeans" (lower), a colour alone counts as the upper
+  body. The eleven attribute colours filter; colours between them (teal, turquoise, navy, maroon, burgundy, beige,
+  khaki, olive, tan, gold, silver, lavender, coral...) only prefer the nearest ones (teal: green or blue; navy: blue
+  or black) and filter nothing;
 - **hat / cap / beanie**, **bag / backpack / handbag**, with "no" and "without";
 - **what**: person (man, woman, child...), car, truck, van, bicycle, motorcycle.
 
 The page's chips, camera, deployment and time pickers override what the text says. Candidates are filtered by time,
 camera, deployment, label and zone; crops that clearly lack an asked-for colour (none of it in the region's
-histogram, and not its named colour) or clearly have no hat or bag when one is asked for are dropped; the rest are
-ranked by the cosine between the crop and the text ("a photo of a person wearing a red top"), plus a small bonus for
-agreeing attributes. Results are grouped by track (its best crop) with a clip link to the NVR's player 3 seconds
+histogram, and not its named colour) or clearly have no hat when one is asked for are dropped, except the tracks
+SigLIP ranks highest for the text (the best quarter of the result limit, at least 5): the attributes are guesses,
+and a teal top whose pixels counted as blue still fits "teal top" best. The rest are ranked by the cosine between the
+crop and the text ("a photo of a person wearing a red top"; carried things read "a person carrying a backpack"),
+plus a small bonus for agreeing attributes. Bags filter nothing and add only a little (the bag score also fires on
+jackets and shoulders): the text similarity ranks them. Results are grouped by track (its best crop) with a clip link to the NVR's player 3 seconds
 before the crop (`<NVR viewer URL>/?cam=<id>&utc=<ms on the NVR's clock>`). Every search is audited
 (`search.text`).
 

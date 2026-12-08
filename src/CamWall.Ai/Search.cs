@@ -287,13 +287,16 @@ namespace CamWall.Ai
             }
         }
 
-        // the colour of a region: 60% its histogram, 40% SigLIP's opinion among the colours
-        static int Combine(float[] hist, int region, double[] zs, out double share)
+        // The colour of a region: 60% its histogram, 40% SigLIP's opinion among the colours. SigLIP sees the whole crop,
+        // so "red pants" scores high for a person in a red top and blue jeans: its vote only counts for colours the
+        // region's own pixels show (full weight from a 10% share), so a colour can't leak from the top to the legs.
+        internal static int Combine(float[] hist, int region, double[] zs, out double share)
         {
             int best = 0; double bestV = -1; share = 0;
             for (int i = 0; i < Attributes.Bins; i++)
             {
-                double v = 0.6 * hist[region * Attributes.Bins + i] + 0.4 * zs[i];
+                double h = hist[region * Attributes.Bins + i];
+                double v = 0.6 * h + 0.4 * zs[i] * Math.Min(1, h / 0.10);
                 if (v > bestV) { bestV = v; best = i; share = hist[region * Attributes.Bins + i]; }
             }
             return best;
@@ -672,17 +675,6 @@ namespace CamWall.Ai
             var cands = Index.All().Where(e => e.Utc >= pq.From && e.Utc < pq.To && (pq.Cameras.Count == 0 || pq.Cameras.Contains(e.Camera, StringComparer.OrdinalIgnoreCase))
                 && (dep == null || e.Deployment == dep) && (label == "any" || e.Label == label) && (zoneTracks == null || zoneTracks.Contains(e.Track))).ToList();
             int total = cands.Count;
-            // attribute narrowing: drop crops that clearly lack a colour asked for (no share of it in the region and not
-            // its named colour), and those that clearly have no hat / bag when one is asked for
-            Func<VecIndex.Entry, int, string, bool> hasColour = (e, region, c) =>
-            {
-                if (c == null) return true;
-                if ((region == 1 ? e.Upper : e.Lower) == c) return true;
-                int ci = Array.IndexOf(Attributes.Colours, c);
-                return ci < 0 || e.Hist == null || e.Hist[region * Attributes.Bins + ci] >= 0.06;
-            };
-            cands = cands.Where(e => hasColour(e, 1, pq.Upper) && hasColour(e, 2, pq.Lower) && (pq.Hat != true || e.Hat >= 0.25) && (pq.Bag != true || e.Bag >= 0.25)).ToList();
-            int narrowed = cands.Count;
             float[] te = null;
             long embedMs = 0;
             if (pq.Text.Length > 0)
@@ -692,26 +684,10 @@ namespace CamWall.Ai
                 embedMs = t0.ElapsedMilliseconds;
             }
             var t1 = Stopwatch.StartNew();
-            double[] sims = te == null ? new double[cands.Count] : VecIndex.Scores(cands, te, false);
+            double[] sims = te == null ? null : VecIndex.Scores(cands, te, false);
             long scanMs = t1.ElapsedMilliseconds;
-            // attribute agreement adds to the text similarity
-            var scored = new List<(VecIndex.Entry e, double score, double sim)>();
-            for (int i = 0; i < cands.Count; i++)
-            {
-                var e = cands[i];
-                double bonus = 0;
-                Func<int, string, double> col = (region, c) =>
-                {
-                    int ci = Array.IndexOf(Attributes.Colours, c);
-                    double share = ci < 0 || e.Hist == null ? 0 : e.Hist[region * Attributes.Bins + ci];
-                    return ((region == 1 ? e.Upper : e.Lower) == c ? 0.02 : 0) + 0.03 * Math.Min(1, share * 2);
-                };
-                if (pq.Upper != null) bonus += col(1, pq.Upper);
-                if (pq.Lower != null) bonus += col(2, pq.Lower);
-                if (pq.Hat != null) bonus += 0.03 * (pq.Hat == true ? e.Hat - 0.5 : 0.5 - e.Hat) * 2;
-                if (pq.Bag != null) bonus += 0.03 * (pq.Bag == true ? e.Bag - 0.5 : 0.5 - e.Bag) * 2;
-                scored.Add((e, sims[i] + bonus, sims[i]));
-            }
+            int narrowed;
+            var scored = Rank(cands, sims, pq, limit, out narrowed);
             // group by track: its best crop
             var byTrack = new Dictionary<string, (VecIndex.Entry e, double score, double sim, int n)>();
             foreach (var x in scored)
@@ -728,6 +704,59 @@ namespace CamWall.Ai
             return new Dictionary<string, object> {
                 { "ok", true }, { "query", q }, { "parsed", pq.ToDict() }, { "results", results }, { "candidates", total }, { "afterAttributes", narrowed },
                 { "tracks", byTrack.Count }, { "tookMs", took }, { "embedMs", embedMs }, { "scanMs", scanMs } };
+        }
+
+        // Attribute narrowing and scoring. Drops crops that clearly lack a colour asked for (no share of it in the region
+        // and not its named colour) or clearly have no hat when one is asked for, except the tracks SigLIP ranks highest
+        // for the text: the attributes are guesses, and the text similarity often knows better (a teal top whose
+        // pixels counted as blue). Colours near the attribute colours ("teal", "navy") and carried things ("backpack")
+        // only add to the score. sims: each candidate's SigLIP similarity to the text, or null without text.
+        public static List<(VecIndex.Entry e, double score, double sim)> Rank(List<VecIndex.Entry> cands, double[] sims, ParsedQuery pq, int limit, out int narrowed)
+        {
+            double keep = double.MaxValue;
+            if (sims != null && cands.Count > 0)
+            {
+                var best = new Dictionary<string, double>(StringComparer.Ordinal);
+                for (int i = 0; i < cands.Count; i++) { double b; string k = cands[i].Track ?? cands[i].Id; if (!best.TryGetValue(k, out b) || sims[i] > b) best[k] = sims[i]; }
+                var top = best.Values.OrderByDescending(x => x).ToList();
+                keep = top[Math.Min(Math.Max(5, limit / 4), top.Count) - 1];
+            }
+            var scored = new List<(VecIndex.Entry e, double score, double sim)>();
+            narrowed = 0;
+            for (int i = 0; i < cands.Count; i++)
+            {
+                var e = cands[i];
+                double sim = sims == null ? 0 : sims[i];
+                bool pass = HasColour(e, 1, pq.Upper) && HasColour(e, 2, pq.Lower) && (pq.Hat != true || e.Hat >= 0.25);
+                if (!pass && sim < keep) continue;
+                narrowed++;
+                double bonus = 0;
+                if (pq.Upper != null) bonus += ColourBonus(e, 1, pq.Upper);
+                if (pq.Lower != null) bonus += ColourBonus(e, 2, pq.Lower);
+                if (pq.UpperNear.Count > 0) bonus += 0.6 * pq.UpperNear.Max(c => ColourBonus(e, 1, c));
+                if (pq.LowerNear.Count > 0) bonus += 0.6 * pq.LowerNear.Max(c => ColourBonus(e, 2, c));
+                if (pq.Hat != null) bonus += 0.03 * (pq.Hat == true ? e.Hat - 0.5 : 0.5 - e.Hat) * 2;
+                // the bag score is a weak guess (a jacket's shape passes for a backpack): a light touch; the text
+                // similarity does the ranking
+                if (pq.Bag != null) bonus += 0.005 * (pq.Bag == true ? e.Bag - 0.5 : 0.5 - e.Bag) * 2;
+                scored.Add((e, sim + bonus, sim));
+            }
+            return scored;
+        }
+
+        static bool HasColour(VecIndex.Entry e, int region, string c)
+        {
+            if (c == null) return true;
+            if ((region == 1 ? e.Upper : e.Lower) == c) return true;
+            int ci = Array.IndexOf(Attributes.Colours, c);
+            return ci < 0 || e.Hist == null || e.Hist[region * Attributes.Bins + ci] >= 0.06;
+        }
+
+        static double ColourBonus(VecIndex.Entry e, int region, string c)
+        {
+            int ci = Array.IndexOf(Attributes.Colours, c);
+            double share = ci < 0 || e.Hist == null ? 0 : e.Hist[region * Attributes.Bins + ci];
+            return ((region == 1 ? e.Upper : e.Lower) == c ? 0.02 : 0) + 0.03 * Math.Min(1, share * 2);
         }
 
         Dictionary<string, object> ResultOf(VecIndex.Entry e, double score, double sim, int n)
@@ -830,23 +859,32 @@ namespace CamWall.Ai
         public long From = 0, To = long.MaxValue;
         public List<string> Cameras = new List<string>(), Zones = new List<string>(), Notes = new List<string>();
         public string Upper, Lower, Label, Text = "", Prompt = "";
+        public List<string> UpperNear = new List<string>(), LowerNear = new List<string>();   // colours close to a word ("teal": green, blue): no filter, a bonus
         public bool? Hat, Bag;
 
         public Dictionary<string, object> ToDict()
         {
             return new Dictionary<string, object> { { "fromUtc", From == 0 ? (object)null : From }, { "toUtc", To == long.MaxValue ? (object)null : To }, { "cameras", Cameras }, { "zones", Zones },
-                { "upper", Upper }, { "lower", Lower }, { "hat", Hat }, { "bag", Bag }, { "label", Label }, { "text", Text }, { "prompt", Prompt }, { "notes", Notes } };
+                { "upper", Upper }, { "lower", Lower }, { "upperNear", UpperNear }, { "lowerNear", LowerNear }, { "hat", Hat }, { "bag", Bag }, { "label", Label }, { "text", Text }, { "prompt", Prompt }, { "notes", Notes } };
         }
         public string Summary() { return string.Join("; ", Notes); }
     }
 
     public static class QueryParser
     {
+        // the attribute colours (a filter), and words for colours between them (a preference for the nearest ones)
         static readonly Dictionary<string, string> ColourWords = new Dictionary<string, string> {
-            { "black", "black" }, { "white", "white" }, { "grey", "grey" }, { "gray", "grey" }, { "silver", "grey" }, { "red", "red" }, { "maroon", "red" }, { "crimson", "red" },
-            { "orange", "orange" }, { "yellow", "yellow" }, { "gold", "yellow" }, { "green", "green" }, { "olive", "green" }, { "teal", "green" }, { "blue", "blue" },
-            { "navy", "blue" }, { "cyan", "blue" }, { "purple", "purple" }, { "violet", "purple" }, { "pink", "pink" }, { "magenta", "pink" }, { "brown", "brown" },
-            { "beige", "brown" }, { "tan", "brown" }, { "khaki", "brown" } };
+            { "black", "black" }, { "white", "white" }, { "grey", "grey" }, { "gray", "grey" }, { "red", "red" }, { "orange", "orange" }, { "yellow", "yellow" },
+            { "green", "green" }, { "blue", "blue" }, { "purple", "purple" }, { "pink", "pink" }, { "brown", "brown" } };
+        static readonly Dictionary<string, string[]> NearColourWords = new Dictionary<string, string[]> {
+            { "teal", new[] { "green", "blue" } }, { "turquoise", new[] { "green", "blue" } }, { "aqua", new[] { "blue", "green" } }, { "cyan", new[] { "blue", "green" } },
+            { "navy", new[] { "blue", "black" } }, { "indigo", new[] { "blue", "purple" } }, { "maroon", new[] { "red", "brown" } }, { "burgundy", new[] { "red", "purple", "brown" } },
+            { "crimson", new[] { "red" } }, { "scarlet", new[] { "red" } }, { "coral", new[] { "pink", "orange", "red" } }, { "salmon", new[] { "pink", "orange" } },
+            { "magenta", new[] { "pink", "purple" } }, { "violet", new[] { "purple" } }, { "lavender", new[] { "purple", "pink", "white" } }, { "lilac", new[] { "purple", "pink" } },
+            { "gold", new[] { "yellow", "orange" } }, { "mustard", new[] { "yellow", "brown" } }, { "lime", new[] { "green", "yellow" } }, { "olive", new[] { "green", "brown" } },
+            { "mint", new[] { "green", "white" } }, { "beige", new[] { "brown", "white", "grey" } }, { "tan", new[] { "brown", "orange" } }, { "khaki", new[] { "brown", "green", "yellow" } },
+            { "camel", new[] { "brown", "orange" } }, { "cream", new[] { "white", "yellow" } }, { "ivory", new[] { "white" } }, { "silver", new[] { "grey", "white" } },
+            { "charcoal", new[] { "grey", "black" } } };
         static readonly HashSet<string> UpperWords = new HashSet<string> { "shirt", "tshirt", "t-shirt", "top", "jacket", "coat", "hoodie", "sweater", "jumper", "blouse", "vest", "dress", "sweatshirt", "jersey", "uniform", "tee" };
         static readonly HashSet<string> LowerWords = new HashSet<string> { "pants", "trousers", "jeans", "shorts", "skirt", "leggings", "slacks" };
         static readonly HashSet<string> HatWords = new HashSet<string> { "hat", "cap", "beanie", "helmet", "hood", "headscarf" };
@@ -959,19 +997,25 @@ namespace CamWall.Ai
                 bool neg = i > 0 && (words[i - 1] == "no" || words[i - 1] == "without" || (i > 1 && words[i - 2] == "without"));
                 if (HatWords.Contains(w)) p.Hat = !neg;
                 if (BagWords.Contains(w)) p.Bag = !neg;
-                string col;
-                if (!ColourWords.TryGetValue(w, out col)) continue;
+                string col; string[] near;
+                bool exact = ColourWords.TryGetValue(w, out col);
+                if (!exact && !NearColourWords.TryGetValue(w, out near)) continue;
+                if (!exact) near = NearColourWords[w]; else near = null;
                 // the garment a colour describes: the next word or two ("red top", "dark blue jeans")
                 string garment = null;
                 for (int k = i + 1; k < Math.Min(words.Count, i + 3); k++) if (UpperWords.Contains(words[k]) || LowerWords.Contains(words[k]) || HatWords.Contains(words[k]) || BagWords.Contains(words[k]) || LabelWords.ContainsKey(words[k])) { garment = words[k]; break; }
-                if (garment != null && LowerWords.Contains(garment)) p.Lower = p.Lower ?? col;
-                else if (garment != null && (HatWords.Contains(garment) || BagWords.Contains(garment))) { }
-                else p.Upper = p.Upper ?? col;   // upper-body garments, a vehicle's colour, or a colour on its own
+                if (garment != null && (HatWords.Contains(garment) || BagWords.Contains(garment))) continue;
+                bool lower = garment != null && LowerWords.Contains(garment);   // else upper-body garments, a vehicle's colour, or a colour on its own
+                if (exact) { if (lower) p.Lower = p.Lower ?? col; else p.Upper = p.Upper ?? col; }
+                else foreach (var c in near) { var l = lower ? p.LowerNear : p.UpperNear; if (!l.Contains(c)) l.Add(c); }
             }
-            if (p.Upper != null) p.Notes.Add((p.Label != null && p.Label != "person" ? "colour " : "upper body ") + p.Upper);
+            string area = p.Label != null && p.Label != "person" ? "colour " : "upper body ";
+            if (p.Upper != null) p.Notes.Add(area + p.Upper);
+            else if (p.UpperNear.Count > 0) p.Notes.Add(area + "near " + string.Join("/", p.UpperNear) + " (preferred, not required)");
             if (p.Lower != null) p.Notes.Add("lower body " + p.Lower);
+            else if (p.LowerNear.Count > 0) p.Notes.Add("lower body near " + string.Join("/", p.LowerNear) + " (preferred, not required)");
             if (p.Hat != null) p.Notes.Add(p.Hat == true ? "hat" : "no hat");
-            if (p.Bag != null) p.Notes.Add(p.Bag == true ? "bag" : "no bag");
+            if (p.Bag != null) p.Notes.Add(p.Bag == true ? "bag (preferred)" : "no bag (preferred)");
             if (p.Label != null && p.Label != "person") p.Notes.Add(p.Label);
             string text = Regex.Replace(s, @"\s+", " ").Trim(' ', ',', '.', '-');
             text = Regex.Replace(text, @"^(?:show me|find|search for|look for|any|all)\s+", "");
@@ -979,7 +1023,10 @@ namespace CamWall.Ai
             if (p.Text.Length > 0)
             {
                 bool subject = words.Any(w => LabelWords.ContainsKey(w));
-                p.Prompt = "a photo of " + (subject ? (Regex.IsMatch(p.Text, @"^(a|an|the|someone|people)\b") ? "" : "a ") + p.Text : "a person " + (Regex.IsMatch(p.Text, @"^(in|with|wearing|carrying|holding)\b") ? "" : "wearing ") + p.Text);
+                // "backpack" -> "a person carrying a backpack" (not "wearing backpack")
+                string first = p.Text.Split(' ')[0];
+                string verb = Regex.IsMatch(p.Text, @"^(in|with|wearing|carrying|holding)\b") ? "" : BagWords.Contains(first) ? "carrying a " : "wearing ";
+                p.Prompt = "a photo of " + (subject ? (Regex.IsMatch(p.Text, @"^(a|an|the|someone|people)\b") ? "" : "a ") + p.Text : "a person " + verb + p.Text);
             }
             return p;
         }

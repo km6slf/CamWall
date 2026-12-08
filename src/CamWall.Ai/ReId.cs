@@ -93,7 +93,7 @@ namespace CamWall.Ai
             if (choice == "off") { note = "off (config.json \"reid\": \"off\"): find-everywhere compares SigLIP embeddings and colours"; return null; }
             file = string.IsNullOrWhiteSpace(file) ? DefaultFile : file.Trim();
             string f = Models.Find(file);
-            if (f == null) { note = "no re-identification model (models/" + file + "; tools/get-models fetches " + DefaultFile + "): find-everywhere compares SigLIP embeddings and colours"; return null; }
+            if (f == null) { note = "no re-identification model (models/" + file + "; tools/get-models fetches " + DefaultFile + "; looked in " + string.Join(", ", Models.Dirs) + "; rebuild CamWall AI after get-models): find-everywhere compares SigLIP embeddings and colours"; return null; }
             try { var m = new ReIdModel(f, choice != "onnx-cpu", log); note = m.Note; return m; }
             catch (Exception e) { note = "re-identification model " + file + " failed to load: " + e.Message; return null; }
         }

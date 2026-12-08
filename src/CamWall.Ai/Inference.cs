@@ -139,6 +139,33 @@ namespace CamWall.Ai
             if (!string.IsNullOrEmpty(env)) Dirs.Add(env);
             Dirs.Add(Path.Combine(home, "models"));
             Dirs.Add(Path.Combine(appDir, "models"));
+            // a build folder (src/CamWall.Ai/bin/Release/net10.0): the project's own models folder too, for models
+            // fetched after the build (the build copies them only when it runs)
+            string src = SourceModels(appDir);
+            if (src != null && !Dirs.Contains(src)) Dirs.Add(src);
+        }
+
+        // src/CamWall.Ai/models above a build folder, or null
+        internal static string SourceModels(string appDir)
+        {
+            try
+            {
+                var d = new DirectoryInfo(appDir);
+                for (int i = 0; i < 6 && d != null; i++, d = d.Parent)
+                {
+                    if (File.Exists(Path.Combine(d.FullName, "CamWall.Ai.csproj"))) return Path.Combine(d.FullName, "models");
+                    string p = Path.Combine(d.FullName, "src", "CamWall.Ai");
+                    if (File.Exists(Path.Combine(p, "CamWall.Ai.csproj"))) return Path.Combine(p, "models");
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        // for "model missing" messages: what to do, and where CamWall AI looked
+        public static string Help
+        {
+            get { return "run tools/get-models, and rebuild CamWall AI after get-models (looked in " + string.Join(", ", Dirs) + ")"; }
         }
 
         public static string Find(string relative)
@@ -226,7 +253,7 @@ namespace CamWall.Ai
                 if (choice == "memryx") log("backend: MemryX was requested but is not usable; falling back to ONNX Runtime");
             }
             string onnx = Models.Find("yolox_s.onnx");
-            if (onnx == null) { notes.Add("ONNX: no model (models/yolox_s.onnx); run tools/get-models"); return null; }
+            if (onnx == null) { notes.Add("ONNX: no model (models/yolox_s.onnx); " + Models.Help); return null; }
             try { return new OnnxBackend(onnx, choice != "onnx-cpu", log); }
             catch (Exception e) when (choice != "onnx-cpu")
             {
