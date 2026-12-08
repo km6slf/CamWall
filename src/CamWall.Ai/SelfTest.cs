@@ -610,6 +610,20 @@ namespace CamWall.Ai
                 Check("GPU (Linux)", "Intel Meteor Lake iGPU / Arc Pro B60 (no lspci names) / a network card", "integrated / discrete / skipped",
                     (i != null && i.Integrated ? "integrated" : "wrong") + " / " + (b != null && !b.Integrated ? "discrete" : "wrong") + " / " + (notGpu ? "skipped" : "listed"),
                     i != null && i.Integrated && b != null && !b.Integrated && notGpu);
+                // names (lspci's by the folder's address): an older pci.ids (Debian trixie) / a more specific one / none; the VM's bochs VGA next to the B60
+                string qemu = Pci(root, "0000:00:01.0");
+                Sys(qemu, "class", "0x030000", "vendor", "0x1234", "device", "0x1111");
+                var oldIds = Gpus.ReadPciDevice(arc, 4, new Dictionary<string, string> { { Gpus.ShortPci(System.IO.Path.GetFileName(arc)), "Intel Battlemage G21 [Intel Graphics]" } });
+                var newIds = Gpus.ReadPciDevice(arc, 4, new Dictionary<string, string> { { Gpus.ShortPci(System.IO.Path.GetFileName(arc)), "Intel Battlemage G21 [Arc Pro B60 24GB]" } });
+                var vga = Gpus.ReadPciDevice(qemu, 6, new Dictionary<string, string> { { Gpus.ShortPci(System.IO.Path.GetFileName(qemu)), "Vendor 1234 Device 1111" } });
+                string names = oldIds.Name + " / " + newIds.Name + " / " + b.Name + " / " + vga.Name + (vga.Virtual ? " (virtual)" : "");
+                Check("GPU names (Linux)", "B60 with old pci.ids / newer, more specific / no lspci; QEMU VGA", "built-in name, lspci's, built-in; virtual",
+                    names, names == "Intel Battlemage G21 [Arc Pro B60] / Intel Battlemage G21 [Arc Pro B60 24GB] / Intel Battlemage G21 [Arc Pro B60] / QEMU/Bochs standard VGA (virtual)");
+                string vwhy;
+                var vchoice = Gpus.Choose(new List<GpuInfo> { vga, b }, "auto", out vwhy);
+                var vonly = Gpus.Choose(new List<GpuInfo> { vga }, "auto", out vwhy);
+                Check("GPU choice", "auto with the QEMU VGA (0 MB, not integrated) and the B60 / the QEMU VGA alone", "the B60 / none",
+                    (vchoice == null ? "none" : vchoice.Name) + " / " + (vonly == null ? "none" : vonly.Name), vchoice == b && vonly == null);
                 Check("GPU (OpenVINO)", "device for the Arc next to an Intel iGPU / for the iGPU", "GPU.1 / GPU.0",
                     Gpus.OpenVinoDevice(b, new List<GpuInfo> { i, b }) + " / " + Gpus.OpenVinoDevice(i, new List<GpuInfo> { i, b }),
                     Gpus.OpenVinoDevice(b, new List<GpuInfo> { i, b }) == "GPU.1" && Gpus.OpenVinoDevice(i, new List<GpuInfo> { i, b }) == "GPU.0");
@@ -729,6 +743,34 @@ namespace CamWall.Ai
             Check("Source failover", "hold-off after 1, 2, 3 and 9 failures (minutes)", "3, 6, 12, 30",
                 Pipeline.HoldOff(1) / 60000 + ", " + Pipeline.HoldOff(2) / 60000 + ", " + Pipeline.HoldOff(3) / 60000 + ", " + Pipeline.HoldOff(9) / 60000,
                 Pipeline.HoldOff(1) == 180000 && Pipeline.HoldOff(2) == 360000 && Pipeline.HoldOff(3) == 720000 && Pipeline.HoldOff(9) == 1800000);
+            // the stream analysed: Sub before Main whatever the list order (CamWall lists Main first; a Reolink hub refuses
+            // extra main-stream readers), the NVR's sub relay first, a tier with only Main last, Main when nothing smaller
+            {
+                Func<string, string, string, string, int, int, Dictionary<string, object>> R = (cam, st, variant, url, w, h) =>
+                    D("cameraId", cam, "stream", st, "variant", variant, "codec", "h264", "url", url, "width", (object)w, "height", (object)h);
+                var cwList = new List<object> { R("garage", "Main", "source", "cw/garage/Main", 2880, 1616), R("garage", "Sub", "source", "cw/garage/Sub", 896, 512),
+                                                R("bell", "Main", "source", "cw/bell/Main", 2560, 1920) };
+                var nvrList = new List<object> { R("garage", "Main", "source", "nvr/garage/Main/source", 2880, 1616), R("garage", "Main", "av1", "nvr/garage/Main/av1", 1280, 720),
+                                                 R("garage", "Sub", "av1", "nvr/garage/Sub/av1", 896, 512), R("garage", "Sub", "source", "nvr/garage/Sub/source", 896, 512) };
+                var m1 = new Dictionary<string, Dictionary<string, object>>(); var mm1 = new Dictionary<string, Dictionary<string, object>>();
+                AiServer.PickRelays(cwList, m1, mm1);
+                var m2 = new Dictionary<string, Dictionary<string, object>>(); var mm2 = new Dictionary<string, Dictionary<string, object>>();
+                AiServer.PickRelays(nvrList, m2, mm2);
+                string got = AddonServer.Str(m1["garage"], "url") + ", " + AddonServer.Str(m1["bell"], "url") + ", " + AddonServer.Str(m2["garage"], "url") + ", main " + AddonServer.Str(mm2["garage"], "url");
+                Check("Source choice", "CamWall relays Main, Sub / only Main / NVR: Main source+AV1, Sub AV1+source", "Sub, Main, Sub source, main Main source", got,
+                    got == "cw/garage/Sub, cw/bell/Main, nvr/garage/Sub/source, main nvr/garage/Main/source");
+                var cam = D("streams", new List<object> { D("key", "main", "role", "Main", "rtsp", "rtsp://c/main", "width", (object)2880, "height", (object)1616),
+                                                          D("key", "sub", "role", "Sub", "rtsp", "rtsp://c/sub", "width", (object)896, "height", (object)512) });
+                var camMain = D("streams", new List<object> { D("key", "main", "role", "Main", "rtsp", "rtsp://c/main", "width", (object)1920, "height", (object)1080) });
+                bool mainA, mainB;
+                var sa = AiServer.SubStream(cam, out mainA); var sb = AiServer.SubStream(camMain, out mainB);
+                var order = AiServer.SubFirst(new List<SourceCandidate> { new SourceCandidate { Tier = "nvr", Main = true }, new SourceCandidate { Tier = "camwall", Main = false },
+                                                                          new SourceCandidate { Tier = "camera", Main = mainA } });
+                var only = AiServer.SubFirst(new List<SourceCandidate> { new SourceCandidate { Tier = "nvr", Main = true }, new SourceCandidate { Tier = "camera", Main = mainB } });
+                string got2 = sa.Url + (mainA ? " (main)" : "") + ", " + sb.Url + (mainB ? " (main)" : "") + "; " + string.Join(" ", order.ConvertAll(x => x.Tier)) + "; " + string.Join(" ", only.ConvertAll(x => x.Tier));
+                Check("Source choice", "camera Main+Sub / Main only; tiers NVR (Main only), CamWall Sub, camera Sub; NVR Main, camera Main",
+                    "sub, main (main); camwall camera nvr; nvr camera", got2, got2 == "rtsp://c/sub, rtsp://c/main (main); camwall camera nvr; nvr camera");
+            }
             int a = Ffmpeg.HwErrorLine("[h264 @ 0x1] No decoder surfaces left"), b = Ffmpeg.HwErrorLine("[h264 @ 0x1] error while decoding MB 3 4"),
                 c = Ffmpeg.HwErrorLine("[rtsp @ 0x1] method DESCRIBE failed: 503 Service Unavailable");
             Check("Hardware decoding", "out of surfaces / damaged stream / relay 503", "2, 1, 0", a + ", " + b + ", " + c, a == 2 && b == 1 && c == 0);

@@ -257,16 +257,27 @@ namespace CamWall.Ai
             Dictionary<string, object> r;
             var nvr = S.Peers.OfKind("nvr");
             lock (nvrRelays) if (nvr != null && now - nvrRelays.LastOkUtc < 30000 && nvrRelays.Map.TryGetValue(camId, out r))
-                l.Add(new SourceCandidate { Tier = "nvr", Spec = RelaySpec(r, nvr, "NVR relay") });
+                l.Add(new SourceCandidate { Tier = "nvr", Spec = RelaySpec(r, nvr, "NVR relay"), Main = IsMainRole(AddonServer.Str(r, "stream")) });
             var cw = S.Peers.CamWall();
             lock (cwRelays) if (cw != null && now - cwRelays.LastOkUtc < 90000 && cwRelays.Map.TryGetValue(camId, out r))
-                l.Add(new SourceCandidate { Tier = "camwall", Spec = RelaySpec(r, cw, "CamWall relay") });
+                l.Add(new SourceCandidate { Tier = "camwall", Spec = RelaySpec(r, cw, "CamWall relay"), Main = IsMainRole(AddonServer.Str(r, "stream")) });
             if (cam != null)
             {
-                var s = SubStream(cam);
-                if (s != null) l.Add(new SourceCandidate { Tier = "camera", Spec = s });
+                bool main;
+                var s = SubStream(cam, out main);
+                if (s != null) l.Add(new SourceCandidate { Tier = "camera", Spec = s, Main = main });
             }
-            return l;
+            return SubFirst(l);
+        }
+
+        // Tiers with a smaller stream before tiers that only have the main one; otherwise the tier order (NVR, CamWall,
+        // camera) stays.
+        internal static List<SourceCandidate> SubFirst(List<SourceCandidate> l)
+        {
+            var r = new List<SourceCandidate>();
+            foreach (var c in l) if (!c.Main) r.Add(c);
+            foreach (var c in l) if (c.Main) r.Add(c);
+            return r;
         }
 
         // The main stream for the face watch: the NVR's relay of it, else CamWall's, only from a peer on this LAN unless
@@ -320,13 +331,16 @@ namespace CamWall.Ai
         {
             string url = AddonServer.Str(r, "url") ?? "";
             if (url.StartsWith("/")) url = p.ServiceUrl.TrimEnd('/') + url;   // relative to the peer's address
-            return new SourceSpec { Url = url, Codec = AddonServer.Str(r, "codec"), Origin = what + " (" + (AddonServer.Str(r, "variant") ?? "?") + ", " + (AddonServer.Str(r, "codec") ?? "?") + ")",
+            return new SourceSpec { Url = url, Codec = AddonServer.Str(r, "codec"),
+                Origin = what + " (" + (AddonServer.Str(r, "stream") != null ? AddonServer.Str(r, "stream") + ", " : "") + (AddonServer.Str(r, "variant") ?? "?") + ", " + (AddonServer.Str(r, "codec") ?? "?") + ")",
                 Width = IntOf(r, "width"), Height = IntOf(r, "height") };
         }
 
-        // The camera's sub-stream (smallest picture with an RTSP address), else any RTSP or MJPEG stream.
-        static SourceSpec SubStream(Dictionary<string, object> cam)
+        // The camera's sub-stream (smallest picture with an RTSP address), else any RTSP or MJPEG stream. main: what was
+        // found is the camera's main stream (nothing smaller has an address).
+        internal static SourceSpec SubStream(Dictionary<string, object> cam, out bool main)
         {
+            main = false;
             object sl; cam.TryGetValue("streams", out sl);
             Dictionary<string, object> best = null; long bestPx = long.MaxValue; bool bestSub = false;
             if (sl is List<object>)
@@ -343,6 +357,7 @@ namespace CamWall.Ai
             if (url == null && sl is List<object>)
                 foreach (var o in (List<object>)sl) { var s = o as Dictionary<string, object>; if (s != null && !string.IsNullOrEmpty(AddonServer.Str(s, "mjpeg"))) { best = s; url = AddonServer.Str(s, "mjpeg"); break; } }
             if (url == null) return null;
+            main = IsMainRole(AddonServer.Str(best, "role")) || (AddonServer.Str(best, "role") == null && IsMainRole(AddonServer.Str(best, "key")));
             return new SourceSpec { Url = url, User = AddonServer.Str(cam, "user"), Pass = AddonServer.Str(cam, "pass"), Origin = "camera " + (AddonServer.Str(best, "key") ?? "stream") + " (" + (AddonServer.Str(best, "encoding") ?? "?") + ")",
                 Width = IntOf(best, "width"), Height = IntOf(best, "height"), Codec = AddonServer.Str(best, "encoding") };
         }
@@ -381,23 +396,43 @@ namespace CamWall.Ai
             ApplyRelays(set, d);
         }
 
-        // {relays:[{cameraId, stream, variant, codec, url}]}: per camera keep variant "source", else the first one.
+        static bool IsMainRole(string role) { return string.Equals((role ?? "").Trim(), "Main", StringComparison.OrdinalIgnoreCase); }
+
+        // How good a relay is for detection, lower is better: its stream (Sub, then other non-main streams, then Main),
+        // then variant "source" (untouched), then the smaller picture. The list's order doesn't count: CamWall lists a
+        // camera's streams Main first.
+        static long RelayRank(Dictionary<string, object> x)
+        {
+            string st = AddonServer.Str(x, "stream") ?? "";
+            long role = st.IndexOf("sub", StringComparison.OrdinalIgnoreCase) >= 0 ? 0 : IsMainRole(st) ? 2 : 1;
+            long variant = AddonServer.Str(x, "variant") == "source" ? 0 : 1;
+            long px = (long)IntOf(x, "width") * IntOf(x, "height");
+            if (px <= 0 || px > 100000000) px = 99999999;   // unknown size: after known ones of the same kind
+            return (role * 2 + variant) * 100000000 + px;
+        }
+
+        // The relay to analyse for each camera in a relay list (by camera id), and its main stream (face watch).
+        internal static void PickRelays(List<object> relays, Dictionary<string, Dictionary<string, object>> map, Dictionary<string, Dictionary<string, object>> main)
+        {
+            foreach (var o in relays)
+            {
+                var x = o as Dictionary<string, object>;
+                string cam = AddonServer.Str(x, "cameraId");
+                if (cam == null || string.IsNullOrEmpty(AddonServer.Str(x, "url"))) continue;
+                Dictionary<string, object> have;
+                if (!map.TryGetValue(cam, out have) || RelayRank(x) < RelayRank(have)) map[cam] = x;
+                if (IsMainRole(AddonServer.Str(x, "stream")) &&
+                    (!main.TryGetValue(cam, out have) || (AddonServer.Str(x, "variant") == "source" && AddonServer.Str(have, "variant") != "source"))) main[cam] = x;
+            }
+        }
+
+        // {relays:[{cameraId, stream, variant, codec, url, width, height}]}: per camera the smallest stream (PickRelays).
         void ApplyRelays(RelaySet set, Dictionary<string, object> d)
         {
             var map = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
             var main = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
             object rl;
-            if (d.TryGetValue("relays", out rl) && rl is List<object>)
-                foreach (var o in (List<object>)rl)
-                {
-                    var x = o as Dictionary<string, object>;
-                    string cam = AddonServer.Str(x, "cameraId");
-                    if (cam == null || string.IsNullOrEmpty(AddonServer.Str(x, "url"))) continue;
-                    Dictionary<string, object> have;
-                    if (!map.TryGetValue(cam, out have) || (AddonServer.Str(x, "variant") == "source" && AddonServer.Str(have, "variant") != "source")) map[cam] = x;
-                    if (string.Equals(AddonServer.Str(x, "stream"), "Main", StringComparison.OrdinalIgnoreCase) &&
-                        (!main.TryGetValue(cam, out have) || (AddonServer.Str(x, "variant") == "source" && AddonServer.Str(have, "variant") != "source"))) main[cam] = x;
-                }
+            if (d.TryGetValue("relays", out rl) && rl is List<object>) PickRelays((List<object>)rl, map, main);
             lock (set) { set.Map = map; set.MainMap = main; set.LastOkUtc = Crypto.NowMs(); set.Error = ""; }
         }
 

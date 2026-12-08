@@ -219,6 +219,11 @@ locations, adapter numbers or parts of names, or `CAMWALL_AI_GPU_EXCLUDE="pci:03
 GPUs out of `auto` and name choices, for a card on a slow link or one kept for something else; a GPU chosen by PCI
 location or number is used anyway. Numbers entered on the Hardware page are saved as PCI locations.
 
+A virtual machine's own display adapter (QEMU/bochs VGA, virtio-gpu, QXL, VMware SVGA, Hyper-V, Cirrus, VirtualBox)
+is listed as "virtual display (not usable)" and never chosen. On Linux, when the system's `pci.ids` is older than the
+card and gives only a code name (Debian trixie calls the Arc Pro B60 "Battlemage G21 [Intel Graphics]"), CamWall AI
+uses its own short list of current Intel Arc, AMD Radeon RX 7000/9000 and NVIDIA RTX 50 names.
+
 CUDA device numbers follow PCI bus order (CamWall AI sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` unless it is already set), as
 `nvidia-smi` does; on Windows each DXGI adapter is matched to `nvidia-smi` by its PCI address. **Hardware decoding**
 uses the same GPU as the models where ffmpeg can be told which: `-hwaccel_device` with the CUDA device number (cuda),
@@ -293,6 +298,11 @@ For each camera, the AI uses the first source that works:
 1. the NVR's relay of the camera's own stream (no extra connection to the camera)
 2. CamWall's relay (CamWall's existing camera connection)
 3. the camera directly (RTSP)
+
+Each of them offers its sub stream when it has one, whatever order its relay list has; a source that only has the
+camera's main stream goes after the others (for example the NVR recording only Main, while CamWall can relay Sub).
+The main stream is used only when no source has a smaller one. Some cameras and hubs refuse extra main-stream readers
+(a Reolink Home Hub answers "503 Exceed the number of main streams, please use small streams").
 
 If a source that was working stops delivering for 25 seconds (10 seconds after its first 15 if it never delivered),
 the AI moves to the next one; meanwhile the decoder reconnects, so a relay that restarts in a few seconds (answering

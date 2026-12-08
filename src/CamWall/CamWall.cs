@@ -160,7 +160,7 @@ namespace CamWall
             LoadPeers();
             InitVideo();
             string pn;
-            RunPort = Ports.Choose(NetPort, p => { string r = Ports.Probe(p, "/api/me"); return r != null && r.Contains("\"authRequired\""); }, Log, out pn);
+            RunPort = Ports.Choose(NetPort, "CamWall", IsCamWall, Log, out pn);
             PortNote = pn;
             PortHistory = Ports.Record(DataDir, RunPort);
             ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + RunPort + "/";
@@ -170,6 +170,23 @@ namespace CamWall
             AutoApplyNetwork();
             InitTime();
             StartThread(DiscoveryLoop, "discovery");
+        }
+
+        static bool IsCamWall(int p) { string r = Ports.Probe(p, "/api/me"); return r != null && r.Contains("\"authRequired\""); }
+
+        // The web server couldn't bind RunPort: move to the next candidate. false when there is none.
+        public static bool NextPort()
+        {
+            string pn;
+            int p = Ports.Next(NetPort, RunPort, "CamWall", IsCamWall, Log, out pn);
+            if (p < 0) return false;
+            RunPort = p; PortNote = pn;
+            PortHistory = Ports.Record(DataDir, RunPort);
+            ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + RunPort + "/";
+            BrowserUrl = "http://localhost:" + RunPort + "/";
+            if (Responder != null) foreach (var sv in Responder.Services) sv.Port = RunPort;
+            Log("web interface on " + ListenUrl.Replace("+", "<all addresses>") + " - open " + BrowserUrl);
+            return true;
         }
 
         static string S(Dictionary<string, object> d, string k, string def) { object v; return d != null && d.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : def; }

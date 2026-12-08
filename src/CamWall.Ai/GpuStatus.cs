@@ -55,11 +55,12 @@ namespace CamWall.Ai
                     { "driver", g.Driver }, { "chosen", Gpus.Chosen == g }, { "uses", mine.Select(u => (object)u.Purpose).ToList() },
                     { "usedFor", string.Join(", ", mine.Select(u => PurposeName(u.Purpose))) }, { "note", Note(a, g, mine) },
                     { "aiMsPerSec", Math.Round(total, 1) }, { "sharedMB", Gpus.Mb(g.Shared) }, { "excluded", Gpus.IsExcluded(g, Gpus.Exclude) },
-                    { "pci", g.PciShort }, { "id", g.Id } };
+                    { "pci", g.PciShort }, { "id", g.Id }, { "virtual", g.Virtual } };
                 Dictionary<string, object> u0;
                 if (util.TryGetValue(Key(g), out u0)) foreach (var kv in u0) d[kv.Key] = kv.Value;
                 object used;
                 if (g.Memory > 0 && d.TryGetValue("memoryUsedMB", out used) && used != null) d["memoryFreeMB"] = Math.Max(0, Gpus.Mb(g.Memory) - Convert.ToInt64(used, CultureInfo.InvariantCulture));
+                else if (g.Free >= 0) d["memoryFreeMB"] = Gpus.Mb(g.Free);   // measured at start (what the log says) when no newer reading
                 if (full)
                 {
                     d["vendorId"] = "0x" + g.VendorId.ToString("x4"); d["deviceId"] = "0x" + g.DeviceId.ToString("x4");
@@ -138,6 +139,7 @@ namespace CamWall.Ai
             var mx = a.Backend as MemryXBackend;
             bool poseOnMx = a.Poses != null && a.Poses.Available && Convert.ToString(a.Poses.Health()["backend"]) == "MemryX MX3";
             string mxText = mx == null ? "" : "the MemryX MX3 runs detection" + (poseOnMx ? " and pose" : "");
+            if (g.Virtual) return "not usable: the virtual machine's display adapter (no compute); never chosen automatically";
             if (mine.Count > 0)
             {
                 string s = "runs " + string.Join(" and ", mine.Select(u => PurposeName(u.Purpose))) + " (" + mine[0].Provider + ")";
@@ -314,6 +316,12 @@ namespace CamWall.Ai
             }
             foreach (var g in all.Where(x => x.VendorId == Gpus.Amd && x.Pci != ""))
                 r[Key(g)] = AmdSample(Path.Combine("/sys/bus/pci/devices", g.Pci), Key(g), Environment.TickCount64);
+            // Intel xe: VRAM in use from the render node's memory-region query, as at start (FillUsed); 0 means unknown
+            foreach (var g in all.Where(x => x.KernelDriver == "xe" && x.Node != "" && x.Memory > 0))
+            {
+                long used;
+                if (XeQuery.Vram(g.Node, out used) > 0 && used > 0) { g.Used = used; r[Key(g)] = new Dictionary<string, object> { { "memoryUsedMB", Gpus.Mb(used) } }; }
+            }
             return r;
         }
 

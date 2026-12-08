@@ -77,7 +77,9 @@ as coming from Docker's bridge address (so "allowed networks" must include it). 
 their viewer address set: see [Add-ons](addons.md#viewer-address-docker-bridge-networks-nat-reverse-proxies).
 
 If another program already holds port 8088 on the host, CamWall runs on the next free port 10 above it (8098, then
-8108...) and its log says so (`docker logs camwall`). The add-ons do the same (8089 -> 8099, 8090 -> 8100).
+8108...) and its log says so (`docker logs camwall`). The add-ons do the same (8089 -> 8099, 8090 -> 8100). This
+also works next to a .deb install or another container of the same program on the host network: each takes the
+next port that is really free.
 
 The container makes no firewall changes: open TCP 8088 on the host if it runs ufw/firewalld (and UDP 123 if you
 turn on CamWall's time server, which works with host networking).
