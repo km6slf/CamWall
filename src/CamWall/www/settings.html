@@ -533,7 +533,9 @@ function renderCameras() {
       '<details style="width:100%"><summary class="muted" style="cursor:pointer">Live video codec' + (c.videoCodec ? ': ' + esc(CODECS[c.videoCodec] || c.videoCodec) : '') + '</summary>' +
         '<div class="form" style="margin-top:8px"><label>For this camera <select name="videoCodec"><option value="">Same as all cameras (' + esc(CODECS[S.videoCodec] || 'Auto') + ')</option>' +
         Object.keys(CODECS).map(k => '<option value="' + k + '"' + (c.videoCodec === k ? ' selected' : '') + '>' + esc(CODECS[k]) + '</option>').join('') + '</select></label>' +
-        (S.aiPaired ? '<label class="check"><input type="checkbox" name="overlays"' + (c.overlays ? ' checked' : '') + '> Allow CamWall AI overlays on this camera</label>' : '') +
+        (S.aiPaired ? '<label class="check"><input type="checkbox" name="overlays"' + (c.overlays ? ' checked' : '') + '> Allow CamWall AI overlays on this camera</label>' +
+          '<label title="Overlays are timed from the picture\'s own time and should line up without this. If boxes trail moving people, try -100 to -300; if they lead, a positive value.">Overlay timing trim (ms) ' +
+          '<input name="overlayDelayMs" type="number" min="-2000" max="2000" step="50" style="width:90px" value="' + (c.overlayDelayMs || 0) + '"></label>' : '') +
         '</div></details>' +
       '<button class="btn primary">Save</button> <button class="btn" type="button" data-cancel>Cancel</button> ' +
       '<button class="btn" type="button" data-recheck="' + esc(c.id) + '" title="Inspect the camera again to find its streams (main, sub, live...)">Re-check streams</button>' +
@@ -616,6 +618,7 @@ $('camRows').addEventListener('submit', async e => {
   if (f.elements.record) { body.record = f.elements.record.checked; body.recordStream = v('recordStream'); body.recordMainWhen = v('recordMainWhen'); body.liveViaNvr = f.elements.liveViaNvr.checked; body.recordAudio = f.elements.recordAudio.checked; }
   body.videoCodec = v('videoCodec');
   if (f.elements.overlays) body.overlays = f.elements.overlays.checked;
+  if (f.elements.overlayDelayMs) body.overlayDelayMs = Math.round(+f.elements.overlayDelayMs.value || 0);
   const cam = S.cameras.find(x => x.id === f.dataset.save), hide = f.elements.hideOsd.checked;
   const ok = await act('camMsg', async () => {
     await api('camera-update', body);

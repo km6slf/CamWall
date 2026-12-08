@@ -54,6 +54,7 @@ namespace CamWall
         public bool LiveViaNvr;                     // take live video from the NVR's relay instead of the camera
         public bool RecordAudio;                    // the NVR records the camera's audio too (off by default: consent laws)
         public bool Overlays = true;                // CamWall AI detection overlays allowed on this camera (admin switch)
+        public int OverlayDelayMs;                  // manual trim for the overlays' timing (+ later, - earlier), -2000..2000
         public string VideoCodec = "";              // live video codec override: "" (use the global choice), auto, av1, hevc, h264, original
         // runtime: the latest event an add-on reported, for the wall badge (kept 24 hours, in memory only)
         public string EventLabel, EventIcon, EventSeverity, EventId, EventText, EventFrom, EventUrl;
@@ -867,7 +868,7 @@ namespace CamWall
                             {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},
                             {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup},
                             {"record",c.Record},{"recordStream",c.RecordStream},{"recordMainWhen",c.RecordMainWhen},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays},
-                            {"recordAudio",c.RecordAudio} });
+                            {"recordAudio",c.RecordAudio},{"overlayDelayMs",c.OverlayDelayMs} });
                     }
             BumpCameras();   // the add-ons re-pull the list when this version changes
             lock (StateLock)
@@ -900,6 +901,7 @@ namespace CamWall
                     c.Record = B(d, "record", false); c.RecordStream = S(d, "recordStream", "Sub"); c.RecordMainWhen = MainWhen(S(d, "recordMainWhen", "always"));
                     c.LiveViaNvr = B(d, "liveViaNvr", false); c.VideoCodec = S(d, "videoCodec", ""); c.Overlays = B(d, "overlays", true);
                     c.RecordAudio = B(d, "recordAudio", false);
+                    c.OverlayDelayMs = Math.Max(-2000, Math.Min(2000, I(d, "overlayDelayMs", 0)));
                     foreach (var sd in Items(d, "streams")) c.Streams.Add(StreamInfo.FromDict(sd));
                     if (c.Streams.Count > 0) AssignRoles(c.Streams); else StreamsFromUrls(c);
                     string pw = S(d, "pass", null);
@@ -1095,7 +1097,7 @@ namespace CamWall
                         {"status",CamStatus(c)},{"seq",c.Jpeg == null ? 0 : c.Seq},{"error",c.Error},
                         {"ageSec", c.LastOk == DateTime.MinValue ? -1 : (int)(now - c.LastOk).TotalSeconds},
                         {"newSec", c.FirstSeen == DateTime.MinValue ? -1 : (int)(now - c.FirstSeen).TotalSeconds},
-                        {"record", c.Record}, {"viaNvr", c.LiveViaNvr}, {"overlay", c.Overlays && aiUp},
+                        {"record", c.Record}, {"viaNvr", c.LiveViaNvr}, {"overlay", c.Overlays && aiUp}, {"overlayDelayMs", c.OverlayDelayMs},
                         {"event", c.EventUtc == DateTime.MinValue || (now - c.EventUtc).TotalHours >= 24 ? null : new Dictionary<string, object> {
                             {"label", c.EventLabel}, {"icon", c.EventIcon}, {"severity", c.EventSeverity}, {"text", c.EventText},
                             {"id", c.EventId}, {"from", c.EventFrom}, {"utc", (long)(c.EventUtc - DateTime.UnixEpoch).TotalMilliseconds},

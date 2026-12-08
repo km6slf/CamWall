@@ -314,8 +314,9 @@ async function runFeed(url, ctl) {
     const n = +parts[parts.length - 1];
     const data = n > 0 ? await br.bytes(n) : new Uint8Array(0);
     if (ctl.signal.aborted) return;
-    if (parts[0] === 'F') showFrame(parts[1], data);
-    else if ((parts[0] === 'I' || parts[0] === 'V') && typeof videoData === 'function') videoData(parts[0], parts[1], parts[0] === 'I' ? parts[2] : null, data);
+    if (parts[0] === 'F') { showFrame(parts[1], data); if (parts.length >= 5) picUtc.set(parts[1], +parts[3]); }   // F id seq utc len
+    else if ((parts[0] === 'I' || parts[0] === 'V') && typeof videoData === 'function')
+      videoData(parts[0], parts[1], parts[0] === 'I' ? parts[2] : null, data, parts[0] === 'V' && parts.length >= 4 ? +parts[2] : null);   // V id utc0 len
     else if (parts[0] === 'O' || parts[0] === 'Z') overlayData(parts[0], parts[1], data);
     else if (parts[0] === 'A') alertsData(data);
   }
@@ -364,8 +365,13 @@ function startVideo(id, codecs, init) {
   const video = document.createElement('video');
   video.muted = true; video.autoplay = true; video.playsInline = true; video.disableRemotePlayback = true;
   video.className = focusId === id ? 'fvideo' : 'tvideo';
-  const v = { video, ms: new MS(), sb: null, queue: [init], codec: codecs, bytes: 0, since: Date.now(), rate: 0 };
+  const v = { video, ms: new MS(), sb: null, queue: [init], codec: codecs, bytes: 0, since: Date.now(), rate: 0, utc0: null, mt: null };
   vids.set(id, v);
+  // the media time of the frame actually on screen (for the overlays), where the browser reports it
+  if (video.requestVideoFrameCallback) {
+    const onFrame = (now, md) => { if (vids.get(id) !== v) return; v.mt = md.mediaTime; video.requestVideoFrameCallback(onFrame); };
+    video.requestVideoFrameCallback(onFrame);
+  }
   video.src = URL.createObjectURL(v.ms);
   v.ms.addEventListener('sourceopen', () => {
     try {
@@ -398,10 +404,11 @@ function stopVideo(id) {
   if (host === $('fwrap')) $('fimg').style.display = '';
 }
 function videoReset() { for (const id of [...vids.keys()]) stopVideo(id); }
-function videoData(type, id, codecs, data) {
+function videoData(type, id, codecs, data, utc0) {
   if (type === 'I') { if (codecs === 'none') stopVideo(id); else startVideo(id, codecs, data); return; }
   const v = vids.get(id);
   if (!v) return;
+  if (utc0 > 0) v.utc0 = utc0;
   v.queue.push(data); v.bytes += data.length;
   pump(v);
 }
@@ -795,7 +802,9 @@ $('alert').addEventListener('click', e => {
 });
 
 // CamWall AI overlays: detections arrive over the live feed ("O" records; "Z" = zones), and are drawn on a
-// canvas over the picture, delayed by the video's own delay so the boxes line up with what is shown.
+// canvas over the picture for the moment the picture on screen was taken: CamWall AI stamps each analysed frame with
+// when its packets came off the network, and CamWall tells when the video's media time 0 did ("V" records) or when a
+// picture arrived ("F" records), on the same clock. Between two analysed frames each box is moved in proportion.
 const overlaysOn = () => localStorage.getItem('camwall.overlays') === '1' && !!(state ? state.aiReachable : (me && me.aiReachable));
 const ovData = new Map();   // camera id -> { msgs: [...], zones }
 function overlayData(type, id, data) {
@@ -804,11 +813,21 @@ function overlayData(type, id, data) {
   ovData.set(id, o);
   if (type === 'Z') { o.zones = j.zones || []; return; }
   o.msgs.push(j);
+  if (o.msgs.length > 1 && o.msgs[o.msgs.length - 2].utcMs > j.utcMs) o.msgs.sort((a, b) => a.utcMs - b.utcMs);
   const cut = Date.now() + clockSkew - 15000;
   while (o.msgs.length > 2 && o.msgs[0].utcMs < cut) o.msgs.shift();
   if (o.msgs.length > 200) o.msgs.splice(0, o.msgs.length - 200);
 }
-// How far behind real time the picture on screen is.
+const picUtc = new Map();   // camera id -> when CamWall got the picture shown (CamWall's clock)
+// When the picture on screen was taken (CamWall's clock, ms): the video's media time + utc0, or the picture's arrival.
+// Older servers send neither: then an estimate of the delay.
+function shownUtc(id) {
+  const v = vids.get(id);
+  if (v && v.utc0 && v.video.buffered.length) return v.utc0 + (v.mt != null ? v.mt : v.video.currentTime) * 1000;
+  if (!v && picUtc.get(id) > 0) return picUtc.get(id);
+  return Date.now() + clockSkew - shownDelayMs(id);
+}
+// How far behind real time the picture on screen is (estimate, for servers that don't send times).
 function shownDelayMs(id) {
   const v = vids.get(id);
   if (v && v.video.buffered.length) return (v.video.buffered.end(v.video.buffered.length - 1) - v.video.currentTime) * 1000 + 1000 + 250;   // + one 1-s fragment + encode
@@ -839,11 +858,8 @@ function drawOverlay(canvas, id, media) {
     ctx.stroke(); ctx.setLineDash([]);
     if (z.name) { ctx.fillStyle = ctx.strokeStyle; ctx.fillText(z.name, X(pts[0][0]) + 3, Y(pts[0][1]) + 13); }
   }
-  // the newest detection not newer than what the picture shows (none if it is more than 2 s older)
-  const target = Date.now() + clockSkew - shownDelayMs(id);
-  let m = null;
-  for (const x of o.msgs) if (x.utcMs <= target) m = x;
-  if (!m || target - m.utcMs > 2000) return;
+  const m = overlayAt(o.msgs, shownUtc(id) - (c.overlayDelayMs || 0));
+  if (!m) return;
   const alertOf = {};
   for (const a of m.alerts || []) for (const t of a.trackIds || []) if (!alertOf[t] || a.severity === 'High') alertOf[t] = a;
   for (const t of m.tracks || []) {
@@ -866,6 +882,27 @@ function drawOverlay(canvas, id, media) {
     ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect(X(b[0]), Math.max(0, Y(b[1]) - 16), tw, 16);
     ctx.fillStyle = col; ctx.fillText(label, X(b[0]) + 3, Math.max(12, Y(b[1]) - 4));
   }
+}
+// The detections at time t: between the analysed frames before and after it (up to 1.5 s apart) each track's box is
+// moved in proportion (keypoints and alerts from the nearer frame); otherwise the frame just before, if under 0.6 s
+// old, or just after, if under 0.2 s away. Null when none is close enough (no boxes rather than stale ones).
+function overlayAt(msgs, t) {
+  let i = msgs.length - 1;
+  while (i >= 0 && msgs[i].utcMs > t) i--;
+  const a = i >= 0 ? msgs[i] : null, b = msgs[i + 1] || null;
+  if (a && b && b.utcMs - a.utcMs <= 1500) {
+    const k = (t - a.utcMs) / (b.utcMs - a.utcMs), near = k < 0.5 ? a : b, far = near === a ? b : a;
+    const byId = new Map((far.tracks || []).map(x => [x.id, x]));
+    return Object.assign({}, near, { tracks: (near.tracks || []).map(x => {
+      const y = byId.get(x.id);
+      if (!y || !x.box || !y.box) return x;
+      const p = near === a ? x.box : y.box, q = near === a ? y.box : x.box;
+      return Object.assign({}, x, { box: p.map((v, n) => v + (q[n] - v) * k) });
+    }) });
+  }
+  if (a && t - a.utcMs <= 600) return a;
+  if (b && b.utcMs - t <= 200) return b;
+  return null;
 }
 let ovLast = 0;
 function overlayLoop(ts) {

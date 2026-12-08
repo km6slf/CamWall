@@ -1004,8 +1004,9 @@ async function loadHardware() {
 // ---------------------------------------------------------------- AI overlays on playback
 // CamWall AI keeps the boxes it tracked (about 5 frames a second, only frames with something in them). GET /api/boxes
 // returns up to 2 minutes of them on the recordings' clock; windows are fetched ahead of the playhead (further at
-// higher speeds) and again after a seek. The frame nearest the picture on screen is drawn, or nothing when no frame
-// is within ~300 ms. Boxes are normalised 0..1, so they fit Main and Sub alike; the canvas allows for letterboxing.
+// higher speeds) and again after a seek. Boxes are drawn where they were at the picture's time (between the two
+// analysed frames around it, each track moved in proportion), or nothing when no frame is within ~300 ms. Boxes
+// are normalised 0..1, so they fit Main and Sub alike; the canvas allows for letterboxing.
 const AIOV_KEY = 'camwall.nvr.aiOverlays';
 const aiov = { gen: 0, cam: null, frames: [], from: 0, to: 0, iv: 200, busy: false, failUntil: 0, shown: null, lastDraw: 0 };
 const aiovOn = () => !!(status && status.ai) && $('aiovchk').checked;
@@ -1049,7 +1050,18 @@ function aiovNearest(t) {
   if (hi < 0) return null;
   while (lo < hi) { const m = (lo + hi) >> 1; if (f[m].utc < t) lo = m + 1; else hi = m; }
   let best = f[lo]; if (lo > 0 && Math.abs(f[lo - 1].utc - t) < Math.abs(best.utc - t)) best = f[lo - 1];
-  return Math.abs(best.utc - t) <= Math.max(300, aiov.iv * 0.6) ? best : null;
+  if (Math.abs(best.utc - t) > Math.max(300, aiov.iv * 0.6)) return null;
+  // between two analysed frames: each track's box moved in proportion (others as in the nearer frame)
+  const ia = f[lo].utc <= t ? lo : lo - 1, a = f[ia], b = f[ia + 1];
+  if (!a || !b || b.utc <= a.utc || b.utc - a.utc > Math.max(600, aiov.iv * 2.5)) return best;
+  const k = (t - a.utc) / (b.utc - a.utc), other = best === a ? b : a, byTrack = new Map((other.boxes || []).map(x => [x[5], x]));
+  return { utc: t, boxes: (best.boxes || []).map(x => {
+    const y = byTrack.get(x[5]);
+    if (!y || y[4] !== x[4]) return x;
+    const p = best === a ? x : y, q = best === a ? y : x, r = x.slice();
+    for (let i = 0; i < 4; i++) r[i] = p[i] + (q[i] - p[i]) * k;
+    return r;
+  }) };
 }
 function aiovDraw(cv, v, frame) {
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;

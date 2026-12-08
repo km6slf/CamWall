@@ -759,9 +759,9 @@ namespace CamWall.Nvr
         // GET /api/boxes?camera=&from=&to= (this NVR's UTC ms, the recordings' clock): CamWall AI's recorded boxes,
         // fetched with a signed GET /api/svc/boxes. The AI stamps frames with its own clock, so times go out plus and
         // come back minus the measured Peer.ClockOffsetMs (AI clock minus ours), as CamWall does for live overlays.
-        // The AI also stamps a frame when its decoder delivers it, about a second after this NVR stamps the same
-        // picture in the recording (measured on the NVR relay with hardware decoding: ~1.1 s); config.json
-        // "aiBoxLagMs" (default 1000) is taken off as well. Raise it if boxes trail moving people, lower it if they lead.
+        // Both stamp a picture with when its packets came off the network (Core's StreamClock): the AI reads this NVR's
+        // relay, so its times match the recording's. config.json "aiBoxLagMs" (default 0) is a manual trim, taken off
+        // the AI's times: raise it if boxes trail moving people, lower it (below 0) if they lead.
         // {ok, frames:[{utc, boxes:[[x1,y1,x2,y2,label,track,score(,severity,alert)],...]}], intervalMs, note?}
         void BoxesApi(WebContext ctx)
         {
@@ -774,7 +774,7 @@ namespace CamWall.Nvr
             to = Math.Min(to, from + 120000);   // the AI caps a request at 2 minutes too
             // the offset is measured on calls; measure it first if the AI hasn't been called for a while
             if ((DateTime.UtcNow - ai.LastSeenUtc).TotalMinutes > 5) Svc.Call(ai, S.Peers.MyId, "GET", "/api/svc/health", null, 5000);
-            long lag = U.L(Cfg, "aiBoxLagMs", 1000), off = ai.ClockOffsetMs + lag;
+            long lag = U.L(Cfg, "aiBoxLagMs", 0), off = ai.ClockOffsetMs + lag;
             var r = Svc.Call(ai, S.Peers.MyId, "GET", "/api/svc/boxes?camera=" + Uri.EscapeDataString(cam) +
                 "&from=" + (from + off).ToString(CultureInfo.InvariantCulture) + "&to=" + (to + off).ToString(CultureInfo.InvariantCulture), null, 10000);
             var d = Svc.JsonOf(r);

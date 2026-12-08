@@ -165,10 +165,12 @@ remembered in the browser. The boxes follow play, pause, speed and seeks, and fi
 
 The boxes come from CamWall AI's box history (see [CamWall AI](ai.md#box-history)): about 5 frames a second while
 something is tracked, kept 7 days by default. Footage older than that, or recorded while the AI wasn't analysing the
-camera, plays without boxes. Nothing is drawn when no analysed frame is within about 300 ms of the picture.
+camera, plays without boxes. Boxes are placed between the two analysed frames around the picture (a track's box is
+moved in proportion); nothing is drawn when no analysed frame is within about 300 ms of the picture.
 
-The AI stamps a frame when its decoder delivers it, about a second after the NVR stamps the same picture. The NVR
-takes `aiBoxLagMs` (default 1000) off the AI's times; raise it if boxes trail moving people, lower it if they lead.
+The NVR and the AI both stamp a picture with when its packets came off the network (ffmpeg's `-debug_ts` packet
+times), not when a decoder or encoder finished with it, so the AI's times match the recording's. `aiBoxLagMs`
+(default 0) is a manual trim taken off the AI's times: raise it if boxes trail moving people, lower it if they lead.
 
 `GET /api/boxes?camera=&from=&to=` (*view recordings*; times in UTC ms, at most 2 minutes) returns
 `{ok, frames:[{utc, boxes:[[x1, y1, x2, y2, label, track, score(, severity, alert)]]}], intervalMs}` with corners
@@ -325,7 +327,7 @@ The header's **Search** link opens CamWall AI's `/search.html?deployment=<id>&ca
 | `retention` | 30 days | `days`, `maxGb`, `eventDays`, `diskGuardPercent` |
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |
 | `meshNetworks` | `10.0.0.0/8` | addresses treated as mesh (RF) rather than LAN |
-| `aiBoxLagMs` | 1000 | how much later CamWall AI stamps a picture than the NVR; lines up playback overlays |
+| `aiBoxLagMs` | 0 | manual trim for playback overlays: ms taken off CamWall AI's times (raise if boxes trail) |
 | `gps` / `gpsBaud` / `gpsMaxOffsetMs` | none / 9600 / 1000 | GPS time source (see Time sources and GPS) |
 | `jurisdiction` | `ca` | default face recognition rules for new deployments: `wa`, `ca` or `other` |
 | `meshLoopback` / `meshHeight` / `meshKbpsH264` / `meshKbpsAv1` | false / 360 / 600 / 350 | reduced playback for mesh viewers |

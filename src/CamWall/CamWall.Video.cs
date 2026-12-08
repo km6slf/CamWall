@@ -40,10 +40,13 @@ namespace CamWall
         public Process Proc;
         public byte[] Init;
         public readonly List<byte[]> Frags = new List<byte[]>();
+        public readonly List<long> FragUtc0 = new List<long>();   // per fragment: UTC (ms) of media time 0, or long.MinValue
         public long FragBase;                 // sequence number of Frags[0]
+        public readonly StreamClock Clock = new StreamClock();   // when the source's packets arrived (overlay timing)
         public int Subscribers;
         public DateTime IdleSince = DateTime.MinValue, Started = DateTime.UtcNow;
         public volatile bool Dead;
+        public volatile bool KeepLog;         // the ffmpeg log line being read (and its continuations) is an error
         public string Error;
         public long Bytes;
         public readonly Queue<string> ErrLines = new Queue<string>();
@@ -691,7 +694,8 @@ namespace CamWall
             string user, pass;
             lock (c.Lock) { user = c.User; pass = c.Pass; }
             if (src.Relay) { user = null; pass = null; }   // relays carry their own access in the URL
-            var a = new StringBuilder("-hide_banner -loglevel error -nostdin -fflags nobuffer -flags low_delay ");
+            // level-tagged info lines carry -debug_ts packet times (StreamClock); only errors are kept for the log
+            var a = new StringBuilder("-hide_banner -loglevel level+info -debug_ts -nostdin -fflags nobuffer -flags low_delay ");
             if (enc != "copy") a.Append(EncoderInputArgs(enc));
             string input;
             // Short stream analysis = video starts sooner. Give up on a silent camera after 15 s (RTSP and HTTP name it differently).
@@ -711,6 +715,7 @@ namespace CamWall
 
             string from = src.Relay ? "NVR relay " + (src.Encoding ?? "") : src.Rtsp != null ? "RTSP " + (src.Encoding ?? "") : "MJPEG";
             var s = new VideoSession { Key = key, CamId = c.Id, Codec = codec, Encoder = enc, Quality = quality, Source = from.Trim() };
+            s.Clock.HttpInput = src.Rtsp == null && src.HttpVideo != null;
             try
             {
                 s.Proc = ChildProcesses.Start(new ProcessStartInfo {
@@ -721,8 +726,11 @@ namespace CamWall
             s.Proc.ErrorDataReceived += delegate(object o, DataReceivedEventArgs ev)
             {
                 if (string.IsNullOrEmpty(ev.Data)) return;
+                string rest, level = StreamClock.Level(ev.Data, out rest);
+                if (level != "") s.KeepLog = level == "error" || level == "fatal" || level == "panic";
+                if (!s.KeepLog) { s.Clock.Feed(rest, Crypto.NowMs()); return; }
                 // ffmpeg repeats the input URL, login included: never let a camera password or relay token reach the log
-                string line = System.Text.RegularExpressions.Regex.Replace(ev.Data, @"(\w+://)[^/@\s]+@", "$1***@");
+                string line = System.Text.RegularExpressions.Regex.Replace(rest, @"(\w+://)[^/@\s]+@", "$1***@");
                 line = System.Text.RegularExpressions.Regex.Replace(line, @"([?&]t=)[^&\s""]+", "$1***");
                 if (line.Contains("Input buffer exhausted before END element")) return;   // harmless audio decoder chatter
                 lock (s.ErrLines) { s.ErrLines.Enqueue(line); while (s.ErrLines.Count > 10) s.ErrLines.Dequeue(); }
@@ -732,6 +740,17 @@ namespace CamWall
             Log("video: " + c.Name + " " + quality + " -> " + CodecLabel(codec) + " via " + enc + " (" + FamilyName(enc) + "), from " + s.Source +
                 (enc == "copy" ? "" : ", " + outW + "x" + outH + "@" + fps + " max " + kbps + " kbit/s"));
             return s;
+        }
+
+        // UTC (ms, this computer's clock) of the session's media time 0, so a browser can tell when the picture it shows
+        // came off the network (and draw CamWall AI's boxes from that moment): MP4 output starts its timeline at the
+        // first packet the muxer took, and stream time maps to UTC by when the source's packets arrived (StreamClock,
+        // the same way CamWall AI and the NVR stamp theirs). long.MinValue while unknown.
+        static long MediaZeroUtc(VideoSession s)
+        {
+            double first = s.Clock.FirstMuxDts;
+            if (double.IsNaN(first)) return long.MinValue;
+            return s.Clock.Utc(first, Crypto.NowMs());
         }
 
         // Splits ffmpeg's fragmented MP4 into the init segment (ftyp+moov) and fragments (moof+mdat).
@@ -773,10 +792,11 @@ namespace CamWall
                         Buffer.BlockCopy(moof, 0, frag, 0, moof.Length);
                         Buffer.BlockCopy(box, 0, frag, moof.Length, box.Length);
                         moof = null;
+                        long utc0 = MediaZeroUtc(s);
                         lock (VideoLock)
                         {
-                            s.Frags.Add(frag);
-                            if (s.Frags.Count > 4) { s.Frags.RemoveAt(0); s.FragBase++; }
+                            s.Frags.Add(frag); s.FragUtc0.Add(utc0);
+                            if (s.Frags.Count > 4) { s.Frags.RemoveAt(0); s.FragUtc0.RemoveAt(0); s.FragBase++; }
                             s.Bytes += frag.Length;
                         }
                         lock (FrameSignal) { FrameCounter++; Monitor.PulseAll(FrameSignal); }
