@@ -4,6 +4,43 @@
 
 Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
+### Fixes from the Intel Arc B60 test (Linux, .deb and Docker)
+
+- **NVRs and hubs with channels** (e.g. a Reolink Home Hub with five cameras) were one camera whose stream roles were
+  ranked across all channels, so the NVR recorded another channel's 2880x1616 main stream as "Sub" (~28 GB a day per
+  camera), and live view and CamWall AI used the wrong stream. CamWall now groups an ONVIF device's profiles by video
+  source and offers each channel as its own camera, with its own Main/Sub and pan/tilt. A camera that holds several
+  channels gets a warning and **Split into channels** on its Edit page; the NVR warns when "Sub" looks like a main
+  stream. A device's clock is read and set once for all its channels.
+- **Camera passwords are no longer on ffmpeg's command line** (visible to every local user with `ps`) in CamWall, the
+  NVR or CamWall AI. ffmpeg gets a one-use loopback address; the program answers the camera's Digest or Basic login.
+- **Camera clocks are only set from time known to be good right now**: an internet time check within 90 minutes, the
+  Linux kernel's own sync state (max error under 1.5 s), Windows Time synced within 12 hours, the NVR's GPS, or an
+  admin's or deployment's time confirmation within 4 hours. Otherwise clocks are measured and logged but not set, and
+  Settings > Time and the NVR say why. Automatic setting stays on by default.
+- **The NVR follows CamWall's "Keep camera clocks right"**: pairing an NVR no longer turns clock setting back on. It sets
+  a clock only when CamWall, its own `clockSync` and the camera all allow it.
+- **config.json clock settings**: editing `clockAutoSync`, `timeServer` or `internetTimeCheck` now takes effect at the
+  next start (it was ignored after the first). After an upgrade, if config.json and the saved choice disagree, CamWall
+  uses off and logs it.
+- **Time inside Docker**: CamWall reads the kernel's sync state (adjtimex), so an NTP-synced host is trusted inside a
+  container; a `kvm-clock` clocksource alone no longer counts as hypervisor time.
+- **CamWall AI with OpenVINO or MIGraphX on Linux** loaded no detector: .NET never found the bundled
+  `libonnxruntime.so`. It now finds it next to the program, and logs a clear error if ONNX Runtime can't load.
+  [docs/ai.md](docs/ai.md) shows how to use the `onnxruntime-openvino` package from PyPI. Measured on the Arc Pro B60:
+  8.9 ms per frame (about 45 cameras at 5 fps) against 75.9 ms on the CPU. A shutdown that could hang in OpenVINO is
+  fixed.
+- **Ollama context**: CamWall AI stored the model's maximum context (1,048,576) instead of what Ollama runs it with
+  (`num_ctx`, e.g. 32,768); it now reads the loaded model's context (`/api/ps`).
+- **Parked cars** got new tracks and pictures after every CamWall AI restart; a vehicle that looks the same at the same
+  place within a day (`searchStationaryHours`) is now linked to its earlier track.
+- **CamWall AI**: start-up messages say where the models really run; Intel `xe` GPUs show their memory; `GET
+  /api/search?q=` works.
+- **.deb upgrades** no longer enable and start a service the admin had disabled.
+- **Docker**: set the time zone with `-e TZ=` (a mounted `/etc/localtime` doesn't reach .NET); CamWall AI's run line
+  has the GPU device for video decoding; the NVR creates its `config.json` in the volume on first start; GPUs show
+  their model names.
+
 ### Video encoding and decoding fixes (Intel Arc B60 test, Linux)
 
 - **NVR: hardware AV1 on Intel (VA-API)**: the NVR asked every VA-API encoder for QVBR, which Intel's driver doesn't

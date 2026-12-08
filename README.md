@@ -109,8 +109,8 @@ Open `http://<host address>:8088/` and log in. Or with Docker Compose: save
   Intel/AMD add
   `--device /dev/dri --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)`;
   on NVIDIA add `--gpus all` with the NVIDIA Container Toolkit.
-- Containers use UTC. For local times on snapshot stamps add `-v /etc/localtime:/etc/localtime:ro` (or
-  `-e TZ=America/Los_Angeles`).
+- Containers use UTC. For local times add `-e TZ=America/Los_Angeles` (your zone). Mounting `/etc/localtime`
+  doesn't work in these images: .NET reads the zone's name, which stays UTC.
 - Without a terminal, pipe the admin password twice:
   `printf 'pw\npw\n' | docker exec -i camwall /opt/camwall/CamWall --reset-admin admin`.
 - Open TCP 8088 in the host's firewall if it runs one: the container doesn't change it. If 8088 is taken, CamWall
@@ -244,11 +244,15 @@ can run on other computers: give CamWall their address when pairing. Notes for t
 - **GPU:** Windows builds use DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel Arc); `-p:CamWallOnnxRuntime=openvino`
   builds for Intel with OpenVINO instead. Linux builds use the CPU by default; `-p:CamWallOnnxRuntime=cuda` builds
   for NVIDIA with CUDA (it needs CUDA 12 and cuDNN 9), and OpenVINO (Intel) or MIGraphX (AMD) need ONNX Runtime
-  libraries you supply ([docs/ai.md](docs/ai.md)). CamWall AI's Hardware page shows each GPU with its PCI location and
+  libraries you supply. For Intel on Linux, the `onnxruntime-openvino` package from PyPI has them ready:
+  [docs/ai.md](docs/ai.md) has the commands (tested on an Arc Pro B60: 8.9 ms per frame against 76 ms on the CPU). CamWall AI's Hardware page shows each GPU with its PCI location and
   free memory, and lets an admin choose one or exclude some from the automatic choice. The CPU alone keeps up with a
   few cameras.
 - **Language model:** optional. Point CamWall AI at an Ollama, LM Studio or vLLM server on the LAN and run its
   capability check. See [docs/ai.md](docs/ai.md) for measured models and how much GPU memory each needs.
+- **NVRs and hubs with channels** (for example a Reolink Home Hub): CamWall adds each channel as its own camera. A
+  hub added to an earlier 2.2 build as one camera shows **Split into channels** on its Edit page
+  ([docs/cameras.md](docs/cameras.md)).
 - **USB export without a USB drive:** add `"usbDrives": ["<folder>"]` to the NVR's `config.json` to use a folder.
 - **Pairing without a screen** (Docker, a server): `CamWallNVR --pair-code` and `CamWallAI --pair-code` print the
   pairing code. See [Add-ons](docs/addons.md#pairing).
