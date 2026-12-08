@@ -505,7 +505,7 @@ function render(d) {
     el.querySelector('.age').textContent = c.status === 'live' ? fpsText(c) : fmtAge(c.ageSec);
     el.querySelector('.msg').textContent = c.seq === 0 ? 'Waiting for first image...'
       : 'OFFLINE · last image ' + fmtAge(c.ageSec) + (c.error ? ' (' + c.error + ')' : '');
-    el.title = c.name + ' — ' + c.ip + (c.error ? '\n' + c.error : '');
+    el.title = c.name + ' — ' + c.ip + (c.error ? '\n' + c.error : '') + (c.videoNote ? '\n' + c.videoNote : '');
   }
   if (focusId) renderFocus();
   renderAlert();
@@ -611,7 +611,7 @@ function renderFocus() {
   const c = cam(focusId);
   if (!c) return;
   $('fname').textContent = c.name;
-  $('fip').textContent = c.ip + (c.error ? ' — ' + c.error : '');
+  $('fip').textContent = c.ip + (c.error ? ' — ' + c.error : '') + (c.videoNote ? ' — ' + c.videoNote : '');
   const pill = $('fpill');
   pill.className = 'pill ' + c.status; pill.textContent = c.status.toUpperCase();
   $('fage').textContent = c.status === 'live' ? [c.hd ? 'HD' : '', fpsText(c)].filter(Boolean).join(' · ') : 'last image ' + fmtAge(c.ageSec);

@@ -125,7 +125,7 @@ namespace CamWall
                 bool ok = ProbeHost(c, creds, open, info, j.Log, out authFailed, out unreachable);
                 // No ONVIF: after the snapshot guesses, try the make/model templates' RTSP paths (CamWall.Rtsp.cs).
                 bool rtspOnly = false;
-                if (!unreachable && !authFailed && c.DeviceUrl == null)
+                if (!unreachable && !authFailed && c.DeviceUrl == null && c.ProbeError == null)
                 {
                     bool haveRtsp = false;
                     foreach (var s in c.Streams) if (s.Rtsp != null) haveRtsp = true;
@@ -165,7 +165,8 @@ namespace CamWall
                 result["knownAs"] = known == null ? null : known.Name;
                 if (!ok)
                 {
-                    j.Error = authFailed
+                    j.Error = c.ProbeError != null ? c.ProbeError
+                        : authFailed
                         ? (typed ? "The camera rejected that user name and password." : "The camera rejected every saved camera login. Type its login above, or add it under Camera logins.")
                         : unreachable ? "The device stopped answering during the check."
                         : "Couldn't get a picture or video from this device. It may not be a camera, or it may need its addresses entered by hand (use \"Add by URL\", which has make and model templates).";

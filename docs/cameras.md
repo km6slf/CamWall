@@ -38,7 +38,9 @@ source** each media profile belongs to, and treats each channel as its own camer
   **Add selected** adds one camera per channel. A channel already on the wall shows its camera's name instead.
 - **Main and Sub** are ranked within a channel only. Each channel's camera records, relays and is analysed with
   its own sub-stream, and full screen uses its own main stream.
-- **PTZ** and presets use the channel's own PTZ profile; channels without PTZ have no PTZ controls.
+- **PTZ** and presets use the channel's own PTZ profile; channels without PTZ have no PTZ controls. Some hubs
+  (the Reolink Home Hub, for one) report PTZ on every channel, doorbells included: set **Pan/tilt controls** to
+  **hide** on that camera's Edit page (Settings > Cameras) to take the controls away.
 - **Re-check streams** on a channel's camera takes only that channel's streams again.
 - **Clock**: the channels share the device's clock, so CamWall (and the NVR, when it keeps the clocks) reads and
   sets it once per device and gives every channel the same reading. The device's clock is kept right if any of

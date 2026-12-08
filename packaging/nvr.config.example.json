@@ -10,6 +10,7 @@
   "motionFraction": 0.02,
   "clockSync": true,
   "meshNetworks": ["10.0.0.0/8"],
-  "retention": { "days": 30, "maxGb": 0, "eventDays": 90, "diskGuardPercent": 10 },
+  "_retention": "days: keep footage this many days. maxGb: per camera, 0 = no limit. totalGb: all footage together, null = half of the recordings drive (capped at what fits), 0 = no total limit. eventDays: footage near an event. diskGuardPercent: free space kept.",
+  "retention": { "days": 30, "maxGb": 0, "totalGb": null, "eventDays": 90, "diskGuardPercent": 10 },
   "cameras": {}
 }

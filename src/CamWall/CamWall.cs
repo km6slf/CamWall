@@ -80,6 +80,9 @@ namespace CamWall
         public DateTime LastOk = DateTime.MinValue, LastSaved = DateTime.MinValue, FirstSeen = DateTime.MinValue;
         public DateTime FocusUntil = DateTime.MinValue, HdUntil = DateTime.MinValue;
         public string Error = "";
+        public string ProbeError;   // runtime (inspect): why the device's answer was incomplete (no media profiles); no fallback then
+        public DateTime MainRefusedUntil = DateTime.MinValue;   // runtime: the camera refused another main stream (hub limit)
+        public string MainRefusedWhy;
         public int Failures;
         public bool LastWasHd;
         public volatile bool Removed;
@@ -507,7 +510,8 @@ namespace CamWall
             authFailed = false; unreachable = false;
             if (creds == null || creds.Count == 0) creds = new List<Cred> { new Cred("", "") };
             bool ok = ProbeOnvif(c, creds, openPorts, info, log, ref authFailed, ref unreachable);
-            if (!ok && !unreachable && !authFailed) ok = ProbeHttp(c, creds, HttpBases(c.Ip, openPorts), log, ref authFailed);
+            // ProbeError: the device answered but its reply can't be trusted (no media profiles): no snapshot-only fallback
+            if (!ok && !unreachable && !authFailed && c.ProbeError == null) ok = ProbeHttp(c, creds, HttpBases(c.Ip, openPorts), log, ref authFailed);
             if (ok && openPorts != null) FindMjpeg(c, HttpBases(c.Ip, openPorts), log);   // inspect only: mesh links are too slow for live video
             if (ok)
             {
@@ -578,14 +582,31 @@ namespace CamWall
             if (svc == null) { Note(log, "No ONVIF service found; trying common snapshot addresses instead."); return false; }
             Note(log, "ONVIF service found at " + svc);
 
-            HttpResult caps = null;
+            HttpResult caps = null, devInfo = null;
             foreach (var cr in creds)
             {
-                var r = Soap(svc, "<GetCapabilities xmlns=\"" + ns + "\"><Category>All</Category></GetCapabilities>", cr.User, cr.Pass, 25000,
-                             NowUtc.AddMilliseconds(c.ClockKnown ? c.ClockOffsetMs : 0));
-                if (r.Status == 200 && r.Text.Contains("XAddr")) { c.User = cr.User; c.Pass = cr.Pass; caps = r; Note(log, "Login " + Who(cr) + " accepted."); break; }
+                DateTime stamp = NowUtc.AddMilliseconds(c.ClockKnown ? c.ClockOffsetMs : 0);
+                var r = Soap(svc, "<GetCapabilities xmlns=\"" + ns + "\"><Category>All</Category></GetCapabilities>", cr.User, cr.Pass, 25000, stamp);
+                if (r.Status == 200 && r.Text.Contains("XAddr"))
+                {
+                    // Some devices (the Reolink hub) answer GetCapabilities without checking the login: the login counts
+                    // only once a call that needs it works too.
+                    var di = Soap(svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", cr.User, cr.Pass, 15000, NowUtc.AddMilliseconds(c.ClockKnown ? c.ClockOffsetMs : 0));
+                    if (NotAuthorized(di))
+                    {
+                        string why = SoapWhy(di);
+                        c.Error = "GetDeviceInformation: " + why;
+                        Note(log, "Login " + Who(cr) + " rejected: GetDeviceInformation answered " + why + " (the device answers GetCapabilities without checking the login).");
+                        continue;
+                    }
+                    if (di.Status == 0) { c.Error = "GetDeviceInformation: " + di.Error; Note(log, "The device stopped answering (" + di.Error + ")."); unreachable = true; return false; }
+                    c.User = cr.User; c.Pass = cr.Pass; caps = r;
+                    if (di.Status == 200) { devInfo = di; Note(log, "Login " + Who(cr) + " accepted."); }
+                    else Note(log, "Login " + Who(cr) + " accepted for GetCapabilities; GetDeviceInformation failed (" + SoapWhy(di) + "), so the login isn't confirmed yet.");
+                    break;
+                }
                 c.Error = "GetCapabilities: " + (r.Error ?? "HTTP " + r.Status);
-                Note(log, "Login " + Who(cr) + " rejected (" + (r.Error ?? "HTTP " + r.Status) + ").");
+                Note(log, "Login " + Who(cr) + " rejected (" + SoapWhy(r) + ").");
                 if (r.Status == 0) { unreachable = true; return false; }
             }
             if (caps == null) { authFailed = true; return false; }
@@ -598,7 +619,7 @@ namespace CamWall
 
             if (info != null)
             {
-                var di = SoapCam(c, svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", 15000);
+                var di = devInfo ?? SoapCam(c, svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", 15000);
                 info["manufacturer"] = XmlText(di.Text, "Manufacturer");
                 info["model"] = XmlText(di.Text, "Model");
                 info["firmware"] = XmlText(di.Text, "FirmwareVersion");
@@ -615,6 +636,19 @@ namespace CamWall
                 const string mns = "http://www.onvif.org/ver10/media/wsdl";
                 var prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", 25000);
                 var ms = Regex.Matches(prof.Text, @"<(?:\w+:)?Profiles\b[^>]*\btoken=""([^""]+)""");
+                if (ms.Count == 0)
+                {
+                    // The device has a media service but listed no profiles: a refused login, a busy hub or a bad reply.
+                    // Never fall back to a snapshot-only camera here: that hides the video and the channels.
+                    string why = prof.Status == 200 && !prof.Text.Contains("Fault") ? "the reply listed no profiles" : SoapWhy(prof);
+                    c.Error = "GetProfiles: " + why;
+                    Note(log, "GetProfiles failed: " + why + ".");
+                    Log("camera " + c.Ip + ": ONVIF GetProfiles failed: " + why);
+                    if (NotAuthorized(prof)) { authFailed = true; return false; }
+                    if (prof.Status == 0) { unreachable = true; return false; }
+                    c.ProbeError = "The device returned no media profiles: " + why + ". Try again in a moment; if it keeps happening, restart the device.";
+                    return false;
+                }
                 var ptzBySource = new Dictionary<string, string>();
                 var firstBySource = new Dictionary<string, string>();
                 for (int i = 0; i < ms.Count; i++)
@@ -683,6 +717,25 @@ namespace CamWall
             }
             ChooseSnaps(c, snaps);
             return true;
+        }
+
+        // Why a SOAP call failed, in plain words: the HTTP status (401 named as a wrong login) and the fault text.
+        static string SoapWhy(HttpResult r)
+        {
+            if (r.Status == 0) return r.Error ?? "no answer";
+            string fault = Rx(r.Text, @"<(?:\w+:)?Text[^>]*>([^<]+)<") ?? Rx(r.Text, @"<(?:\w+:)?Subcode>.*?<(?:\w+:)?Value>([^<]+)<");
+            if (fault != null) fault = WebUtility.HtmlDecode(fault);
+            string head = r.Status == 401 ? "HTTP 401: wrong user name or password" : r.Status == 200 ? "" : "HTTP " + r.Status;
+            if (fault == null) return head.Length > 0 ? head : "no reason given";
+            return head.Length > 0 ? head + " (" + fault + ")" : fault;
+        }
+
+        // An ONVIF reply that means "wrong login": HTTP 401/403, or a SOAP fault NotAuthorized / sender not authorized.
+        static bool NotAuthorized(HttpResult r)
+        {
+            if (r.Status == 401 || r.Status == 403) return true;
+            string t = r.Text ?? "";
+            return t.Contains("Fault") && Regex.IsMatch(t, @"NotAuthorized|not\s*authori[sz]ed|FailedAuthentication|Authority failure", RegexOptions.IgnoreCase);
         }
 
         // Snapshot with the camera's login; on 401 try the other saved logins (some cameras accept anything over ONVIF).
@@ -1110,7 +1163,7 @@ namespace CamWall
                         {"status",CamStatus(c)},{"seq",c.Jpeg == null ? 0 : c.Seq},{"error",c.Error},
                         {"ageSec", c.LastOk == DateTime.MinValue ? -1 : (int)(now - c.LastOk).TotalSeconds},
                         {"newSec", c.FirstSeen == DateTime.MinValue ? -1 : (int)(now - c.FirstSeen).TotalSeconds},
-                        {"record", c.Record}, {"viaNvr", c.LiveViaNvr}, {"overlay", c.Overlays && aiUp}, {"overlayDelayMs", c.OverlayDelayMs},
+                        {"record", c.Record}, {"viaNvr", c.LiveViaNvr}, {"videoNote", VideoNote(c)}, {"overlay", c.Overlays && aiUp}, {"overlayDelayMs", c.OverlayDelayMs},
                         {"event", c.EventUtc == DateTime.MinValue || (now - c.EventUtc).TotalHours >= 24 ? null : new Dictionary<string, object> {
                             {"label", c.EventLabel}, {"icon", c.EventIcon}, {"severity", c.EventSeverity}, {"text", c.EventText},
                             {"id", c.EventId}, {"from", c.EventFrom}, {"utc", (long)(c.EventUtc - DateTime.UnixEpoch).TotalMilliseconds},

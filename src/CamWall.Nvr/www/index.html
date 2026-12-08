@@ -965,7 +965,7 @@ async function loadHardware() {
   const off = (clock.offsets || []).map(o => '<tr><td>' + esc(o.camera_id) + '</td><td>' + o.offset_ms + ' ms</td><td>' + esc(o.method) + '</td><td>' + esc(o.keeper) + '</td><td>' + fmtTime(o.measured_utc) + '</td></tr>').join('');
   const sg = h.storage || {}, usedPct = sg.totalGb ? Math.round(100 * (sg.totalGb - sg.freeGb) / sg.totalGb) : 0;
   // what the retention settings come to at the current rate, up front: a default install records to the system disk
-  const capTxt = sg.totalCapGb > 0 ? 'at most <b>' + sg.totalCapGb + ' GB</b> in total' + (sg.totalCapDefault ? ' (the default: half of this drive)' : '') : '<b>no total size limit</b>';
+  const capTxt = sg.totalCapGb > 0 ? 'at most <b>' + sg.totalCapGb + ' GB</b> in total' + (sg.totalCapDefault ? (sg.totalCapToRoom ? ' (the default is half of this drive, ' + sg.halfDriveGb + ' GB, but only ' + sg.totalCapGb + ' GB fits: the recordings now plus the free space, less the ' + sg.guardPercent + '% reserve)' : ' (the default: half of this drive)') : '') : '<b>no total size limit</b>';
   const short = sg.daysKept != null && sg.daysKept < sg.retentionDays - 0.05;
   const retain = '<p class="' + (short || !(sg.totalCapGb > 0) ? 'pf-warn' : 'notice') + ' small">Footage is kept <b>' + sg.retentionDays + ' days</b>, ' + capTxt + '. ' +
     (sg.estimateAtRetentionGb != null ? 'At the current rate, ' + sg.retentionDays + ' days of recordings come to about <b>' + sg.estimateAtRetentionGb + ' GB</b>' +
@@ -974,7 +974,7 @@ async function loadHardware() {
   const storage = '<h3 style="margin-top:0">Storage</h3>' + (sg.warning ? '<p class="pf-warn small">' + esc(sg.warning) + '</p>' : '') + retain +
     '<p class="small">Recordings use <b>' + (sg.recordingsGb || 0) + ' GB</b> · drive ' + sg.freeGb + ' GB free of ' + sg.totalGb + ' GB (' + h.freePercent + '% free)' +
       (sg.rateGbPerHour > 0 ? '<br>Estimate: recording about <b>' + sg.rateGbPerHour + ' GB/h</b> across all cameras' +
-        (sg.hoursUntilGuard != null ? '; at this rate the drive reaches its 10% reserve (where the oldest footage starts being deleted) in about <b>' + fmtHours(sg.hoursUntilGuard) + '</b>' : '') : '') + '</p>' +
+        (sg.hoursUntilGuard != null ? '; at this rate the drive reaches its ' + (sg.guardPercent || 10) + '% reserve (where the oldest footage starts being deleted) in about <b>' + fmtHours(sg.hoursUntilGuard) + '</b>' : '') : '') + '</p>' +
     '<div style="height:8px;background:#21262d;border-radius:4px;overflow:hidden;max-width:520px;margin-bottom:8px"><div style="height:100%;width:' + usedPct + '%;background:' +
       (h.freePercent < 10 ? 'var(--bad,#e5484d)' : h.freePercent < 20 ? '#f08c2e' : '#4da3ff') + '"></div></div>' +
     ((sg.running || []).length ? '<table><tr><th>Running deployment</th><th>Used</th><th>Rate</th><th>Limit</th><th>Limit reached in</th><th>At planned end</th><th>When full</th><th></th></tr>' + sg.running.map(d => '<tr><td>' + esc(d.name) + '</td><td>' + d.usedGb + ' GB</td><td>' +

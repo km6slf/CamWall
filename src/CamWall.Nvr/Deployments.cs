@@ -569,13 +569,17 @@ namespace CamWall.Nvr
                     var off = z.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds((long)runs[i][2]).UtcDateTime);
                     lines.Add("%{pts:gmtime:" + (baseSec + off.TotalSeconds).ToString("0.###", U.Inv) + ":%Y-%m-%d %H\\:%M\\:%S} (UTC" + (off < TimeSpan.Zero ? "-" : "+") + off.ToString("hh\\:mm", U.Inv) + ")");
                 }
-                string tf = outFile + ".stamp" + i + ".txt";
-                File.WriteAllText(tf, string.Join("\n", lines));
-                temps.Add(tf);
-                if (vf.Length > 0) vf.Append(',');
-                vf.Append("drawtext=fontfile=" + FilterPath(font) + ":textfile=" + FilterPath(tf) + ":expansion=normal:fontsize=" + size +
-                          ":fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6:line_spacing=4:x=12:y=12:enable='between(t," +
-                          runs[i][0].ToString("0.###", U.Inv) + "," + runs[i][1].ToString("0.###", U.Inv) + ")'");
+                // one drawtext per line: ffmpeg 8.0 draws the newline of a multi-line text as a missing-glyph box
+                for (int k = 0; k < lines.Count; k++)
+                {
+                    string tf = outFile + ".stamp" + i + "-" + k + ".txt";
+                    File.WriteAllText(tf, lines[k]);
+                    temps.Add(tf);
+                    if (vf.Length > 0) vf.Append(',');
+                    vf.Append("drawtext=fontfile=" + FilterPath(font) + ":textfile=" + FilterPath(tf) + ":expansion=normal:fontsize=" + size +
+                              ":fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6:x=12:y=" + (12 + k * (size * 4 / 3 + 8)) + ":enable='between(t," +
+                              runs[i][0].ToString("0.###", U.Inv) + "," + runs[i][1].ToString("0.###", U.Inv) + ")'");
+                }
             }
             string trim = "start=" + cs.ToString("0.###", U.Inv) + ":end=" + ce.ToString("0.###", U.Inv);
             vf.Append(",trim=" + trim + ",setpts=PTS-STARTPTS");

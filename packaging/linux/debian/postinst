@@ -10,6 +10,7 @@ if [ "$1" = "configure" ]; then
   # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
   # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
   first=""
+  started=""
   if [ -z "$2" ] || [ -e /var/lib/camwall/.removed ]; then first=1; fi
   rm -f /var/lib/camwall/.removed
   if [ -d /run/systemd/system ]; then
@@ -17,8 +18,10 @@ if [ "$1" = "configure" ]; then
     if [ -n "$first" ]; then
       systemctl enable camwall >/dev/null
       systemctl restart camwall
+      started=1
     elif systemctl is-enabled --quiet camwall 2>/dev/null; then
       systemctl restart camwall
+      started=1
     else
       echo "camwall is disabled, so it was left stopped ('sudo systemctl enable --now camwall' starts it)."
     fi
@@ -27,7 +30,11 @@ if [ "$1" = "configure" ]; then
   port=$(cat "/var/lib/camwall/data/settings.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"network":{[^}]*' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
   [ -n "$port" ] || port=$(cat "/var/lib/camwall/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
   port=${port:-8088}
-  echo "CamWall is running: open http://localhost:$port/ on this computer to create the admin account."
+  if [ -n "$started" ]; then
+    echo "CamWall is running: open http://localhost:$port/ on this computer to create the admin account."
+  else
+    echo "Once started, CamWall uses port $port: open http://localhost:$port/ on this computer to create the admin account."
+  fi
   echo "If another program holds port $port, CamWall uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall' shows which."
   command -v ffmpeg >/dev/null || echo "Tip: 'sudo apt install ffmpeg' enables live video and snapshot stamps."
 fi

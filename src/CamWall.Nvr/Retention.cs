@@ -34,13 +34,29 @@ namespace CamWall.Nvr
 
         class Win { public long From, To; public bool Running; }
 
-        // retention.totalGb: all recordings together, in GB (1e9 bytes). Not set: half of the recordings drive.
+        // retention.totalGb: all recordings together, in GB (1e9 bytes). Not set: half of the recordings drive, but
+        // no more than fits (the recordings now plus free space, less the disk guard's reserve).
         public bool TotalCapIsDefault { get { var ret = U.O(Cfg, "retention"); return ret == null || !ret.ContainsKey("totalGb") || ret["totalGb"] == null; } }
-        public double TotalCapGb()
+        public double TotalCapGb() { bool capped; return TotalCapGb(out capped); }
+        public double TotalCapGb(out bool cappedToRoom)
         {
+            cappedToRoom = false;
             if (!TotalCapIsDefault) return Math.Max(0, U.D(U.O(Cfg, "retention"), "totalGb", 0));
             long total = TotalBytes(RecDir);
-            return total > 0 ? Math.Round(total * 0.5 / 1e9) : 0;
+            if (total <= 0) return 0;
+            double half = Math.Round(total * 0.5 / 1e9), room = RoomGb();
+            if (room >= 0 && room < half) { cappedToRoom = true; return Math.Max(1, Math.Floor(room)); }
+            return half;
+        }
+
+        // what the recordings could grow to before the disk guard starts deleting: recordings now plus free space,
+        // less the guard's share of the drive (-1 when unknown)
+        public double RoomGb()
+        {
+            long free = FreeBytes(), total = TotalBytes(RecDir);
+            if (free < 0 || total <= 0) return -1;
+            double guard = U.D(U.O(Cfg, "retention"), "diskGuardPercent", 10) / 100.0;
+            return Math.Max(0, (free + Db.Long("SELECT COALESCE(SUM(bytes),0) FROM segments") - total * guard) / 1e9);
         }
 
         public Dictionary<string, object> RetentionPass()
@@ -107,7 +123,7 @@ namespace CamWall.Nvr
                 if (total > cap)
                 {
                     Log("retention: recordings " + (total / 1e9).ToString("0.##") + " GB, over the " + capGb.ToString("0.##") + " GB total limit (retention.totalGb" +
-                        (TotalCapIsDefault ? ", default: half of the drive" : "") + "): deleting the oldest footage");
+                        (TotalCapIsDefault ? ", default: half of the drive, at most what fits above the disk guard's reserve" : "") + "): deleting the oldest footage");
                     long after = 0;
                     for (int round = 0; round < 50 && total > cap; round++)
                     {

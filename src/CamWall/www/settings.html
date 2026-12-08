@@ -477,7 +477,7 @@ function renderCameras() {
     let h = '<tr><td><b>' + esc(c.name) + '</b>' + (S.nvrPaired && c.record ? ' <span class="tag" title="Recorded by the NVR (' + esc(c.recordStream) + ')">REC</span>' : '') + '</td><td class="mono">' + esc(c.host) + '</td><td>' + esc(originLabel(c)) +
       ' <span class="tag">' + esc(c.source || '') + '</span></td><td>' + esc(SPEEDS[c.speed] || c.speed) +
       (c.live ? ' <span class="tag cam">streaming</span>' : '') + ' <span class="muted">' + esc(rateText(c)) + '</span></td><td>' +
-      (c.ptz ? 'yes' : c.ptzAvailable ? 'off' : '-') + '</td><td><span class="pill ' + c.status + '">' + c.status.toUpperCase() + '</span></td>' +
+      (c.ptz ? 'yes' : c.ptzAvailable ? 'hidden' : '-') + '</td><td><span class="pill ' + c.status + '">' + c.status.toUpperCase() + '</span></td>' +
       '<td>' + clockCell(c) + '</td>' +
       '<td class="actions"><button class="btn small" data-copylink="' + esc(c.id) + '" title="Copy a link that opens this camera directly">Link</button> ' +
       '<button class="btn small" data-edit="' + esc(c.id) + '">Edit</button> ' +
@@ -487,7 +487,9 @@ function renderCameras() {
       '<label>Login user <input name="user" value="' + esc(c.user || '') + '" size="10" autocomplete="off"></label>' +
       '<label>New password <input name="password" type="password" placeholder="unchanged" size="10" autocomplete="new-password"></label>' +
       speedSelect('speed', c.speed) +
-      '<label class="check"><input type="checkbox" name="ptz"' + (c.ptz ? ' checked' : '') + (c.ptzAvailable ? '' : ' disabled') + '> PTZ controls</label>' +
+      '<label title="Auto: shown when the camera reports pan/tilt. Hide: for a channel or camera that reports PTZ but can\'t move (a hub often reports it on every channel).">Pan/tilt controls <select name="ptz"' + (c.ptzAvailable ? '' : ' disabled') + '>' +
+        (c.ptzAvailable ? '<option value="auto"' + (c.ptz ? ' selected' : '') + '>auto (the camera reports PTZ)</option><option value="hide"' + (c.ptz ? '' : ' selected') + '>hide</option>'
+                        : '<option value="hide">none (no PTZ reported)</option>') + '</select></label>' +
       '<div style="width:100%;display:flex;gap:10px;flex-wrap:wrap">' +
         '<label class="grow">Picture on the wall ' + streamSelect('wallStream', c.streams, c.wallStream) + '</label>' +
         '<label class="grow">Picture full screen ' + streamSelect('focusStream', c.streams, c.focusStream) + '</label></div>' +
@@ -616,7 +618,7 @@ $('camRows').addEventListener('click', async e => {
 $('camRows').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target, v = n => f.elements[n].value;
-  const body = { id: f.dataset.save, name: v('name'), user: v('user'), speed: v('speed'), ptz: f.elements.ptz.checked,
+  const body = { id: f.dataset.save, name: v('name'), user: v('user'), speed: v('speed'), ptz: f.elements.ptz.value === 'auto',
                  wallStream: v('wallStream'), focusStream: v('focusStream'),
                  gridSnap: v('gridSnap'), gridMjpeg: v('gridMjpeg'), hiSnap: v('hiSnap'), hiMjpeg: v('hiMjpeg'), gridRtsp: v('gridRtsp'), hiRtsp: v('hiRtsp') };
   if (v('password')) body.password = v('password');

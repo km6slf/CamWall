@@ -68,8 +68,11 @@ namespace CamWall.Nvr
         // null when camera clocks may be set now; otherwise why not, in plain words
         public string ClockSetBlocked()
         {
-            if (!U.B(Cfg, "clockSync", true)) return "off in this NVR's config.json (clockSync)";
-            if (S.Peers.CamWall() != null && S.CamWall.CamWallClockAutoSync == 0) return "off in CamWall (Settings > Time: Keep camera clocks right)";
+            // every switch that is off, not only the first
+            bool nvrOff = !U.B(Cfg, "clockSync", true), camwallOff = S.Peers.CamWall() != null && S.CamWall.CamWallClockAutoSync == 0;
+            if (nvrOff && camwallOff) return "off in CamWall (Settings > Time: Keep camera clocks right) and in this NVR's config.json (clockSync)";
+            if (nvrOff) return "off in this NVR's config.json (clockSync)";
+            if (camwallOff) return "off in CamWall (Settings > Time: Keep camera clocks right)";
             if (GpsTimeSource() != null) return null;
             string src, os = HostClock.Fresh(12, out src);
             if (os == null) return null;

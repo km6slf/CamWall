@@ -203,8 +203,8 @@ With an NVR paired, the camera editor in Settings > Cameras has these options:
   - *Main stream*
   - *Main and sub*
   - *SD card only*, where the NVR only indexes the camera's card
-- **Live video through the NVR**: viewers watch this camera through the NVR's relay, so the camera's stream
-  crosses the radio link once (see below).
+- **Live video through the NVR**: every view of this camera (wall and full screen) comes from the NVR's relay,
+  whichever stream the NVR records, so the camera's stream crosses the radio link once (see below).
 
 ## Clock keeper
 
@@ -233,12 +233,26 @@ token.
                 codec, url, width?, height?, kbps? }] }
 ```
 
-For a camera set to **Live video through the NVR**, CamWall picks the source in this order:
+Which views use the NVR's relay:
+
+- **A camera the NVR records**: a view uses the relay only when the NVR relays the stream that view wants (the
+  same role, or the same picture size). With the default *Sub-stream* recording, the wall (Sub) comes from the
+  NVR, and full screen (Main) reads the camera's own main stream. If an add-on already reads that stream through
+  CamWall, full screen shares that connection instead of opening another one.
+- **A camera set to Live video through the NVR** (the admin's choice, for a camera across a radio link): every
+  view comes from the NVR's relay, the wanted stream if the NVR has it, otherwise the stream it records. Full
+  screen then shows the recorded stream, Sub by default.
+
+From the relays it may use, CamWall picks the source in this order:
 
 1. If the NVR already encodes a variant that this viewer's browser decodes, at the viewer's tier, CamWall passes it
    through without encoding.
 2. Otherwise CamWall encodes from the NVR's `source` relay.
-3. If the NVR has no relay for the camera, CamWall reads the camera directly.
+3. If the NVR has no relay for that stream, CamWall reads the camera directly.
+
+Some hubs and NVRs allow only a few main streams at a time (a Reolink hub answers `503 Exceed the number of main
+streams`). When the camera refuses the main stream like that, full screen shows the sub stream for the next 10
+minutes; the log says so, and so does the line under the full-screen picture (and the tile's tooltip).
 
 **From CamWall.** Add-ons that want CamWall's camera connection instead of their own call
 `GET <camwall>/api/svc/relays`. The answer has the same shape, with variant `source` only:
