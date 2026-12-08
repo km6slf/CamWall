@@ -155,6 +155,7 @@ namespace CamWall.Ai
         // waitMs: how long to wait for another call to finish first (-1: as long as it takes)
         ChatResult Call(List<object> messages, int maxTokens, int timeoutMs, string what, int waitMs = -1)
         {
+            if (!Configured) return new ChatResult { Error = "no language model is set up in CamWall AI" };
             string cloud;
             string refuse = Guard(out cloud);
             if (refuse != null) { Refused++; NoteError(refuse); return new ChatResult { Error = refuse }; }
