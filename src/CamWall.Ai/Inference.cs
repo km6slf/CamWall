@@ -187,6 +187,14 @@ namespace CamWall.Ai
             string onnx = Models.Find("yolox_s.onnx");
             if (onnx == null) { notes.Add("ONNX: no model (models/yolox_s.onnx); run tools/get-models"); return null; }
             try { return new OnnxBackend(onnx, choice != "onnx-cpu", log); }
+            catch (Exception e) when (choice != "onnx-cpu")
+            {
+                // the GPU session failed (Gpu.cs): the CPU still works
+                notes.Add("ONNX on the GPU: " + e.Message + "; using the CPU"); log("backend: ONNX Runtime on the GPU failed (" + e.Message + "), trying the CPU");
+                Gpus.Failed("detector", e.Message);
+                try { return new OnnxBackend(onnx, false, log); }
+                catch (Exception e2) { notes.Add("ONNX: " + e2.Message); log("backend: ONNX Runtime failed: " + e2.Message); return null; }
+            }
             catch (Exception e) { notes.Add("ONNX: " + e.Message); log("backend: ONNX Runtime failed: " + e.Message); return null; }
         }
     }

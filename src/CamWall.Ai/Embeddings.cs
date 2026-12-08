@@ -49,7 +49,7 @@ namespace CamWall.Ai
             var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
             var available = new List<string>();
             try { available = OrtEnv.Instance().GetAvailableProviders().ToList(); } catch { }
-            string provider = preferGpu ? OnnxBackend.TryGpu(so, available, log) ?? "CPU" : "CPU";
+            string provider = preferGpu ? OnnxBackend.TryGpu(so, available, log, "search") ?? "CPU" : "CPU";
             if (provider == "CPU") so.IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));
             if (provider == "DirectML") { so.AddFreeDimensionOverrideByName("batch_size", 1); onePerRun = true; }
             vis = new InferenceSession(visPath, so);

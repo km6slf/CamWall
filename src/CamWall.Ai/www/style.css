@@ -51,3 +51,4 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
 #eventTable tr.hl td { background: rgba(250, 204, 21, 0.18); }
 .askbox .answer { margin-top: 6px; }
 a.cite { white-space: nowrap; }
+#gpuTable tr.on td { font-weight: 600; }

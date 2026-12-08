@@ -22,6 +22,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="..\..\Inference.cs" Link="Inference.cs" />
     <Compile Include="..\..\OnnxBackend.cs" Link="OnnxBackend.cs" />
+    <Compile Include="..\..\Gpu.cs" Link="Gpu.cs" />
     <Compile Include="..\..\MemryXBackend.cs" Link="MemryXBackend.cs" />
     <Compile Include="..\..\Geometry.cs" Link="Geometry.cs" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.*" />

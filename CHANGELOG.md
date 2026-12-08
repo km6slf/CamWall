@@ -77,6 +77,14 @@ Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 - **CamWall NVR**: shows CamWall AI's double check beside the AI description.
 - **Service calls**: a call's own timeout now decides how long it waits (the shared client cut every call off at
   30 s, so a shift summary could never be answered).
+- **CamWall AI: GPUs** ([docs/ai.md](docs/ai.md#gpus)): the Windows build ships ONNX Runtime with DirectML, so any
+  DirectX 12 GPU (NVIDIA, AMD, Intel) runs detection, pose and the face models; Linux stays on the CPU package (a
+  CUDA build with `-p:CamWallOnnxRuntime=cuda`), macOS on the CPU package with CoreML. The order is MemryX MX3, then
+  the discrete GPU with the most memory, then the CPU. GPUs are found without ONNX Runtime (DXGI, `/sys/bus/pci`,
+  `nvidia-smi`, `system_profiler`). The Hardware page lists each GPU with its memory and driver, what CamWall AI uses
+  it for or why not, its model time a second and (Windows) how busy it is. Admins choose the GPU (`"gpu"`: `auto`, a
+  number, part of a name, or `off`; applies after a restart). `/api/overview` and `/api/svc/health` gain `gpus`.
+  Before this, DirectML (when present) always used adapter 0, which on hybrid laptops is the integrated GPU.
 - **CamWall NVR**: `POST /api/svc/audit` (CamWall AI's audit rows) and `GET /api/svc/deployment` (the running
   deployment and its government agency flag).
 - **CamWall NVR** ([docs/nvr.md](docs/nvr.md)):

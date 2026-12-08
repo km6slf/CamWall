@@ -34,8 +34,9 @@ Data lives in `%ProgramData%\CamWallAI` (Windows), `/var/lib/camwall-ai` (Linux)
   1. **MemryX MX3** (M.2 module). This needs the MemryX runtime (on Linux: `memx-drivers`, `memx-accl`,
      `mxa-manager`; on Windows: the MemryX SDK driver) and the compiled model `models/memryx/yolox_s.dfp` (see
      `src/CamWall.Ai/models/README.md`). Detection then takes almost no CPU.
-  2. **ONNX Runtime** with YOLOX-S (`models/yolox_s.onnx`). It uses a GPU provider when the installed runtime has
-     one (CUDA, DirectML, OpenVINO or CoreML), else the CPU. `--backend onnx-cpu` forces the CPU.
+  2. **ONNX Runtime** with YOLOX-S (`models/yolox_s.onnx`) on a [GPU](#gpus) when there is one it can use, else the
+     CPU. On Windows that is any DirectX 12 GPU (NVIDIA, AMD, Intel) through DirectML. `--backend onnx-cpu` forces
+     the CPU.
 
   On the CPU, plan on about 100 ms per frame on a recent 8-core laptop. That is about two cameras at 5 fps.
   The AI's Status page shows the measured rate and how many cameras fit at 5 fps. When the detector falls behind,
@@ -84,10 +85,12 @@ They have not been tested on real fights or falls; start with the default sensit
   the module; see `src/CamWall.Ai/models/README.md`) and `memryx/rtmpose_s_post.onnx` are present. The DFP costs
   the detector about 14% of its capacity (219 to 188 frames a second with 8 streams). `auto` uses it when the detector
   is on the MX3. If the MX3 pose path keeps failing, the AI switches pose to ONNX Runtime and says so.
-- **ONNX Runtime**: with the same execution provider as the detector (CUDA, DirectML, OpenVINO, CoreML), else the CPU.
+- **ONNX Runtime**: on the [GPU](#gpus) CamWall AI uses (DirectML, CUDA, CoreML), else the CPU. With the MX3
+  running detection and no pose model on it, pose runs on the GPU while the MX3 keeps detection.
 
 Measured per person (crop included): MX3 about 8 ms when a frame's people go together (17 ms for one alone),
-DirectML on a laptop RTX 5070 3.7 ms, CPU 11 ms.
+DirectML about 9.5 ms on the test laptop's RTX 5070 Ti and 9.3 ms on its Intel Arc integrated GPU (20-25 ms on the
+RTX while a language model server kept it busy), CPU 11-16 ms. See [GPUs](#gpus).
 
 To keep the detector fast, poses run on their own thread, never on the detector's, and only where needed:
 cameras whose profile has one of the three rules on; at most 6 people a frame, none under 40 pixels tall in the
@@ -99,6 +102,66 @@ The Hardware page's *Pose* card and `GET /api/svc/health` (`pose`) show the back
 people a second and how busy the pose worker is. CamWall's wall overlay draws each person's skeleton (thin lines in
 the box's colour) from the `keypoints` in the live detections feed. The [language model](#language-model-event-descriptions-and-summaries)
 gets posture counts (lying, crouching or kneeling, arms raised): counts only, no keypoints.
+
+## GPUs
+
+CamWall AI runs its ONNX models (the detector when the MemryX MX3 doesn't, pose, the face models, and later models)
+on one GPU. The order is: the **MemryX MX3** first for detection (and pose, with the combined DFP), then the **best
+GPU** (a discrete GPU before an integrated one, then the one with the most memory), then the **CPU**.
+
+**Which ONNX Runtime each build carries:**
+
+| Build | Package | GPUs it uses |
+|---|---|---|
+| Windows | `Microsoft.ML.OnnxRuntime.DirectML` (MIT) | any DirectX 12 GPU: NVIDIA, AMD, Intel, through DirectML |
+| Linux | `Microsoft.ML.OnnxRuntime` (CPU) | none (CPU only) by default |
+| Linux, CUDA build | `Microsoft.ML.OnnxRuntime.Gpu` | NVIDIA through CUDA 12 and cuDNN 9 (installed separately) |
+| macOS | `Microsoft.ML.OnnxRuntime` | CoreML (Apple silicon GPU and Neural Engine) |
+
+The CUDA build is made with `dotnet publish -c Release -r linux-x64 -p:CamWallOnnxRuntime=cuda` (the single-file
+program grows from 66 MB to 357 MB, and the computer needs CUDA 12 and cuDNN 9). `CamWallOnnxRuntime` also takes
+`cpu` or `directml`. The DirectML package's versions trail the CPU package (1.24 against 1.32 at the time of writing).
+The Windows program is 68 MB with DirectML, 59 MB with the CPU package.
+
+**Detection of the GPUs** doesn't depend on ONNX Runtime, so the Hardware page can say why a GPU is unused. Windows:
+DXGI (name, vendor, dedicated memory, driver version; the adapter number is DirectML's `device_id`), skipping software
+adapters and virtual displays. Linux: `/sys/bus/pci`, `lspci`, `/dev/dri` render nodes, `/proc/driver/nvidia` and
+`nvidia-smi`. macOS: `system_profiler SPDisplaysDataType`. For NVIDIA GPUs it also notes whether the CUDA driver is
+installed.
+
+**Choosing a GPU** (`"gpu"` in `config.json`, or `CAMWALL_AI_GPU`, which wins): `auto` (default), an adapter number
+as the Hardware page lists it (`"1"`), part of a name (`"nvidia"`, `"intel"`, `"arc"`), or `off` (the models run on
+the CPU). Admins can change it on the Hardware page. It is saved in `config.json` and applies after a restart; the
+page offers **Restart now**, as the web port setting does. On Linux with several NVIDIA GPUs the CUDA device number
+follows `nvidia-smi`'s order; set `CUDA_DEVICE_ORDER=PCI_BUS_ID` for the service if they differ.
+
+**The Hardware page's GPU table** lists each GPU: its name, vendor, memory and driver, what CamWall AI uses it for
+(detection, pose, face models), or why it doesn't use it. For example: *not used: CamWall AI uses #1 NVIDIA GeForce
+RTX 5070 Ti Laptop GPU*, *NVIDIA GeForce RTX 4070 found; this build has no CUDA runtime*, or *the MemryX MX3 runs
+detection; this GPU runs pose*. It also shows the load:
+
+- *CamWall AI load*: milliseconds of model runs a second, per model (hover for the breakdown). The models run side by
+  side, so this can pass 1000.
+- On Windows, from the *GPU Engine* performance counters: how busy the GPU is for CamWall AI alone and for every
+  program, and the GPU memory in use. On Linux: `nvidia-smi` for NVIDIA and `gpu_busy_percent` for AMD.
+
+**Measured** on a laptop with an NVIDIA RTX 5070 Ti Laptop GPU (driver 621.40) and an Intel Arc integrated GPU
+(Core Ultra, driver 32.0.101.8826), DirectML 1.15 with ONNX Runtime 1.24, two cameras at 5 fps with the pose rules on,
+5 minutes each, no errors:
+
+| Device | Detection per frame | Frames a second (10 asked) | Capacity | Pose per person |
+|---|---|---|---|---|
+| Intel Arc iGPU (DirectML) | 39 ms | 9.7 | 26 frames/s | 9.3 ms |
+| RTX 5070 Ti (DirectML), language model idle | 107 ms | 9.3 | 9.4 frames/s | 9.6 ms |
+| RTX 5070 Ti (DirectML), Strata busy (90-100%) | 217 ms | 4.3 | 5.2 frames/s | 24 ms |
+| CPU (24 threads, 8 a frame) | 162 ms | 3.8 | 6.4 frames/s | 16 ms |
+
+On that laptop DirectML was slower on the RTX 5070 Ti than on the integrated GPU (the performance counters showed
+the RTX 95% busy for CamWall AI alone, at full clocks), so check the Hardware page's numbers after choosing: the
+automatic choice is the discrete GPU, and an admin can pick another. The GPU is often shared with a local language
+model server (Strata, LM Studio, Ollama); both slow down when both are busy, as the third row shows. `GET /api/overview` (`hardware.gpus`, `hardware.gpu`) and `GET /api/svc/health` (`gpus`) carry the same list.
+
+DirectML runs one frame at a time per model (two at once crashed), so the detector has one worker on DirectML.
 
 ## Where the AI gets its video
 
@@ -401,6 +464,7 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 | `viewerUrl` | none | the address browsers use for the AI, if it differs from what CamWall uses |
 | `backend` | `auto` | `auto`, `memryx`, `onnx` or `onnx-cpu` (`--backend` wins) |
 | `pose` | `auto` | [body pose](#body-pose): `auto`, `memryx`, `onnx`, `onnx-cpu` or `off` (`CAMWALL_AI_POSE` wins) |
+| `gpu` | `auto` | [the GPU for the ONNX models](#gpus): `auto`, an adapter number, part of a name, or `off` (`CAMWALL_AI_GPU` wins) |
 | `ffmpeg` | found on the PATH | path to ffmpeg |
 | `defaultProfile` | `event_space` | profile for new cameras (`event_space` or `restroom_area`) |
 | `analyseNewCameras` | true | analyse cameras as CamWall adds them |

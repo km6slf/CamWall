@@ -88,6 +88,7 @@ async function refresh() {
     el("td", {}, c.decodeFps), el("td", {}, c.targetFps + (c.quiet ? " (quiet)" : "")), el("td", {}, c.analysedFps),
     el("td", {}, c.detectMs), el("td", {}, c.load + "%"), el("td", {}, c.motion + "%"), el("td", {}, c.dropped))));
   $("#hwNotes").replaceChildren(...(hw.notes.length ? hw.notes : ["none"]).concat(hw.hwTested.length ? ["hardware decoders tested: " + hw.hwTested.join(", ")] : []).map(n => el("li", {}, n)));
+  if (window.gpuPanel) gpuPanel(hw.gpus || [], hw.gpu);   // gpu.js
 
   // camera pickers
   for (const sel of [$("#pCam"), $("#eCam")]) {
