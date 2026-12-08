@@ -1,15 +1,13 @@
 # CamWall with Docker Compose (save this file anywhere, then:  docker compose up -d)
-# Builds the image from the CamWall release on GitHub. Host networking lets CamWall find cameras (ONVIF,
-# AREDN node) and announce camwall.local.
-# Before 2.2 is released, build 2.2 from source instead (the add-ons need it):
-#   context: https://github.com/km6slf/CamWall.git#camwall-2.2-addons    dockerfile: packaging/docker/Dockerfile.src
-# and leave out args.
+# Until 2.2 is released this builds CamWall from source on the camwall-2.2-addons branch (no .NET needed on the
+# host). After the release, switch to the smaller release-based image:
+#   context: https://github.com/km6slf/CamWall.git#main:packaging/docker   (no dockerfile line)
+# Host networking lets CamWall find cameras (ONVIF, AREDN node) and announce camwall.local.
 services:
   camwall:
     build:
-      context: https://github.com/km6slf/CamWall.git#main:packaging/docker
-      args:
-        VERSION: "2.2.0"
+      context: https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+      dockerfile: packaging/docker/Dockerfile.src
     image: camwall
     container_name: camwall
     network_mode: host
