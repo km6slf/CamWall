@@ -16,6 +16,10 @@ src/CamWall.Ai/models/**/*.onnx
 src/CamWall.Ai/models/**/*.dfp
 src/CamWall.Ai/models/**/*.part
 src/CamWall.Ai/models/LICENSE-YOLOX.txt
+src/CamWall.Ai/models/siglip_tokenizer.json
+src/CamWall.Ai/models/omz/
+src/CamWall.Ai/models/LICENSE-SigLIP.txt
+src/CamWall.Ai/models/LICENSE-OpenModelZoo.txt
 !src/CamWall.Ai/models/README.md
 
 # certificates and private keys (CamWall makes its own at runtime under data/)

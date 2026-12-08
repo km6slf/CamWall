@@ -1,13 +1,18 @@
-# Downloads the CamWall AI models into src/CamWall.Ai/models (or the folder given), from their official releases.
+﻿# Downloads the CamWall AI models into src/CamWall.Ai/models (or the folder given), from their official releases.
 #   powershell -ExecutionPolicy Bypass -File tools\get-models.ps1 [-Dest <folder>] [-MemryX] [-MemryXUrl <base url>]
 # YOLOX-S: Apache-2.0, Megvii (https://github.com/Megvii-BaseDetection/YOLOX). See models/README.md.
 # Face watch: YuNet (MIT) and SFace (Apache-2.0) from the OpenCV Zoo (https://github.com/opencv/opencv_zoo).
 # Body pose: RTMPose-S (Apache-2.0, OpenMMLab MMPose, https://github.com/open-mmlab/mmpose), from OpenMMLab's ONNX zip.
+# Search: SigLIP base-patch16-224 (Apache-2.0, Google; int8 ONNX export by Xenova, pinned revision) for text and
+# attribute search, and Intel Open Model Zoo person-reidentification-retail-0277 (Apache-2.0 by Intel's designation; Intel
+# does not disclose its training data) for find-everywhere, converted from Intel's OpenVINO IR to ONNX by
+# omz-reid-to-onnx.py (needs Python 3 with numpy and onnx: pip install numpy onnx; skipped with a warning otherwise).
+# -NoSearch skips both.
 # -MemryX also fetches the prebuilt MemryX MX3 DFPs (yolox_s.dfp + _pre/_post.onnx, and yolox_s_rtmpose_s.dfp +
 # rtmpose_s_post.onnx for pose on the module) into models/memryx/, from a CamWall
 # GitHub release asset. That release is TO BE PUBLISHED: until then the default URL is a placeholder and -MemryX only
 # says so; compile the DFP yourself as models/README.md describes, or pass -MemryXUrl (or CAMWALL_MX_MODELS_URL).
-param([string]$Dest = (Join-Path $PSScriptRoot "..\models"), [switch]$MemryX, [string]$MemryXUrl = $env:CAMWALL_MX_MODELS_URL)
+param([string]$Dest = (Join-Path $PSScriptRoot "..\models"), [switch]$MemryX, [switch]$NoSearch, [string]$MemryXUrl = $env:CAMWALL_MX_MODELS_URL)
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 New-Item -ItemType Directory -Force $Dest | Out-Null
@@ -28,6 +33,19 @@ $files = @(
   @{ Name = "LICENSE-SFace.txt"; Url = "https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_recognition_sface/LICENSE"; Sha256 = $null },
   @{ Name = "LICENSE-RTMPose.txt"; Url = "https://raw.githubusercontent.com/open-mmlab/mmpose/main/LICENSE"; Sha256 = $null }
 )
+$SigLip = "https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239"
+$Omz = "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0277/FP32"
+if (-not $NoSearch) {
+  $files += @(
+    @{ Name = "siglip_vision.onnx"; Url = "$SigLip/onnx/vision_model_quantized.onnx"; Sha256 = "ef14a954f3d57e1806666432bd9785004c1dc27100aa260eee0cb0f10a5de058" },
+    @{ Name = "siglip_text.onnx"; Url = "$SigLip/onnx/text_model_quantized.onnx"; Sha256 = "ad0329b1f35acc66d8953ff2559ce358da8eb0a7011794cf951523d63a4dbce2" },
+    @{ Name = "siglip_tokenizer.json"; Url = "$SigLip/tokenizer.json"; Sha256 = "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08" },
+    @{ Name = "LICENSE-SigLIP.txt"; Url = "https://www.apache.org/licenses/LICENSE-2.0.txt"; Sha256 = $null },
+    @{ Name = "omz/person-reidentification-retail-0277.xml"; Url = "$Omz/person-reidentification-retail-0277.xml"; Sha256 = "5adcc4ff114737479ee16c1a7f525a7e8e1487d86c7ee7a1b50fcd68ee71f596" },
+    @{ Name = "omz/person-reidentification-retail-0277.bin"; Url = "$Omz/person-reidentification-retail-0277.bin"; Sha256 = "1968d1f91878813b632441c65c9d9147010d225828ae6acdbda364a2e3337315" },
+    @{ Name = "LICENSE-OpenModelZoo.txt"; Url = "https://raw.githubusercontent.com/openvinotoolkit/open_model_zoo/master/LICENSE"; Sha256 = $null }
+  )
+}
 if ($MemryX) {
   if ($MemryXUrl -eq $MemryXPlaceholder) {
     Write-Warning "The prebuilt MemryX DFP is not published yet; compile it as models/README.md describes, or pass -MemryXUrl."
@@ -76,5 +94,23 @@ foreach ($f in $files) {
     if ($h -ne $f.Sha256) { Remove-Item $tmp; throw "$($f.Name): checksum mismatch ($h)" }
   }
   Move-Item -Force $tmp $out
+}
+# Intel publishes the re-identification model as OpenVINO IR: convert it to ONNX (exact; checked against OpenVINO).
+$reid = Join-Path $Dest "person-reidentification-retail-0277.onnx"
+$reidSha = "6f51cb819b4f99e5e12985bcbdf953af5c3c9beccce8e75d636a19ffa6e0166e"
+if (-not $NoSearch) {
+  if ((Test-Path $reid) -and ((Get-FileHash $reid -Algorithm SHA256).Hash.ToLower() -eq $reidSha)) { Write-Host "person-reidentification-retail-0277.onnx: already here" }
+  else {
+    $py = $null
+    foreach ($c in @("python", "python3", "py")) { if (Get-Command $c -ErrorAction SilentlyContinue) { & $c -c "import numpy, onnx" 2>$null; if ($LASTEXITCODE -eq 0) { $py = $c; break } } }
+    if (-not $py) { Write-Warning "person-reidentification-retail-0277.onnx: needs Python 3 with numpy and onnx (pip install numpy onnx) to convert Intel's IR. Without it, find-everywhere compares SigLIP embeddings and colours." }
+    else {
+      & $py -I (Join-Path $PSScriptRoot "omz-reid-to-onnx.py") (Join-Path $Dest "omz/person-reidentification-retail-0277.xml") (Join-Path $Dest "omz/person-reidentification-retail-0277.bin") "$reid.part"
+      if ($LASTEXITCODE -ne 0) { throw "person-reidentification-retail-0277: conversion failed" }
+      $h = (Get-FileHash "$reid.part" -Algorithm SHA256).Hash.ToLower()
+      if ($h -ne $reidSha) { Write-Warning "person-reidentification-retail-0277.onnx: converted from the checked IR, but its bytes differ from the reference build ($h; another onnx version?). Keeping it." }
+      Move-Item -Force "$reid.part" $reid
+    }
+  }
 }
 Write-Host "Models are in $((Resolve-Path $Dest).Path). For the MemryX MX3, models/memryx/yolox_s.dfp comes from -MemryX or from compiling it as models/README.md describes."

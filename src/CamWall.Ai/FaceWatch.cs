@@ -1,4 +1,4 @@
-// CamWall AI - live face watch ("Watch for a person"): one enrolled face per watch, checked against faces inside the
+﻿// CamWall AI - live face watch ("Watch for a person"): one person per watch (a face profile: one photo to start, more can be added), checked against faces inside the
 // people the tracker follows on the cameras an admin marked "Face watch camera". The main use is a missing child or
 // vulnerable adult at an event. It raises possible matches for a person to confirm; nothing happens automatically.
 //
@@ -33,6 +33,11 @@
 //   GET  /api/svc/watches              {ok, watches:[... alerts:[...]], settings}
 //   POST /api/svc/watch/<id>/confirm   {alertId}   POST .../dismiss {alertId}   POST .../end   POST .../found
 //   POST /api/svc/watch/<id>/renew     {basis, reference}   (admin)
+//   POST /api/svc/watch/<id>/photo     {photo (base64), face?:[x,y,w,h]}  one more photo of the same person (a face
+//                                      profile: at most 10 photos; each through the same gate, only its embedding and
+//                                      thumbnail kept, encrypted, and deleted with the watch). Matching takes the best
+//                                      score over all the watch's photos; an alert says which photo matched.
+//   GET  /api/svc/watch/<id>/photo/<n>/thumb   image/jpeg (photo n >= 2; n = 1 is .../thumb)
 //   GET  /api/svc/watch/<id>/thumb     image/bmp (active watches only)
 //   GET  /api/svc/watch/alert/<alertId>/crop   image/bmp (until the watch ends)
 //   GET  /api/svc/watch-settings       POST (admin) {threshold, government: "yes"|"no"}
@@ -61,7 +66,17 @@ namespace CamWall.Ai
         readonly object gate = new object();
         volatile bool running = true;
 
-        class Active { public string Id, Label, DeploymentId; public float[] Emb; public long Expires; }
+        class Active { public string Id, Label, DeploymentId; public float[] Emb; public long Expires; public List<float[]> More = new List<float[]>(); }
+        public const int MaxPhotos = 10;
+        SearchDb Extra { get { return host.Search == null ? null : host.Search.Db; } }   // additional photos (face_photos, kind "watch")
+
+        List<float[]> MorePhotos(string id)
+        {
+            var l = new List<float[]>();
+            if (Extra == null) return l;
+            foreach (var r in Extra.FacePhotos("watch", id)) { var e = FaceModels.EmbeddingOf(FaceEnrol.Unseal(r["embedding"] as string)); if (e != null) l.Add(e); }
+            return l;
+        }
         List<Active> active = new List<Active>();
         readonly Dictionary<string, long> lastAlert = new Dictionary<string, long>();      // watch|camera -> utc
         class TrackFaces { public List<(double rank, float[] emb)> Best = new List<(double, float[])>(); public long LastSeen; }
@@ -129,7 +144,7 @@ namespace CamWall.Ai
             {
                 var emb = FaceModels.EmbeddingOf(Unseal(r["embedding"] as string));
                 if (emb == null) { host.Log("face watch: the embedding of watch " + r["id"] + " can't be read; ending it"); Db.EndWatch((string)r["id"], "system", "unreadable"); continue; }
-                list.Add(new Active { Id = (string)r["id"], Label = r["label"] as string, DeploymentId = r["deployment_id"] as string, Emb = emb, Expires = Convert.ToInt64(r["expires_utc"]) });
+                list.Add(new Active { Id = (string)r["id"], Label = r["label"] as string, DeploymentId = r["deployment_id"] as string, Emb = emb, Expires = Convert.ToInt64(r["expires_utc"]), More = MorePhotos((string)r["id"]) });
             }
             lock (gate) { active = list; if (list.Count == 0) trackFaces.Clear(); }
         }
@@ -240,12 +255,21 @@ namespace CamWall.Ai
             }
             var seg = name.Split('/');
             if (seg.Length == 4 && seg[0] == "watch" && seg[1] == "alert" && seg[3] == "crop") { Image(ctx, Db.GetWatchAlert(seg[2]), "crop"); return true; }
+            if (seg.Length == 5 && seg[0] == "watch" && seg[2] == "photo" && seg[4] == "thumb")
+            {
+                int n; var more = Extra == null ? null : Extra.FacePhotos("watch", seg[1]);
+                var jpg = more != null && int.TryParse(seg[3], out n) && n >= 2 && n - 2 < more.Count ? FaceEnrol.Unseal(more[n - 2]["thumb"] as string) : null;
+                if (jpg == null) { host.S.WriteJson(ctx, 404, Refuse("no such photo")); return true; }
+                ctx.Response.SetHeader("Cache-Control", "no-store");
+                host.S.Bytes2(ctx, 200, "image/jpeg", jpg); return true;
+            }
             if (seg.Length == 3 && seg[0] == "watch")
             {
                 string id = seg[1], action = seg[2];
                 var w = Db.GetWatch(id);
                 if (w == null) { host.S.WriteJson(ctx, 404, Refuse("no such watch")); return true; }
                 if (action == "thumb") { Image(ctx, w, "thumb"); return true; }
+                if (action == "photo" && post) { Reply(ctx, AddPhoto(who, w, b)); return true; }
                 if (!post) { host.S.WriteJson(ctx, 405, Refuse("POST required")); return true; }
                 switch (action)
                 {
@@ -366,6 +390,38 @@ namespace CamWall.Ai
             return res;
         }
 
+        // one more photo of the person an active watch looks for
+        Dictionary<string, object> AddPhoto(Actor who, Dictionary<string, object> w, Dictionary<string, object> b)
+        {
+            string id = (string)w["id"];
+            byte[] photo = FaceEnrol.DecodePhoto(b);
+            Func<string, Dictionary<string, object>> refused = why =>
+            {
+                Db.WatchAudit(id, "photo.refused", who.User, w["label"] as string, null, null, photo == null ? null : Crypto.Sha256(photo), new Dictionary<string, object> { { "reason", why } });
+                if (photo != null) Array.Clear(photo, 0, photo.Length);
+                return Refuse(why);
+            };
+            if ((w["state"] as string) != "active") return refused("This watch has ended.");
+            if (Extra == null) return refused("Additional photos are not available yet (search is starting).");
+            int have = 1 + Extra.FacePhotos("watch", id).Count;
+            if (have >= MaxPhotos) return refused("A watch holds at most " + MaxPhotos + " photos.");
+            var r = FaceEnrol.FromPhoto(Models, photo, b.ContainsKey("face") ? b["face"] as List<object> : null);
+            photo = null;
+            if (r.Emb == null)
+            {
+                Db.WatchAudit(id, "photo.refused", who.User, w["label"] as string, null, null, r.Sha, new Dictionary<string, object> { { "reason", r.Error } });
+                var d = Refuse(r.Error); if (r.Faces != null) d["faces"] = r.Faces; if (r.Quality != null) d["quality"] = r.Quality;
+                return d;
+            }
+            string pid = "ph" + Crypto.NewToken(6).Replace("-", "x").Replace("_", "y");
+            Extra.InsertFacePhoto(pid, "watch", id, Crypto.NowMs(), r.Sha, FaceEnrol.Seal(FaceModels.EmbeddingBytes(r.Emb)), FaceEnrol.Seal(r.ThumbJpeg), Json.Serialize(r.Quality));
+            lock (gate) foreach (var a in active) if (a.Id == id) a.More.Add(r.Emb);
+            Db.WatchAudit(id, "photo", who.User, w["label"] as string, null, null, r.Sha, new Dictionary<string, object> {
+                { "photo", have + 1 }, { "quality", r.Quality }, { "photoStored", false } });
+            host.Log("face watch: " + who.User + " added photo " + (have + 1) + " to watch " + id);
+            return new Dictionary<string, object> { { "ok", true }, { "photo", have + 1 }, { "photos", have + 1 }, { "quality", r.Quality } };
+        }
+
         Dictionary<string, object> Review(Actor who, Dictionary<string, object> w, string alertId, string state)
         {
             var a = Db.GetWatchAlert(alertId);
@@ -389,7 +445,8 @@ namespace CamWall.Ai
         {
             var w = Db.GetWatch(id);
             if (!Db.EndWatch(id, user, reason)) return;
-            int left = Db.CountWatchFaceData(id);
+            int extra = Extra == null ? 0 : Extra.DeleteFacePhotos("watch", id);
+            int left = Db.CountWatchFaceData(id) + (Extra == null ? 0 : Extra.FacePhotos("watch", id).Count);
             lock (gate)
             {
                 active.RemoveAll(a => a.Id == id);
@@ -397,7 +454,7 @@ namespace CamWall.Ai
                 if (active.Count == 0) trackFaces.Clear();
             }
             Db.WatchAudit(id, "end", user, w == null ? null : w["label"] as string, null, null, null, new Dictionary<string, object> {
-                { "reason", reason }, { "faceDataDeleted", left == 0 } });
+                { "reason", reason }, { "faceDataDeleted", left == 0 }, { "additionalPhotosDeleted", extra } });
             host.Log("face watch: watch " + id + " ended (" + reason + ") by " + user + "; embedding, thumbnail and alert crops deleted");
         }
 
@@ -486,7 +543,8 @@ namespace CamWall.Ai
                     { "government", r["government"] != null && Convert.ToInt64(r["government"]) != 0 }, { "governmentSource", r["gov_source"] },
                     { "createdBy", r["created_by"] }, { "createdUtc", r["created_utc"] }, { "expiresUtc", exp }, { "secondsLeft", act ? Math.Max(0, (exp - now) / 1000) : 0 },
                     { "renewed", r["renewed_utc"] != null }, { "renewedBy", r["renewed_by"] }, { "state", r["state"] }, { "endedBy", r["ended_by"] },
-                    { "endedUtc", r["ended_utc"] }, { "endReason", r["end_reason"] }, { "photoSha256", r["photo_sha256"] }, { "alerts", alerts } });
+                    { "endedUtc", r["ended_utc"] }, { "endReason", r["end_reason"] }, { "photoSha256", r["photo_sha256"] }, { "alerts", alerts },
+                    { "photos", 1 + (Extra == null || !act ? 0 : Extra.FacePhotos("watch", (string)r["id"]).Count) } });
             }
             return new Dictionary<string, object> { { "ok", true }, { "nowUtc", now }, { "watches", list }, { "settings", SettingsDict() }, { "admin", who.Admin } };
         }
@@ -696,8 +754,9 @@ namespace CamWall.Ai
                 }
                 foreach (var wa in watches)
                 {
-                    double best = 0;
-                    foreach (var e in compare) best = Math.Max(best, FaceModels.Cosine(wa.Emb, e));
+                    double best = 0; int photo = 1;
+                    List<float[]> refs; lock (gate) { refs = new List<float[]> { wa.Emb }; refs.AddRange(wa.More); }
+                    for (int pi = 0; pi < refs.Count; pi++) foreach (var e in compare) { double c = FaceModels.Cosine(refs[pi], e); if (c > best) { best = c; photo = pi + 1; } }
                     if (best < threshold) continue;
                     string ck = wa.Id + "|" + feed.CamId;
                     long now = Crypto.NowMs();
@@ -708,22 +767,22 @@ namespace CamWall.Ai
                         lastAlert[ck] = now;
                     }
                     feed.Matches++;
-                    RaiseAlert(wa, feed.CamId, best, Picture.Bmp(FaceModels.FaceCrop(px, w, h, f, 128), 128, 128), utc);
+                    RaiseAlert(wa, feed.CamId, best, Picture.Bmp(FaceModels.FaceCrop(px, w, h, f, 128), 128, 128), utc, photo);
                 }
             }
         }
 
-        void RaiseAlert(Active wa, string cam, double score, byte[] crop, long utc)
+        void RaiseAlert(Active wa, string cam, double score, byte[] crop, long utc, int photo = 1)
         {
             string id = "fa" + Crypto.NewToken(6).Replace("-", "x").Replace("_", "y");
             lock (gate) if (!active.Exists(a => a.Id == wa.Id)) return;   // ended meanwhile
             Db.InsertWatchAlert(id, wa.Id, cam, utc, Math.Round(score, 4), Seal(crop));
             Db.WatchAudit(wa.Id, "alert", "system", wa.Label, null, null, null, new Dictionary<string, object> {
-                { "alertId", id }, { "camera", cam }, { "score", Math.Round(score, 3) }, { "threshold", Threshold } });
+                { "alertId", id }, { "camera", cam }, { "score", Math.Round(score, 3) }, { "threshold", Threshold }, { "matchedPhoto", photo } });
             host.Log("face watch: possible match for watch " + wa.Id + " on " + cam + " (score " + score.ToString("0.000", CultureInfo.InvariantCulture) + ")");
             var a = new Dictionary<string, object> {
                 { "id", id }, { "watchId", wa.Id }, { "label", wa.Label }, { "camera", cam }, { "utc", utc }, { "score", Math.Round(score, 3) },
-                { "severity", "High" }, { "faceMatch", true }, { "text", "Possible match: " + wa.Label } };
+                { "severity", "High" }, { "faceMatch", true }, { "text", "Possible match: " + wa.Label }, { "matchedPhoto", photo } };
             lock (toCamWall) toCamWall.Enqueue((a, Crypto.NowMs()));
         }
     }

@@ -46,10 +46,18 @@ The packages include the models. When building from source, run `src/CamWall.Ai/
 
 ## Face watch
 
-Users with the *face search* permission can start a live **face watch** from CamWall: one enrolled face per watch,
+Users with the *face search* permission can start a live **face watch** from CamWall: one person per watch (one or more photos),
 checked on the cameras an admin marks as face watch cameras, with possible matches shown only to them. Its limits,
 the legal notes and the setup are in [Face watch](face-watch.md). It needs the face models (YuNet and SFace,
 `tools/get-models`) and decodes those cameras' main streams while a watch is active.
+
+## Search
+
+The AI's **Search** page (`/search.html`, linked from its header and from the NVR) finds people and vehicles in what
+the cameras recorded: by text ("person in a white shirt with a backpack near the stage after 2pm"), by attribute chips
+(colours, hat, bag), and, within an NVR deployment that allows it, **find this person everywhere** and **face search**.
+It needs the SigLIP models (`tools/get-models`) and, for find-everywhere, the re-identification model. How it works,
+its limits, retention and the NVR contracts: [Search](search.md).
 
 ## Body pose
 
@@ -397,6 +405,10 @@ The Windows installer adds two firewall rules for `CamWallAI.exe`: TCP 8090 from
 | `defaultProfile` | `event_space` | profile for new cameras (`event_space` or `restroom_area`) |
 | `analyseNewCameras` | true | analyse cameras as CamWall adds them |
 | `boxHistoryDays` | 7 | days of [box history](#box-history) for playback overlays; 0 keeps none |
+| `search` | `auto` | [search](search.md) models: `auto`, `onnx`, `onnx-cpu` or `off` (`CAMWALL_AI_SEARCH` wins) |
+| `reid` / `reidModel` | `auto` / `person-reidentification-retail-0277.onnx` | find-everywhere model: `auto`, `onnx`, `onnx-cpu`, `off`; another ONNX file in `models/` |
+| `searchCropsPerFrame` | 8 | most search crops taken from one frame of one camera |
+| `searchKeepDays` | 31 | with an NVR, the backstop age at which search crops and faces are deleted (the NVR's retention calls come first) |
 | `mdns` / `mdnsName` | true / host name | mDNS announcement and its name |
 
 ## Development

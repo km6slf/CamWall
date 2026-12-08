@@ -20,6 +20,8 @@ CamWall AI looks for models in, first match wins:
 | `rtmpose_s.onnx` | body pose on ONNX Runtime (GPU or CPU), `Pose.cs` | [RTMPose-S body7 256x192, OpenMMLab ONNX SDK zip](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504.zip) ([MMPose RTMPose](https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose)) | Apache-2.0 |
 | `memryx/yolox_s_rtmpose_s.dfp` | MemryX backend: YOLOX-S (model 0) and the RTMPose-S body (model 1) in one DFP | compiled together with the Neural Compiler (see below) | Apache-2.0 (both weights); derived work |
 | `memryx/rtmpose_s_post.onnx` | RTMPose-S's SimCC head on the host (ONNX Runtime, CPU), after the MX3 part | cut from `rtmpose_s.onnx` (see below) | Apache-2.0 |
+| `siglip_vision.onnx`, `siglip_text.onnx`, `siglip_tokenizer.json` | search: crop embeddings, query text, clothing attributes (`Embeddings.cs`, `Crops.cs`, `Search.cs`) | [google/siglip-base-patch16-224](https://huggingface.co/google/siglip-base-patch16-224) as int8 ONNX from [Xenova/siglip-base-patch16-224](https://huggingface.co/Xenova/siglip-base-patch16-224) at revision `4649052661e53c7000355844105f8a1792088239` | Apache-2.0 |
+| `person-reidentification-retail-0277.onnx` | search: find this person everywhere (`ReId.cs`) | [Intel Open Model Zoo](https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/intel/person-reidentification-retail-0277) OpenVINO IR (2023.0, FP32), converted to ONNX by `tools/omz-reid-to-onnx.py` | Apache-2.0 (Intel's designation; training data not disclosed) |
 
 `yolox_s.onnx`: SHA-256 `c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063`, 35,858,002 bytes.
 Input `images` 1x3x640x640, BGR 0-255 (no normalisation), letterboxed top-left with grey 114; output
@@ -37,6 +39,42 @@ Exported by MMDeploy from MMPose 1.1.0 (opset 11). Input `input` Nx3x256x192 RGB
 to 3:4; outputs `simcc_x` Nx17x384 and `simcc_y` Nx17x512 (17 COCO keypoints, half-pixel bins), decoded in `Pose.cs`.
 `tools/get-models` fetches the zip, checks both hashes and keeps only the model.
 
+SigLIP (search): the files are saved under CamWall's names.
+
+| Saved as | Source file at the pinned revision | Bytes | SHA-256 |
+|---|---|---|---|
+| `siglip_vision.onnx` | `onnx/vision_model_quantized.onnx` | 99,499,129 | `ef14a954f3d57e1806666432bd9785004c1dc27100aa260eee0cb0f10a5de058` |
+| `siglip_text.onnx` | `onnx/text_model_quantized.onnx` | 111,475,220 | `ad0329b1f35acc66d8953ff2559ce358da8eb0a7011794cf951523d63a4dbce2` |
+| `siglip_tokenizer.json` | `tokenizer.json` | 2,398,744 | `4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08` |
+
+Vision input `pixel_values` Nx3x224x224 RGB scaled to -1..1 (the crop padded to a grey square), output
+`pooler_output` Nx768. Text input `input_ids` Nx64 int64 (SentencePiece Unigram, lower-cased, punctuation removed,
+end token 1, padded with 1), output `pooler_output` Nx768. Both are scaled to length 1; SigLIP's own logit scale
+117.33 and bias -12.93 (read from Google's weights) turn a cosine into a match probability. The int8 files are the
+default: against the float32 export (`vision_model.onnx` 371,819,850 bytes, SHA-256
+`f89d41bac7f4d4b87e010a467d93f98689d708916ed22f5a07f96fdfa26f475f`; `text_model.onnx` 441,332,132 bytes, SHA-256
+`3aa7fdbd20eaa8740cce17bf82913de641fcb632a768fed59f661cdcd0c32553`) their embeddings agree to cosine about 0.94
+(image) and 0.98 (text), at a quarter of the size; an admin may put the float32 files in `<home>/models` under the same
+names.
+
+Re-identification (search): Intel publishes `person-reidentification-retail-0277` as OpenVINO IR only
+(`FP32/person-reidentification-retail-0277.xml`, 451,948 bytes, SHA-256
+`5adcc4ff114737479ee16c1a7f525a7e8e1487d86c7ee7a1b50fcd68ee71f596`; `.bin` 8,357,492 bytes, SHA-256
+`1968d1f91878813b632441c65c9d9147010d225828ae6acdbda364a2e3337315`, from
+`https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0277/`).
+`tools/get-models` checks both and converts them with `tools/omz-reid-to-onnx.py` (Python 3 with `numpy` and `onnx`)
+into `person-reidentification-retail-0277.onnx`: 8,458,336 bytes, SHA-256
+`6f51cb819b4f99e5e12985bcbdf953af5c3c9beccce8e75d636a19ffa6e0166e` with onnx 1.23 (the conversion is deterministic;
+another onnx version may write other bytes, and get-models then warns but keeps the file). The converted model
+matches OpenVINO's own output to within 2.5e-6 (cosine 1.0000) on random inputs, and takes any batch size. Input
+`data` Nx3x256x128 BGR 0..255 (the mean and scale are inside the model), output Nx256. The ONNX files Intel puts beside
+the IR (e.g. `person-reidentification-retail-0265.onnx` in the 0277 folder) give different outputs from the IR (cosine
+about 0 on the same input) and are not used. Intel reports Market-1501 rank-1 96.2 %, mAP 87.7 %, 1.993 GFLOPs for
+0277 (0286: 94.8 % / 83.7 %, 1.170 GFLOPs; 0287: 92.9 % / 76.6 %, 0.564 GFLOPs; 0288: 86.1 % / 58.9 %, 0.174 GFLOPs).
+0277 is the default: about 80 ms a crop on a busy CPU against 27 ms for 0287, small next to SigLIP's 500 ms, and it
+separated people better on the test clips (docs/search.md). Any of the four converts the same way (`config.json`
+`"reidModel": "person-reidentification-retail-0287.onnx"` uses 0287).
+
 ## Licences: what may and may not ship
 
 - YOLOX code and weights are Apache-2.0 (Copyright Megvii Inc.). Keep the licence notice with the files;
@@ -50,7 +88,24 @@ to 3:4; outputs `simcc_x` Nx17x384 and `simcc_y` Nx17x512 (17 COCO keypoints, ha
   pose datasets (COCO, AI Challenger, CrowdPose, MPII, sub-JHMDB, Halpe, PoseTrack18); OpenMMLab publishes the weights
   under Apache-2.0, but some of those datasets carry their own (some non-commercial) terms for the data itself. Do not
   use Ultralytics YOLO-pose weights (AGPL-3.0).
-- Later milestones add OSNet and SigLIP/OpenCLIP; check each weight file's licence before adding it here.
+- SigLIP (google/siglip-base-patch16-224): code and weights Apache-2.0 (Google; the model card and the big_vision
+  repository). It was trained on WebLI, Google's internal web image-text set, which is not released and carries no
+  separate terms for the weights' users; like any web-scale model it may reflect biases of web data. The ONNX export is
+  Xenova's (Transformers.js) conversion of those weights, with no licence of its own stated; it is distributed as a
+  derivative of the Apache-2.0 weights. `tools/get-models` saves the Apache-2.0 text as `LICENSE-SigLIP.txt`.
+- Intel Open Model Zoo person-reidentification-retail-0277: Apache-2.0 by Intel's designation (the Open Model Zoo
+  repository's licence, which its `model.yml` names for this model); `tools/get-models` saves it as
+  `LICENSE-OpenModelZoo.txt`. **Intel does not disclose the training data** (the documentation reports Market-1501
+  results only; open_model_zoo issue #4059 asks and has no answer). We rely on the Apache-2.0 designation. If the
+  training data included research-only person re-identification datasets, their terms would not be visible here.
+- Do **not** ship re-identification weights known to be trained on research-only or withdrawn datasets: Market-1501
+  (research use), DukeMTMC-reID (withdrawn by its authors in 2019), MSMT17 (non-commercial research, signed agreement),
+  CUHK03 (research only). That rules out the Torchreid/OSNet model-zoo checkpoints (code MIT, but trained on those) and
+  similar InsightFace or FastReID weights. An admin may plug in another ONNX model (`config.json` `"reidModel"`) under
+  its own licence and data terms: e.g. an OSNet trained on the synthetic RandPerson (Apache-2.0) or PersonX (MIT) data,
+  or DINOv2 ViT-S/14 (`facebook/dinov2-small`, Apache-2.0, self-supervised on LVD-142M; Xenova's ONNX export
+  `onnx/model.onnx`, 88,459,888 bytes, SHA-256 `83141175ec78b4ff9a2bb58a4c7c264ba0054d1c2e122e5a8114b79a8d4179ea`,
+  saved as `dinov2_small.onnx`). See docs/search.md for how they compared.
 
 ## Compiling the MemryX DFP
 
