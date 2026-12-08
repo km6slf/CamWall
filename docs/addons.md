@@ -26,7 +26,32 @@ another way, for example by its AREDN mesh address).
 2. In CamWall, open **Settings > Add-ons**. Click **Pair...** beside the add-on if it was found, or type its address.
    Enter the code and click **Pair**.
 
+**An add-on without a screen** (in Docker, or on a server): run the add-on's program with `--pair-code` on its
+computer. It prints the current code, the same one its page shows:
+
+```sh
+docker exec camwall-nvr /opt/camwall-nvr/CamWallNVR --pair-code     # NVR in Docker
+docker exec camwall-ai /opt/camwall-ai/CamWallAI --pair-code        # CamWall AI in Docker
+sudo -u camwall-nvr /opt/camwall-nvr/CamWallNVR --pair-code         # NVR from the Linux package
+sudo -u camwall-ai /opt/camwall-ai/CamWallAI --pair-code            # CamWall AI from the Linux package
+```
+
 **Open** beside a paired add-on opens its page signed in as you, with a single-use link.
+
+### Viewer address (Docker bridge networks, NAT, reverse proxies)
+
+CamWall keeps two addresses for each add-on: **CamWall reaches it at**, for CamWall's own calls, and **Viewers
+open**, for browsers. Usually they are the same. They differ when browsers can't use the address CamWall uses:
+
+- **Docker bridge network**: CamWall may reach the add-on by its container name (`http://camwall-nvr:8089`), which
+  browsers can't resolve. Set Viewers open to the host's address and the published port, for example
+  `http://<host address>:18089`.
+- **Port forward (NAT)**: set Viewers open to the outside address and port.
+- **Reverse proxy**: set Viewers open to the proxy's address, for example `https://nvr.example.org/`.
+
+Change it in **Settings > Add-ons > Edit > Viewers open**. Or set `"viewerUrl"` in the add-on's `config.json`
+before pairing, and the add-on offers it when it pairs. With host networking (the usual Docker setup) nothing
+needs changing.
 
 The code never crosses the network. The two installs use it to agree on a shared secret (ECDH, confirmed with the
 code). Every later call between them is signed with that secret (HMAC-SHA256). Each call carries a timestamp, and

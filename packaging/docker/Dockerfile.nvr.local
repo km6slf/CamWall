@@ -2,12 +2,16 @@
 # dotnet publish src/CamWall.Nvr -r linux-x64 -o dist/nvr-linux-x64), then from the repo root:
 #   docker build -f packaging/docker/Dockerfile.nvr.local --build-arg ARCH=x64 -t camwall-nvr .
 #   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped camwall-nvr
-# Hardware encoding: Intel/AMD add --device /dev/dri; NVIDIA add --gpus all (with the NVIDIA container toolkit).
-# Without either, the NVR uses SVT-AV1 on the CPU or copies. Debian trixie: the NVR needs ffmpeg 6 or later.
+# No .NET on the host: Dockerfile.nvr.src builds from source in the .NET SDK image.
+# Hardware encoding: Intel/AMD add --device /dev/dri --group-add <render GID> --group-add <video GID>; NVIDIA add
+# --gpus all (with the NVIDIA container toolkit). Without either, the NVR uses SVT-AV1 on the CPU or copies.
+# The NVR needs ffmpeg 5.1 or later; Debian trixie has 7.1, and its Mesa starts current AMD and Intel GPUs.
 FROM debian:trixie-slim
 ARG ARCH=x64
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates libssl3 zlib1g libstdc++6 \
+RUN set -eu \
+ && apt-get update \
+ && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 tzdata \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home-dir /var/lib/camwall-nvr --shell /usr/sbin/nologin camwall-nvr \
  && mkdir -p /var/lib/camwall-nvr && chown camwall-nvr:camwall-nvr /var/lib/camwall-nvr

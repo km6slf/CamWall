@@ -43,5 +43,8 @@ firewall open
 
 systemctl daemon-reload
 systemctl enable --now camwall-nvr
-echo "CamWall NVR is running on port 8089. Open http://localhost:8089/ on this computer for the pairing code."
-command -v ffmpeg >/dev/null || echo "Install ffmpeg 6 or later (e.g. 'apt install ffmpeg'): the NVR can't record without it."
+port=$(cat "/var/lib/camwall-nvr/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
+port=${port:-8089}
+echo "CamWall NVR is running on port $port. Open http://localhost:$port/ on this computer for the pairing code."
+echo "If another program holds port $port, the NVR uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall-nvr' shows which."
+command -v ffmpeg >/dev/null || echo "Install ffmpeg 5.1 or later (e.g. 'apt install ffmpeg'): the NVR can't record without it."

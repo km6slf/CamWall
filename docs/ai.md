@@ -18,7 +18,8 @@ You manage cameras and users in CamWall. The AI gets the camera list and a copy 
 | Docker | `packaging/docker/docker-compose.ai.yml` | container `camwall-ai`, host networking |
 
 After installing, open `http://localhost:8090/` on the AI computer. It shows a pairing code. In CamWall, open
-**Settings > Add-ons**, find CamWall AI (or type its address) and enter the code. New cameras are analysed with
+**Settings > Add-ons**, find CamWall AI (or type its address) and enter the code. Without a screen (Docker, a
+server), `CamWallAI --pair-code` prints the code ([Add-ons](addons.md#pairing)). New cameras are analysed with
 the *Event space* profile. Change the profile, frame rate and zones per camera on the AI's pages.
 
 Data lives in `%ProgramData%\CamWallAI` (Windows), `/var/lib/camwall-ai` (Linux) or
@@ -28,8 +29,7 @@ Data lives in `%ProgramData%\CamWallAI` (Windows), `/var/lib/camwall-ai` (Linux)
 
 - **ffmpeg 6 or later** decodes the video. The AI uses hardware decoding (CUDA, Quick Sync, D3D11VA/DXVA2, VA-API, VideoToolbox)
   when a short test at startup passes. The Windows installer can install ffmpeg with winget. On Linux, install
-  the `ffmpeg` package. The Docker image's ffmpeg is the distribution's (5.1 on Debian bookworm), which works but
-  is older than this recommends.
+  the `ffmpeg` package. The Docker image's ffmpeg is the distribution's (7.1 on Debian trixie).
 - **A detector.** The AI picks the first one that works (`"backend"` in `config.json` or `--backend`):
   1. **MemryX MX3** (M.2 module). This needs the MemryX runtime (on Linux: `memx-drivers`, `memx-accl`,
      `mxa-manager`; on Windows: the MemryX SDK driver) and the compiled model `models/memryx/yolox_s.dfp` (see

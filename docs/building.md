@@ -18,7 +18,38 @@ dotnet run --project src/CamWall.Ai -- --home ./devhome-ai        # CamWall AI o
 CamWall AI needs its model files first: `src/CamWall.Ai/tools/get-models.ps1` (Windows) or
 `src/CamWall.Ai/tools/get-models.sh` (Linux, macOS) downloads them into `src/CamWall.Ai/models` (see its
 [README](../src/CamWall.Ai/models/README.md)). Both add-ons need ffmpeg on the PATH, next to the program, or set as
-`"ffmpeg"` in their config.json.
+`"ffmpeg"` in their config.json (the NVR needs ffmpeg 5.1 or later).
+
+`get-models.sh` needs `curl` and `unzip`. The re-identification model is converted from Intel's OpenVINO files by
+Python 3 with numpy and onnx; without them that one model is left out, with a warning. On Debian and Ubuntu, pip
+refuses to install into the system Python (PEP 668), so use the distribution's packages:
+
+```sh
+sudo apt install curl unzip python3-numpy python3-onnx
+```
+
+On other systems, use a virtual environment and run `get-models.sh` with it active:
+
+```sh
+python3 -m venv ~/cw-venv && ~/cw-venv/bin/pip install numpy onnx
+. ~/cw-venv/bin/activate && sh src/CamWall.Ai/tools/get-models.sh
+```
+
+On Windows, `pip install numpy onnx` works. If a download fails, the scripts remove the half-downloaded `*.part`
+files, so running them again starts clean.
+
+The built programs are `CamWall`, `CamWallNVR` and `CamWallAI` (`.exe` on Windows) in each project's
+`bin/Release/net10.0/` folder. The models are copied there at build time: after fetching them, build CamWall AI
+again before starting `CamWallAI` directly.
+
+**Windows firewall and test builds.** The first time a program listens on the network, Windows asks whether to allow
+it. Accepting adds inbound **Allow** rules for that program, often for both Private and Public networks. The rules
+stay after the build is deleted. For test runs, choose **Cancel** (or allow Private networks only). To remove the
+rules, in an administrator PowerShell:
+
+```powershell
+Get-NetFirewallRule -DisplayName camwall*.exe | Remove-NetFirewallRule
+```
 
 ## Release packages
 
@@ -38,6 +69,18 @@ Each build script takes the product to build: CamWall (the default), the NVR, th
 | | `camwall-ai_<v>_amd64.deb`, `_arm64.deb`, `camwall-ai-<v>-linux-<arch>.tar.gz` | `sh packaging/linux/build.sh ai` | Linux or WSL (`dpkg-deb`) |
 | | `camwall-ai-<v>-macos-<arch>.tar.gz` | `sh packaging/macos/build.sh ai` | anywhere |
 | | Docker image `camwall-ai` | `docker build -f packaging/docker/Dockerfile.ai.local --build-arg ARCH=x64 -t camwall-ai .` | after the Linux build |
+
+Docker images can also be built from source with no .NET on the host: `packaging/docker/Dockerfile.src`,
+`Dockerfile.nvr.src` and `Dockerfile.ai.src` build in the .NET SDK image (the AI one installs curl, unzip,
+python3-numpy and python3-onnx there and fetches the models). The context is the repository root or a git URL:
+
+```sh
+docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr .
+docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+```
+
+The release Dockerfiles (`Dockerfile`, `Dockerfile.nvr`, `Dockerfile.ai`) download a release tarball; their
+`VERSION` default must match the project version below.
 
 `-Product All` (Windows) or `all` (Linux, macOS) builds all three. Versions come from each project file:
 `<Version>` for CamWall and the NVR, `<InformationalVersion>` (else `<Version>`) for CamWall AI.
@@ -81,8 +124,9 @@ packaging/linux/          CamWall's systemd unit, network helper (sh), sudoers r
 packaging/macos/          CamWall's launchd plist and install.sh; nvr/ and ai/ the add-ons';
                           build.sh [camwall|nvr|ai|all]
 packaging/docker/         Dockerfile[.nvr|.ai] (from a release), Dockerfile[.nvr|.ai].local (from dist/),
-                          docker-compose[.nvr|.ai].yml
+                          Dockerfile[.nvr|.ai].src (from source, in the .NET SDK image), docker-compose[.nvr|.ai].yml
 packaging/nvr.config.example.json   the NVR's starting config.json
 tools/onvif-probe.ps1     stand-alone ONVIF probe for troubleshooting cameras
+tools/sim-cameras/        simulated RTSP cameras for testing (mediamtx + ffmpeg)
 docs/                     documentation
 ```

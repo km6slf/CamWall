@@ -9,7 +9,8 @@ src = {}
 for e in root.find('edges'): src[(e.get('to-layer'), e.get('to-port'))] = (e.get('from-layer'), e.get('from-port'))
 ET_ = {'f32': np.float32, 'i64': np.int64, 'i32': np.int32}
 def ints(s): return [int(x) for x in s.split(',')] if s else []
-def inputs(l): return sorted([p for p in (l.find('input') or [])], key=lambda p: int(p.get('id')))
+def kids(l, tag): x = l.find(tag); return list(x) if x is not None else []
+def inputs(l): return sorted(kids(l, 'input'), key=lambda p: int(p.get('id')))
 def outdims(l, port=None):
     ps = list(l.find('output')); p = ps[0] if port is None else [x for x in ps if x.get('id') == port][0]
     return [int(d.text) for d in p.findall('dim')]
@@ -34,7 +35,7 @@ graph_in, graph_out = [], []
 order = sorted(layers.keys(), key=int)
 for lid in order:
     l = layers[lid]; t = l.get('type'); d = l.find('data'); a = d.attrib if d is not None else {}
-    out = [name(lid, p.get('id')) for p in (l.find('output') or [])]
+    out = [name(lid, p.get('id')) for p in kids(l, 'output')]
     o = out[0] if out else None
     if t == 'Const': continue
     if t == 'Parameter':

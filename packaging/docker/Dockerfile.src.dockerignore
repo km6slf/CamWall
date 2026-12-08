@@ -1,0 +1,8 @@
+# Build context for Dockerfile.src (the repository): leave out build output and local data.
+.git
+**/bin
+**/obj
+dist
+devhome*
+**/data
+**/config.json

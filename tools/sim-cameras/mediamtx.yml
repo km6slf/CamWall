@@ -1,0 +1,17 @@
+# mediamtx settings for CamWall's simulated cameras (tools/sim-cameras): an RTSP server on port 8554 that accepts
+# any path. sim-cameras.sh / sim-cameras.ps1 start it and publish the cameras to it with ffmpeg.
+# An older mediamtx that rejects one of these settings (moq, for example): delete that line.
+logLevel: warn
+rtsp: yes
+rtspAddress: :8554
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+moq: no
+api: no
+metrics: no
+pprof: no
+playback: no
+paths:
+  all_others:

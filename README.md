@@ -62,6 +62,9 @@ is self-contained: no .NET or other runtime to install first (ffmpeg, for video,
 | `camwall-2.2.0-macos-x64.tar.gz` | macOS 14+ on Intel Macs | The same for Intel Macs. Not yet tested on a Mac. |
 | `SHA256SUMS.txt` | all | Checksums to verify the downloads (`sha256sum -c SHA256SUMS.txt`, or `Get-FileHash` on Windows). |
 
+The add-ons have their own files in the same release, named the same way (`CamWallNVR-...`, `camwall-nvr_...`,
+`CamWallAI-...`, `camwall-ai_...`). CamWall AI's are about 320 MB because they include its models.
+
 Not sure which Linux file? Run `uname -m`: `x86_64` means x64, `aarch64` means ARM64. (32-bit Raspberry Pi OS
 isn't supported.)
 
@@ -102,9 +105,18 @@ Open `http://<host address>:8088/` and log in. Or with Docker Compose: save
 - `--network host` lets CamWall find cameras (ONVIF discovery, the AREDN node) and announce `camwall.local`;
   with `-p 8088:8088` instead, viewing works but camera scanning doesn't.
 - Settings, cameras and accounts are kept in the `camwall-data` volume.
-- The image includes ffmpeg (software video encoding). For GPU encoding add `--device /dev/dri:/dev/dri`
-  (Intel/AMD) or `--gpus all` with the NVIDIA Container Toolkit.
-- Open TCP 8088 in the host's firewall if it runs one: the container doesn't change it.
+- The image includes ffmpeg (software video encoding) and the Intel/AMD VA-API drivers. For GPU encoding on
+  Intel/AMD add
+  `--device /dev/dri --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)`;
+  on NVIDIA add `--gpus all` with the NVIDIA Container Toolkit.
+- Containers use UTC. For local times on snapshot stamps add `-v /etc/localtime:/etc/localtime:ro` (or
+  `-e TZ=America/Los_Angeles`).
+- Without a terminal, pipe the admin password twice:
+  `printf 'pw\npw\n' | docker exec -i camwall /opt/camwall/CamWall --reset-admin admin`.
+- Open TCP 8088 in the host's firewall if it runs one: the container doesn't change it. If 8088 is taken, CamWall
+  uses 8098 (`docker logs camwall` says so).
+- Until 2.2 is released, this builds 2.1, which can't pair with the add-ons. Build 2.2 from source instead: see
+  [Developing and testing 2.2](#developing-and-testing-22).
 
 More in [docs/install-docker.md](docs/install-docker.md).
 
@@ -131,8 +143,21 @@ CamWall stays the hub for cameras and accounts. Pair the add-ons in **Settings >
 
 ## Developing and testing 2.2
 
-Until 2.2 is released, build it from the development branch. You need the
-[.NET 10 SDK](https://dotnet.microsoft.com/download), [ffmpeg](https://ffmpeg.org/) on the PATH, and git.
+Until 2.2 is released, build it from the development branch. There are two ways: with the .NET SDK, or with
+Docker only.
+
+### With the .NET SDK
+
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download), [ffmpeg](https://ffmpeg.org/) 5.1 or later on the
+PATH, and git. Fetching the AI models also needs `curl` and `unzip`, and the re-identification model needs Python 3
+with numpy and onnx for its conversion (without them the build still works, with a warning, and find-everywhere
+compares appearance instead):
+
+```sh
+sudo apt install curl unzip python3-numpy python3-onnx    # Debian, Ubuntu (pip refuses to install there)
+python3 -m venv ~/cw-venv && ~/cw-venv/bin/pip install numpy onnx && . ~/cw-venv/bin/activate   # other systems
+pip install numpy onnx                                    # Windows
+```
 
 ```sh
 git clone -b camwall-2.2-addons https://github.com/km6slf/CamWall.git
@@ -140,12 +165,11 @@ cd CamWall
 git pull                                        # later, to update
 ```
 
-CamWall AI needs its model files (not kept in git). Fetch them once; the re-identification model also needs
-`python3 -m pip install numpy onnx` for its conversion:
+CamWall AI needs its model files (not kept in git). Fetch them once:
 
 ```sh
-src/CamWall.Ai/tools/get-models.sh              # Linux, macOS
-powershell -File src\CamWall.Ai	ools\get-models.ps1   # Windows
+sh src/CamWall.Ai/tools/get-models.sh                     # Linux, macOS
+powershell -File src\CamWall.Ai\tools\get-models.ps1      # Windows
 ```
 
 Run each program with its own home folder (settings, accounts and keys live there, outside the repository):
@@ -156,15 +180,59 @@ dotnet run -c Release --project src/CamWall.Nvr -- --home ./devhome-nvr     # ht
 dotnet run -c Release --project src/CamWall.Ai  -- --home ./devhome-ai      # http://localhost:8090/
 ```
 
-Then create the admin in CamWall, pair the NVR and CamWall AI in **Settings > Add-ons**, and add cameras. The add-ons
+The built programs are `CamWall`, `CamWallNVR` and `CamWallAI` (`.exe` on Windows), in
+`src/CamWall/bin/Release/net10.0/`, `src/CamWall.Nvr/bin/Release/net10.0/` and `src/CamWall.Ai/bin/Release/net10.0/`.
+The models are copied there when CamWall AI is built, so if you fetch them after a build and start `CamWallAI`
+directly, build CamWall AI again first (`dotnet build -c Release src/CamWall.Ai`). `dotnet run` builds anyway.
+
+**Windows firewall:** the first time each program listens on the network, Windows asks whether to allow it. If you
+accept, Windows adds inbound **Allow** rules for that program (often for Private and Public networks), and they stay
+after you delete the build. For test runs, choose **Cancel**, or allow Private networks only. To remove the rules
+later, in an administrator PowerShell:
+
+```powershell
+Get-NetFirewallRule -DisplayName camwall*.exe | Remove-NetFirewallRule
+```
+
+### With Docker only
+
+No .NET needed on the host: the `.src` Dockerfiles build from source inside the .NET SDK image (the AI one also
+fetches the models):
+
+```sh
+B=https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+docker build -f packaging/docker/Dockerfile.src     -t camwall     "$B"
+docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr "$B"
+docker build -f packaging/docker/Dockerfile.ai.src  -t camwall-ai  "$B"
+R=$(getent group render | cut -d: -f3); V=$(getent group video | cut -d: -f3)   # for Intel/AMD GPUs
+docker run -d --name camwall     --network host --device /dev/dri --group-add $R --group-add $V \
+  -v /etc/localtime:/etc/localtime:ro -v camwall-data:/var/lib/camwall camwall
+docker run -d --name camwall-nvr --network host --device /dev/dri --group-add $R --group-add $V \
+  -v /etc/localtime:/etc/localtime:ro -v camwall-nvr-data:/var/lib/camwall-nvr camwall-nvr
+docker run -d --name camwall-ai  --network host \
+  -v /etc/localtime:/etc/localtime:ro -v camwall-ai-data:/var/lib/camwall-ai camwall-ai
+docker exec -it camwall /opt/camwall/CamWall --reset-admin admin && docker restart camwall
+```
+
+Leave out `--device` and `--group-add` on a host without an Intel/AMD GPU. From a clone, use `.` instead of `"$B"`.
+The add-ons' compose files (`packaging/docker/docker-compose.nvr.yml`, `docker-compose.ai.yml`) build the same way.
+See [docs/install-docker.md](docs/install-docker.md) for NVIDIA, time zones and ports.
+
+### Then
+
+Create the admin in CamWall, pair the NVR and CamWall AI in **Settings > Add-ons**, and add cameras. The add-ons
 can run on other computers: give CamWall their address when pairing. Notes for test hosts:
 
+- **No cameras?** [tools/sim-cameras](tools/sim-cameras/README.md) publishes a few simulated RTSP cameras with
+  mediamtx and ffmpeg. Add them in CamWall with **Add by URL** (`rtsp://<host>:8554/<path>`).
 - **GPU:** Windows builds use DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel Arc). Linux builds use the CPU by
-  default; `-p:CamWallOnnxRuntime=cuda` builds for NVIDIA with CUDA. CamWall AI's Hardware page shows what it found
-  and lets an admin choose. The CPU alone keeps up with a few cameras.
+  default; `-p:CamWallOnnxRuntime=cuda` builds for NVIDIA with CUDA (it needs CUDA 12 and cuDNN 9). CamWall AI's
+  Hardware page shows what it found and lets an admin choose. The CPU alone keeps up with a few cameras.
 - **Language model:** optional. Point CamWall AI at an Ollama, LM Studio or vLLM server on the LAN and run its
   capability check. See [docs/ai.md](docs/ai.md) for measured models and how much GPU memory each needs.
 - **USB export without a USB drive:** add `"usbDrives": ["<folder>"]` to the NVR's `config.json` to use a folder.
+- **Pairing without a screen** (Docker, a server): `CamWallNVR --pair-code` and `CamWallAI --pair-code` print the
+  pairing code. See [Add-ons](docs/addons.md#pairing).
 - Packaging (installers, .deb, Docker) is described in [Building from source](docs/building.md).
 
 ## Documentation

@@ -51,4 +51,4 @@ chown root:wheel "$plist"; chmod 644 "$plist"
 launchctl bootout system "$plist" 2>/dev/null || true
 launchctl bootstrap system "$plist"
 echo "CamWall NVR is running on port 8089. Open http://localhost:8089/ on this Mac for the pairing code."
-command -v ffmpeg >/dev/null || [ -x /opt/homebrew/bin/ffmpeg ] || echo "Install ffmpeg 6 or later ('brew install ffmpeg'): the NVR can't record without it."
+command -v ffmpeg >/dev/null || [ -x /opt/homebrew/bin/ffmpeg ] || echo "Install ffmpeg 5.1 or later ('brew install ffmpeg'): the NVR can't record without it."

@@ -33,7 +33,7 @@ UninstallDisplayIcon={app}\CamWallNVR.exe
 CloseApplications=no
 
 [Tasks]
-Name: "ffmpeg"; Description: "Install ffmpeg with winget (required for recording; skip if you already have ffmpeg 6 or later)"
+Name: "ffmpeg"; Description: "Install ffmpeg with winget (required for recording; skip if you already have ffmpeg 5.1 or later)"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion

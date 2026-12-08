@@ -138,7 +138,8 @@ ask for **Local Network** access the first time CamWall contacts cameras; allow 
 The container runs CamWall as an unprivileged `camwall` user. The program file has the `cap_net_bind_service`
 file capability, so the optional time server can use UDP 123 without root. **Host networking** is recommended so CamWall can
 discover cameras (multicast) and announce `camwall.local`; this gives the container the host's network view, not
-extra privileges. GPU encoding needs `/dev/dri` (Intel/AMD) or the NVIDIA Container Toolkit. No firewall changes
+extra privileges. GPU encoding needs `/dev/dri` plus the host's `render` and `video` group IDs (`--group-add`) on Intel/AMD, or the
+NVIDIA Container Toolkit ([details](install-docker.md#video-encoding)). No firewall changes
 are made from inside the container: open the port on the host.
 
 ## Ports and network traffic
