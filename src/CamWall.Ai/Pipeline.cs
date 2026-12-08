@@ -5,6 +5,9 @@
 //                 answered within the last 30 s
 //   2. "camwall"  CamWall's relay of the camera (same shape, variant "source" preferred)
 //   3. "camera"   the camera's own sub-stream (last resort: it crosses the radio link again)
+// Each tier offers its smallest stream (Sub before Main, whatever order the relay list has), and a tier that only has
+// the main stream goes after every tier with a smaller one (AiServer.Candidates), so a camera that refuses extra main
+// stream readers (Reolink hubs: "Exceed the number of main streams") is read from its sub stream.
 // When the source in use delivers no frame for 25 s (10 s if it never delivered one; the decoder retries meanwhile, so
 // a relay that restarts in a few seconds doesn't move the camera), the next one is used. A source that failed isn't
 // taken back for 3 minutes, doubling with each failure up to 30 minutes (reset once a source has run 10 minutes).
@@ -21,6 +24,7 @@ namespace CamWall.Ai
     {
         public string Tier;          // nvr | camwall | camera | dev
         public SourceSpec Spec;
+        public bool Main;            // the camera's main stream: used only when no tier has a smaller one
     }
 
     public class Pipeline

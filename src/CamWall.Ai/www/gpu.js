@@ -27,7 +27,7 @@
       const ai = (g.uses || []).length ? Math.round(g.aiMsPerSec) + " ms of runs a second" : "-";
       const counters = g.aiBusyPct !== undefined ? "GPU " + g.aiBusyPct + "% busy for CamWall AI" + (g.aiMemoryMB ? ", " + size(g.aiMemoryMB) + " memory" : "") : "";
       return el("tr", g.chosen ? { class: "on" } : {},
-        el("td", {}, g.index), el("td", {}, g.name, el("div", { class: "hint" }, g.vendor + (g.pci ? ", PCI " + g.pci : "") + (g.integrated ? ", integrated" : "") + (g.system ? ", " + g.system : "") + (g.excluded ? ", excluded from automatic choice" : ""))),
+        el("td", {}, g.index), el("td", {}, g.name, el("div", { class: "hint" }, g.vendor + (g.pci ? ", PCI " + g.pci : "") + (g.virtual ? ", virtual display (not usable)" : g.integrated ? ", integrated" : "") + (g.system ? ", " + g.system : "") + (g.excluded ? ", excluded from automatic choice" : ""))),
         el("td", {}, size(g.memoryMB), g.integrated && g.sharedMB ? el("div", { class: "hint" }, "+ " + size(g.sharedMB) + " shared") : "",
           g.memoryFreeMB !== undefined ? el("div", { class: "hint" }, size(g.memoryFreeMB) + " free") : ""), el("td", {}, g.driver || "-"), el("td", {}, g.usedFor || "-"),
         el("td", { title: load.join(", ") }, ai, counters ? el("div", { class: "hint" }, counters) : ""),

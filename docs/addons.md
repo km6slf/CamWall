@@ -87,10 +87,12 @@ A changed port takes effect after a restart; the add-ons' screens offer a **Rest
 the systemd unit or the run script starts the program again; a program started by hand must be started again by hand.
 The add-ons keep the port in their `config.json` (`"port"`).
 
-**When another program holds the port.** At start, each program checks its port. If another program holds it, the
-program runs on the next free port 10 above it (8088 -> 8098, 8089 -> 8099, 8090 -> 8100, then +20, +30...) and its
-settings screen says so. If the port is held by another copy of the same program, the start fails as before, so two
-copies never run on one data folder.
+**When another program holds the port.** At start, each program checks its port. If something else holds it, the
+program runs on the next free port 10 above it (8088 -> 8098, 8089 -> 8099, 8090 -> 8100, then +20, +30... up to
++200) and its settings screen says so. That includes another copy of the same program, for example a .deb install
+next to a container with host networking: the log says "port 8089 is used by another CamWall NVR" and moves on. If
+the port is taken in the moment between the check and the start, the next one is tried. Two copies never run on one
+data folder: the second one stops with "already runs with the data folder ...".
 
 **The others follow.** When a program's port changes:
 - An add-on tells CamWall its new port, and CamWall tells the other add-ons in its next introduction.

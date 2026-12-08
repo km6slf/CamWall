@@ -17,6 +17,7 @@ using System.IO;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 
 namespace CamWall.Ai
@@ -60,30 +61,50 @@ namespace CamWall.Ai
             int pi = a.IndexOf("--port");
             int port = pi >= 0 && pi + 1 < a.Count ? int.Parse(a[pi + 1]) : 0;   // 0: config.json "port", else 8090
 
+            // one running copy per data folder (another copy elsewhere, e.g. in a container, just takes another port)
+            string dataDir = Path.Combine(home, "data");
+            if (!CamWall.Ports.LockData(dataDir))
+            {
+                Console.Error.WriteLine("CamWall AI already runs with the data folder " + dataDir + " (last on port " + CamWall.Ports.Last(dataDir, DefaultPort) + "); not starting a second copy.");
+                return 4;
+            }
             AiServer server;
             try { server = AiServer.Create(appDir, home, port, backend); }
             catch (Exception e) { Console.Error.WriteLine("CamWall AI: could not start: " + e); return 3; }
 
-            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = new string[0], ContentRootPath = appDir });
-            builder.Host.UseWindowsService(o => o.ServiceName = "CamWallAi");
-            builder.Host.UseSystemd();
-            builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(k =>
+            for (;;)
             {
-                k.AddServerHeader = false;
-                k.AllowSynchronousIO = true;
-                k.Limits.MaxRequestBodySize = 64L * 1024 * 1024;   // model uploads
-                k.Limits.MinResponseDataRate = null;
-                k.ListenAnyIP(server.Port);
-            });
-            var app = builder.Build();
-            app.Run(ctx => System.Threading.Tasks.Task.Factory.StartNew(
-                () => { var wc = new WebContext(ctx); if (!server.Handle(wc)) server.NotFound(wc); },
-                System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default));
-            app.Lifetime.ApplicationStopping.Register(server.Shutdown);
-            try { app.Run(); }
-            catch (IOException e) { Console.Error.WriteLine("CamWall AI: could not start on port " + server.Port + ": " + e.Message); return 4; }
-            return 0;
+                bool started = false;
+                var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = new string[0], ContentRootPath = appDir });
+                builder.Host.UseWindowsService(o => o.ServiceName = "CamWallAi");
+                builder.Host.UseSystemd();
+                builder.Logging.ClearProviders();
+                builder.WebHost.ConfigureKestrel(k =>
+                {
+                    k.AddServerHeader = false;
+                    k.AllowSynchronousIO = true;
+                    k.Limits.MaxRequestBodySize = 64L * 1024 * 1024;   // model uploads
+                    k.Limits.MinResponseDataRate = null;
+                    k.ListenAnyIP(server.Port);
+                });
+                var app = builder.Build();
+                app.Run(ctx => System.Threading.Tasks.Task.Factory.StartNew(
+                    () => { var wc = new WebContext(ctx); if (!server.Handle(wc)) server.NotFound(wc); },
+                    System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default));
+                app.Lifetime.ApplicationStarted.Register(() => started = true);
+                app.Lifetime.ApplicationStopping.Register(() => { if (started) server.Shutdown(); });
+                try { app.Run(); }
+                catch (IOException e)
+                {
+                    // taken after it was checked: the bind is the last test, so try the next port (not as a Windows
+                    // service: its service manager connection can't be made twice, the service restarts instead)
+                    if (!started && CamWall.Ports.InUse(e) && !WindowsServiceHelpers.IsWindowsService() && server.S.NextPort()) continue;
+                    Console.Error.WriteLine("CamWall AI: could not start on port " + server.Port + ": " + e.Message);
+                    try { server.Shutdown(); } catch { }
+                    return 4;
+                }
+                return 0;
+            }
         }
 
         static string ResolveHome(System.Collections.Generic.List<string> a, string appDir)

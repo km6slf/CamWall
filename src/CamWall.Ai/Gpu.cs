@@ -49,6 +49,7 @@ namespace CamWall.Ai
         public long Memory, Shared;    // bytes: dedicated video memory, shared system memory (0: unknown)
         public long Used = -1;         // bytes of dedicated memory in use by every program when last measured (-1: unknown)
         public bool Integrated;
+        public bool Virtual;           // a virtual machine's display adapter (QEMU/bochs VGA, virtio-gpu, ...): never used
 
         // dedicated memory free when last measured, or -1
         public long Free { get { return Memory > 0 && Used >= 0 ? Math.Max(0, Memory - Used) : -1; } }
@@ -118,6 +119,7 @@ namespace CamWall.Ai
                             else if (OperatingSystem.IsLinux()) l = DetectLinux();
                         }
                         catch (Exception e) { detectNote = "GPU detection failed: " + e.Message; }
+                        foreach (var g in l) Classify(g, false);
                         list = l;
                     }
                     return list;
@@ -164,7 +166,7 @@ namespace CamWall.Ai
                 log("gpu: " + g.Label + " (" + g.Vendor + (g.Memory > 0 ? ", " + Mb(g.Memory) + " MB" : "") + (g.Free >= 0 ? ", " + Mb(g.Free) + " MB free" : "") +
                     (g.Shared > 0 && g.Integrated ? ", " + Mb(g.Shared) + " MB shared" : "") + (g.Integrated ? ", integrated" : "") +
                     (g.Driver != "" ? ", driver " + g.Driver : "") + (g.CudaIndex >= 0 ? ", CUDA " + g.CudaIndex : "") + (g.Luid != "" ? ", " + g.Luid : "") +
-                    (IsExcluded(g, Exclude) ? ", excluded from auto" : "") + ", " + g.Source + ")");
+                    (g.Virtual ? ", virtual display (not usable)" : "") + (IsExcluded(g, Exclude) ? ", excluded from auto" : "") + ", " + g.Source + ")");
             string mp = Chosen == null ? null : ModelProvider(Chosen, Providers);
             string models = Chosen == null ? "" : Providers.Count == 0 ? " for video decoding (ONNX Runtime didn't load, so no models run)" :
                 mp == null ? " for video decoding; the models run on the CPU in this build" :
@@ -214,7 +216,7 @@ namespace CamWall.Ai
             why = "";
             if (setting == "off") return null;
             if (all.Count == 0) { why = "no GPU found"; return null; }
-            var allowed = all.Where(g => !IsExcluded(g, exclude)).ToList();
+            var allowed = all.Where(g => !IsExcluded(g, exclude) && !g.Virtual).ToList();
             if (setting != "auto")
             {
                 int n;
@@ -238,7 +240,11 @@ namespace CamWall.Ai
                     why = "no GPU matches \"" + setting + "\"; chose automatically";
                 }
             }
-            if (allowed.Count == 0) { why = (why == "" ? "" : why + "; ") + "every GPU is excluded from the automatic choice"; return null; }
+            if (allowed.Count == 0)
+            {
+                why = (why == "" ? "" : why + "; ") + (all.All(g => g.Virtual) ? "only a virtual display adapter, which can't run the models" : "every GPU is excluded from the automatic choice");
+                return null;
+            }
             return Best(allowed);
         }
 
@@ -567,7 +573,7 @@ namespace CamWall.Ai
         static bool IntegratedGuess(GpuInfo g)
         {
             if (g.VendorId == Apple || g.VendorId == 0x5143 || g.VendorId == 0x13B5) return true;
-            if (g.VendorId == Intel && !Regex.IsMatch(g.Name, @"Arc.*\b[AB]\d{3}", RegexOptions.IgnoreCase)) return true;
+            if (g.VendorId == Intel) return !IntelDiscrete(g.DeviceId) && !Regex.IsMatch(g.Name, @"Arc.*\b[AB]\d{2,3}\b", RegexOptions.IgnoreCase);   // "Arc(TM) Pro B60"
             return g.Memory > 0 && g.Memory < 1536L * 1024 * 1024;
         }
 
@@ -725,12 +731,72 @@ namespace CamWall.Ai
             try { var drv = new DirectoryInfo(Path.Combine(dir, "driver")); if (drv.Exists && drv.LinkTarget != null) g.KernelDriver = Path.GetFileName(drv.LinkTarget); } catch { }
             string name;
             g.Name = names != null && names.TryGetValue(ShortPci(addr), out name) ? name : g.Vendor + " GPU (device " + g.DeviceId.ToString("x4") + ")";
+            Classify(g, true);
             // amdgpu: VRAM (on an APU only the BIOS carve-out) and GTT (system memory the GPU can map)
             long vb, gb;
             if (long.TryParse(ReadTrim(Path.Combine(dir, "mem_info_vram_total")), out vb)) g.Memory = vb;
             if (long.TryParse(ReadTrim(Path.Combine(dir, "mem_info_gtt_total")), out gb)) g.Shared = gb;
             g.Integrated = LinuxIntegrated(g, File.Exists(Path.Combine(dir, "mem_info_vram_vendor")));
             return g;
+        }
+
+        // ---- names of recent GPUs, and virtual display adapters
+        // Names by vendor and device id for GPUs newer than the pci.ids a distribution ships (Debian trixie names the
+        // Arc Pro B60 "Battlemage G21 [Intel Graphics]"), worded as lspci words them so a host and a container agree.
+        // Source: the PCI ID Repository, https://pci-ids.ucw.cz (pci.ids version 2026.12.08). Only the cards people are
+        // likely to put next to CamWall AI: Intel Arc (Alchemist, Battlemage), AMD Radeon RX 7000/9000 and NVIDIA RTX 50
+        // (NVIDIA cards usually get their name from nvidia-smi anyway).
+        static readonly Dictionary<uint, string> KnownNames = new Dictionary<uint, string> {
+            // Intel Alchemist (DG2) and Flex
+            { 0x808656a0, "DG2 [Arc A770]" }, { 0x808656a1, "DG2 [Arc A750]" }, { 0x808656a2, "DG2 [Arc A580]" }, { 0x808656a5, "DG2 [Arc A380]" },
+            { 0x808656a6, "DG2 [Arc A310]" }, { 0x80865690, "DG2 [Arc A770M]" }, { 0x80865691, "DG2 [Arc A730M]" }, { 0x80865692, "DG2 [Arc A550M]" },
+            { 0x80865693, "DG2 [Arc A370M]" }, { 0x80865694, "DG2 [Arc A350M]" }, { 0x808656b0, "DG2 [Arc Pro A30M]" }, { 0x808656b1, "DG2 [Arc Pro A40/A50]" },
+            { 0x808656b3, "DG2 [Arc Pro A60]" }, { 0x808656c0, "ATS-M [Data Center GPU Flex 170]" }, { 0x808656c1, "ATS-M [Data Center GPU Flex 140]" },
+            // Intel Battlemage
+            { 0x8086e20b, "Battlemage G21 [Arc B580]" }, { 0x8086e20c, "Battlemage G21 [Arc B570]" },
+            { 0x8086e211, "Battlemage G21 [Arc Pro B60]" }, { 0x8086e212, "Battlemage G21 [Arc Pro B50]" },
+            { 0x8086e222, "Battlemage G31 [Arc Pro B65]" }, { 0x8086e223, "Battlemage G31 [Arc Pro B70]" },
+            // AMD Radeon RX 7000 (Navi 31/32/33) and RX 9000 (Navi 44/48)
+            { 0x1002744c, "Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M]" }, { 0x10027448, "Navi 31 [Radeon Pro W7900]" },
+            { 0x1002747e, "Navi 32 [Radeon RX 7700 XT / 7800 XT]" }, { 0x10027470, "Navi 32 [Radeon PRO W7700]" },
+            { 0x10027480, "Navi 33 [Radeon RX 7600/7600 XT/7600M XT/7600S/7700S / PRO W7600]" },
+            { 0x10027550, "Navi 48 [Radeon RX 9070/9070 XT/9070 GRE]" }, { 0x10027551, "Navi 48 [Radeon AI PRO R9700]" }, { 0x10027590, "Navi 44 [Radeon RX 9050 / 9060 XT]" },
+            // NVIDIA GeForce RTX 50 and RTX PRO 6000 Blackwell
+            { 0x10de2b85, "GB202 [GeForce RTX 5090]" }, { 0x10de2b87, "GB202 [GeForce RTX 5090 D]" }, { 0x10de2c02, "GB203 [GeForce RTX 5080]" },
+            { 0x10de2c05, "GB203 [GeForce RTX 5070 Ti]" }, { 0x10de2f04, "GB205 [GeForce RTX 5070]" }, { 0x10de2d04, "GB206 [GeForce RTX 5060 Ti]" },
+            { 0x10de2d05, "GB206 [GeForce RTX 5060]" }, { 0x10de2d83, "GB207 [GeForce RTX 5050]" }, { 0x10de2bb1, "GB202GL [RTX PRO 6000 Blackwell Workstation Edition]" } };
+
+        // Display adapters that virtual machines emulate (seen next to a passed-through GPU). They have no compute and
+        // are never chosen. Same source: QEMU/bochs standard VGA 1234:1111 (not in pci.ids), virtio-gpu 1af4:1050, QXL
+        // 1b36:0100, VMware SVGA II 15ad:0405/0406, Hyper-V 1414:5353, Cirrus GD 5446 1013:00b8, VirtualBox 80ee:beef.
+        static readonly Dictionary<uint, string> VirtualDisplays = new Dictionary<uint, string> {
+            { 0x12341111, "QEMU/Bochs standard VGA" }, { 0x1af41050, "Virtio GPU" }, { 0x1b360100, "QXL paravirtual graphic card" },
+            { 0x15ad0405, "VMware SVGA II Adapter" }, { 0x15ad0406, "VMware SVGA II Adapter (Fusion)" }, { 0x14145353, "Hyper-V virtual VGA" },
+            { 0x101300b8, "Cirrus Logic GD 5446" }, { 0x80eebeef, "VirtualBox Graphics Adapter" } };
+
+        // Marks virtual display adapters; names: also replace a generic name (Linux: lspci's, or none) with a known one.
+        internal static void Classify(GpuInfo g, bool names)
+        {
+            uint key = ((uint)g.VendorId << 16) | (uint)(g.DeviceId & 0xFFFF);
+            string v;
+            if (VirtualDisplays.TryGetValue(key, out v))
+            {
+                g.Virtual = true; g.Integrated = false;
+                if (names && GenericName(g.Name, v)) g.Name = v;
+                return;
+            }
+            if (names && KnownNames.TryGetValue(key, out v) && GenericName(g.Name, v)) g.Name = (VendorName(g.VendorId) + " " + v).Trim();
+        }
+
+        // true when name says less than known: no name, "Device e211", no [model], or a [generic] one
+        internal static bool GenericName(string name, string known)
+        {
+            name = name ?? "";
+            if (name == "" || Regex.IsMatch(name, @"\bDevice [0-9a-fA-F]{4}\b|\(device [0-9a-f]{4}\)")) return true;
+            var m = Regex.Match(name, @"\[([^\]]+)\]\s*$");
+            if (!m.Success) return known.Contains("[");
+            string model = m.Groups[1].Value.Trim();
+            return model == "Intel Graphics" || model == "Radeon Graphics" || model == "Arc Xe Graphics" || model == "AMD/ATI";
         }
 
         internal static bool IsDisplayClass(string cls)

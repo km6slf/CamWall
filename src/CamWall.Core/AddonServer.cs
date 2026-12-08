@@ -79,7 +79,7 @@ namespace CamWall
             Directory.CreateDirectory(DataDir);
             ConfiguredPort = port;
             string note;
-            Port = Ports.Choose(port, p => { string s = Ports.Probe(p, "/api/status"); return s != null && s.Contains("\"" + product + "\""); }, Log, out note);
+            Port = Ports.Choose(port, product, IsSameProduct, Log, out note);
             PortNote = note;
             PortHistory = Ports.Record(DataDir, Port);
             Secrets.Init(DataDir);
@@ -99,6 +99,22 @@ namespace CamWall
             CamWall = new CamWallClient(Peers);
             accountsFile = Path.Combine(DataDir, "accounts.json");
             LoadAccounts();
+        }
+
+        bool IsSameProduct(int p) { string st = Ports.Probe(p, "/api/status"); return st != null && st.Contains("\"" + Product + "\""); }
+
+        // The web server couldn't bind Port: move to the next candidate (ports.json and the mDNS announcement follow).
+        // false when there is none.
+        public bool NextPort()
+        {
+            string note;
+            int p = Ports.Next(ConfiguredPort, Port, Product, IsSameProduct, Log, out note);
+            if (p < 0) return false;
+            Port = p; PortNote = note;
+            PortHistory = Ports.Record(DataDir, Port);
+            if (mdns != null)
+                foreach (var sv in mdns.Services) { sv.Port = p; }
+            return true;
         }
 
         // ---- the sync loop: cameras, accounts and clock offsets from CamWall every 60 seconds, and at once after

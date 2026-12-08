@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 
 namespace CamWall
@@ -41,34 +42,51 @@ namespace CamWall
             int ri = a.IndexOf("--reset-admin");
             if (ri >= 0) return ResetAdmin(appDir, home, ri + 1 < a.Count ? a[ri + 1] : null);
 
-            Server.Start(appDir, home);
-            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = new string[0], ContentRootPath = appDir });
-            builder.Host.UseWindowsService(o => o.ServiceName = "CamWall");
-            builder.Host.UseSystemd();
-            builder.Logging.ClearProviders();   // CamWall keeps its own log in data/camwall.log
-            builder.WebHost.ConfigureKestrel(k =>
+            // one running copy per data folder (another copy elsewhere, e.g. in a container, just takes another port)
+            string dataDir = Path.Combine(home, "data");
+            if (!Ports.LockData(dataDir))
             {
-                k.AddServerHeader = false;
-                k.AllowSynchronousIO = true;          // the handlers write responses with plain blocking calls
-                k.Limits.MaxRequestBodySize = 1024 * 1024;
-                k.Limits.MinResponseDataRate = null;  // long-lived camera feeds can be slow on radio links
-                if (Server.ListenAll) k.ListenAnyIP(Server.Port);   // IPv4 and IPv6
-                else k.ListenLocalhost(Server.Port);
-            });
-            var app = builder.Build();
-            app.Run(ctx => Server.HandleRequest(ctx));
-            app.Lifetime.ApplicationStopping.Register(Server.Stop);
-            if (a.Contains("--open-browser") && Environment.UserInteractive)
-                app.Lifetime.ApplicationStarted.Register(() => OpenBrowser(Server.BrowserUrl));
-            try { app.Run(); }
-            catch (IOException e)
-            {
-                Server.Log("could not start the web server on port " + Server.Port + ": " + e.Message +
-                           (e.Message.Contains("in use") ? " (another program, or another CamWall, uses this port)" : ""));
-                if (a.Contains("--open-browser")) OpenBrowser(Server.BrowserUrl);   // probably CamWall is already running
+                int last = Ports.Last(dataDir, 8088);
+                Console.Error.WriteLine("CamWall already runs with the data folder " + dataDir + " (last on port " + last + "); not starting a second copy.");
+                if (a.Contains("--open-browser")) OpenBrowser("http://localhost:" + last + "/");
                 return 4;
             }
-            return 0;
+            Server.Start(appDir, home);
+            for (;;)
+            {
+                bool started = false;
+                var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = new string[0], ContentRootPath = appDir });
+                builder.Host.UseWindowsService(o => o.ServiceName = "CamWall");
+                builder.Host.UseSystemd();
+                builder.Logging.ClearProviders();   // CamWall keeps its own log in data/camwall.log
+                builder.WebHost.ConfigureKestrel(k =>
+                {
+                    k.AddServerHeader = false;
+                    k.AllowSynchronousIO = true;          // the handlers write responses with plain blocking calls
+                    k.Limits.MaxRequestBodySize = 1024 * 1024;
+                    k.Limits.MinResponseDataRate = null;  // long-lived camera feeds can be slow on radio links
+                    if (Server.ListenAll) k.ListenAnyIP(Server.Port);   // IPv4 and IPv6
+                    else k.ListenLocalhost(Server.Port);
+                });
+                var app = builder.Build();
+                app.Run(ctx => Server.HandleRequest(ctx));
+                app.Lifetime.ApplicationStarted.Register(() => started = true);
+                app.Lifetime.ApplicationStopping.Register(() => { if (started) Server.Stop(); });
+                if (a.Contains("--open-browser") && Environment.UserInteractive)
+                    app.Lifetime.ApplicationStarted.Register(() => OpenBrowser(Server.BrowserUrl));
+                try { app.Run(); }
+                catch (IOException e)
+                {
+                    // taken after it was checked: the bind is the last test, so try the next port (not as a Windows
+                    // service: its service manager connection can't be made twice, the service restarts instead)
+                    if (!started && Ports.InUse(e) && !WindowsServiceHelpers.IsWindowsService() && Server.NextPort()) continue;
+                    Server.Log("could not start the web server on port " + Server.Port + ": " + e.Message +
+                               (Ports.InUse(e) ? " (another program uses this port)" : ""));
+                    try { Server.Stop(); } catch { }
+                    return 4;
+                }
+                return 0;
+            }
         }
 
         static string ResolveHome(List<string> a, string appDir)

@@ -1,9 +1,11 @@
 // CamWall Core - web port choice shared by CamWall and its add-ons.
 //
 // Each program has a configured port (CamWall: Settings > Network; add-ons: their own settings, kept in config.json
-// "port"). At start, if another program already holds it, the next free port in steps of 10 is used instead (8088 ->
-// 8098 -> 8108..., 8089 -> 8099..., 8090 -> 8100...), so the service still starts and can be reached to fix it. If what
-// holds the port is another copy of the same program, nothing is changed: that start fails as before ("already running").
+// "port"). At start, if that port is taken, the next free one in steps of 10 is used instead (8088 -> 8098 -> 8108...,
+// 8089 -> 8099..., 8090 -> 8100..., up to Steps tries), so the service still starts and can be reached to fix it. A port
+// held by another copy of the same program (another install, a container on the host network) is taken like any other:
+// it is logged ("used by another CamWall NVR") and skipped. Two copies on one data folder are stopped by LockData
+// instead. The bind itself is the last test: if the web server can't bind the chosen port, Next gives the one after it.
 //
 // The ports a program has run on are kept in data/ports.json, newest first. They go with every address announcement,
 // so a peer only replaces an address whose port is one of them (a hand-set address through a proxy or port forward is
@@ -61,34 +63,95 @@ namespace CamWall
             catch { return null; }
         }
 
-        // The port to run on. isSameProgram(port) says whether what holds the port is another copy of this program.
-        public static int Choose(int wanted, Func<int, bool> isSameProgram, Action<string> log, out string note)
+        // how many steps of 10 are tried after the configured port (8089 ... 8289)
+        public const int Steps = 20;
+
+        // The port to run on: the configured one if free, else the next free one in steps of 10. isSameProgram(port)
+        // says whether what holds a port is another copy of this program (only for the log and the note). note says why
+        // the port isn't the configured one (null when it is).
+        public static int Choose(int wanted, string product, Func<int, bool> isSameProgram, Action<string> log, out string note)
+        {
+            return From(wanted, wanted, product, isSameProgram, log, out note);
+        }
+
+        // The web server couldn't bind 'failed' (taken between the check and the start): the next candidate after it,
+        // or -1 when there is none.
+        public static int Next(int wanted, int failed, string product, Func<int, bool> isSameProgram, Action<string> log, out string note)
+        {
+            if (log != null) log("web port: port " + failed + " could not be bound (taken just now); trying the next one");
+            if (failed < wanted || failed + 10 > wanted + 10 * Steps) { note = null; return -1; }
+            int p = From(wanted, failed + 10, product, isSameProgram, log, out note);
+            return p == wanted ? -1 : p;   // nothing free left
+        }
+
+        static int From(int wanted, int first, string product, Func<int, bool> isSameProgram, Action<string> log, out string note)
         {
             note = null;
-            if (Free(wanted)) return wanted;
-            if (isSameProgram != null && isSameProgram(wanted))
+            string why = null;   // why the configured port isn't used
+            for (int p = wanted; p <= wanted + 10 * Steps && p <= 65535; p += 10)
             {
-                note = "another copy of this program already runs on port " + wanted;
-                return wanted;   // let the start fail as it always did
-            }
-            for (int i = 1; i <= 20; i++)
-            {
-                int p = wanted + 10 * i;
-                if (p > 65535) break;
-                if (!Free(p) && isSameProgram != null && isSameProgram(p))
+                if (p < 1) continue;
+                if (p < first && p != wanted) continue;   // tried already (Next)
+                if (p >= first && Free(p))
                 {
-                    note = "another copy of this program already runs on port " + p;
-                    return p;   // already running (moved here earlier): let this start fail
-                }
-                if (Free(p))
-                {
-                    note = "port " + wanted + " is used by another program, so this runs on port " + p + " for now. Choose a free port in the settings, or free port " + wanted + ".";
+                    if (p == wanted) return p;
+                    note = (why ?? "port " + wanted + " is taken") + ", so this runs on port " + p + " for now. Choose a free port in the settings, or free port " + wanted + ".";
                     if (log != null) log("web port: " + note);
                     return p;
                 }
+                string by = isSameProgram != null && isSameProgram(p)
+                    ? "port " + p + " is used by another " + (product ?? "copy of this program") + " (at http://127.0.0.1:" + p + "/)"
+                    : "port " + p + " is used by another program";
+                if (log != null && p >= first) log("web port: " + by);
+                if (p == wanted) why = by;
             }
-            note = "port " + wanted + " is used by another program and no free port was found near it";
-            return wanted;
+            note = (why ?? "port " + wanted + " is taken") + " and no free port was found up to " + Math.Min(65535, wanted + 10 * Steps) + " (in steps of 10)";
+            if (log != null) log("web port: " + note);
+            return wanted;   // the start fails and says so
+        }
+
+        // Exception from the web server's start: true when the port was in use.
+        public static bool InUse(Exception e)
+        {
+            for (; e != null; e = e.InnerException)
+            {
+                var se = e as SocketException;
+                if (se != null && se.SocketErrorCode == SocketError.AddressAlreadyInUse) return true;
+                if (e.GetType().Name == "AddressInUseException") return true;
+                if ((e.Message ?? "").IndexOf("in use", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        // One running copy per data folder: holds data/run.lock open for the life of the process (an OS lock, so it
+        // goes away with the process even after a crash). false when another copy already holds it.
+        static FileStream dataLock;
+        public static bool LockData(string dataDir)
+        {
+            try
+            {
+                Directory.CreateDirectory(dataDir);
+                dataLock = new FileStream(Path.Combine(dataDir, "run.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return true; }   // can't tell: don't block the start (the port check still applies)
+        }
+
+        // The port this program ran on last (data/ports.json), or def.
+        public static int Last(string dataDir, int def)
+        {
+            try
+            {
+                string f = Path.Combine(dataDir, "ports.json");
+                if (File.Exists(f))
+                {
+                    var d = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(f));
+                    object v; if (d != null && d.TryGetValue("ports", out v)) { var l = IntList(v); if (l.Count > 0) return l[0]; }
+                }
+            }
+            catch { }
+            return def;
         }
 
         // The ports this program has run on, newest first, after recording this one.
