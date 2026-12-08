@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS face_searches (id TEXT PRIMARY KEY, utc INTEGER, user
                 {
                     using (var c = Cmd("INSERT OR IGNORE INTO tracks(id,camera_id,deployment_id,label,start_utc,end_utc,zones) VALUES($i,$c,$d,$l,$s,$e,$z)",
                         new object[] { "$i", id, "$c", cam, "$d", dep, "$l", label, "$s", start, "$e", end, "$z", zones })) { c.Transaction = tx; c.ExecuteNonQuery(); }
-                    using (var c = Cmd("UPDATE tracks SET end_utc=MAX(COALESCE(end_utc,0),$e), deployment_id=COALESCE(deployment_id,$d), zones=$z WHERE id=$i",
+                    using (var c = Cmd("UPDATE tracks SET end_utc=MAX(COALESCE(end_utc,0),$e), deployment_id=COALESCE(deployment_id,$d), zones=COALESCE($z,zones) WHERE id=$i",
                         new object[] { "$i", id, "$e", end, "$d", dep, "$z", zones })) { c.Transaction = tx; c.ExecuteNonQuery(); }
                     tx.Commit();
                 }
@@ -136,7 +136,9 @@ CREATE TABLE IF NOT EXISTS face_searches (id TEXT PRIMARY KEY, utc INTEGER, user
         public Dictionary<string, object> Crop(string id) { var r = Query("SELECT id,track_id,camera_id,deployment_id,label,utc,path,w,h,quality,upper,lower,hat,bag,attrs_json FROM crops WHERE id=$i", "$i", id ?? ""); return r.Count > 0 ? r[0] : null; }
         public List<Dictionary<string, object>> CropsOfTrack(string track) { return Query("SELECT id,utc,path,quality,upper,lower,hat,bag,attrs_json,w,h FROM crops WHERE track_id=$t ORDER BY utc", "$t", track ?? ""); }
         public void DeleteCrop(string id) { Exec("DELETE FROM crops WHERE id=$i", "$i", id); }
-        public List<Dictionary<string, object>> AllCropVectors() { return Query("SELECT id,track_id,camera_id,deployment_id,label,utc,upper,lower,hat,bag,hist,embedding,reid FROM crops"); }
+        public List<Dictionary<string, object>> AllCropVectors() { return Query("SELECT id,track_id,camera_id,deployment_id,label,utc,upper,lower,hat,bag,hist,embedding,reid,box FROM crops"); }
+        // when a track was last seen (its end, extended when a later track of a parked vehicle is linked to it), or 0
+        public long TrackEnd(string id) { var r = Query("SELECT end_utc FROM tracks WHERE id=$i", "$i", id ?? ""); return r.Count > 0 && r[0]["end_utc"] != null ? Convert.ToInt64(r[0]["end_utc"]) : 0; }
 
         // the crops (id, path) and faces of a camera in a span, for retention deletes; camera null = all cameras
         public List<Dictionary<string, object>> CropsIn(string cam, long from, long to, string dep)
@@ -278,6 +280,7 @@ CREATE TABLE IF NOT EXISTS face_searches (id TEXT PRIMARY KEY, utc INTEGER, user
             public double Hat, Bag;
             public Half[] Emb, ReId;
             public float[] Hist;    // colour histograms (Crops.cs: head, torso, legs x 11 colours)
+            public bool HasBox; public Box Box;   // normalised, in the analysed picture
         }
         readonly Dictionary<string, Entry> byId = new Dictionary<string, Entry>(StringComparer.Ordinal);
         readonly object gate = new object();
@@ -291,11 +294,26 @@ CREATE TABLE IF NOT EXISTS face_searches (id TEXT PRIMARY KEY, utc INTEGER, user
 
         public static Entry FromRow(Dictionary<string, object> r)
         {
-            return new Entry {
+            var e = new Entry {
                 Id = (string)r["id"], Track = r["track_id"] as string, Camera = r["camera_id"] as string, Deployment = r["deployment_id"] as string,
                 Label = r["label"] as string, Utc = Convert.ToInt64(r["utc"]), Upper = r["upper"] as string, Lower = r["lower"] as string,
                 Hat = r["hat"] == null ? 0 : Convert.ToDouble(r["hat"], CultureInfo.InvariantCulture), Bag = r["bag"] == null ? 0 : Convert.ToDouble(r["bag"], CultureInfo.InvariantCulture),
                 Emb = SearchDb.HalfOf(r["embedding"] as byte[]), ReId = SearchDb.HalfOf(r["reid"] as byte[]), Hist = HistOf(r["hist"] as byte[]) };
+            Box b; if (r.ContainsKey("box") && BoxOf(r["box"] as string, out b)) { e.Box = b; e.HasBox = true; }
+            return e;
+        }
+
+        // "[x1,y1,x2,y2]" as the crops table keeps it
+        public static bool BoxOf(string json, out Box b)
+        {
+            b = new Box();
+            if (string.IsNullOrEmpty(json)) return false;
+            var p = json.Trim('[', ']', ' ').Split(',');
+            double[] v = new double[4];
+            if (p.Length != 4) return false;
+            for (int i = 0; i < 4; i++) if (!double.TryParse(p[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v[i])) return false;
+            b = new Box(v[0], v[1], v[2], v[3]);
+            return b.Area > 0;
         }
 
         public static byte[] HistBytes(float[] h) { if (h == null) return null; var b = new byte[h.Length * 4]; Buffer.BlockCopy(h, 0, b, 0, b.Length); return b; }

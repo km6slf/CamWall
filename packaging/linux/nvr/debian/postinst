@@ -11,10 +11,21 @@ if [ "$1" = "configure" ]; then
   chown camwall-nvr:camwall-nvr /var/lib/camwall-nvr /var/lib/camwall-nvr/config.json
   chmod 750 /var/lib/camwall-nvr
   if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow 8089/tcp comment "CamWall NVR" >/dev/null || true; fi
+  # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
+  # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
+  first=""
+  if [ -z "$2" ] || [ -e /var/lib/camwall-nvr/.removed ]; then first=1; fi
+  rm -f /var/lib/camwall-nvr/.removed
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    systemctl enable camwall-nvr >/dev/null
-    systemctl restart camwall-nvr
+    if [ -n "$first" ]; then
+      systemctl enable camwall-nvr >/dev/null
+      systemctl restart camwall-nvr
+    elif systemctl is-enabled --quiet camwall-nvr 2>/dev/null; then
+      systemctl restart camwall-nvr
+    else
+      echo "camwall-nvr is disabled, so it was left stopped ('sudo systemctl enable --now camwall-nvr' starts it)."
+    fi
   fi
   port=$(cat "/var/lib/camwall-nvr/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
   port=${port:-8089}

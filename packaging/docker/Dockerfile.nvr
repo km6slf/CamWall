@@ -28,4 +28,5 @@ ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-nvr/.net \
 USER camwall-nvr
 VOLUME /var/lib/camwall-nvr
 EXPOSE 8089
-ENTRYPOINT ["/opt/camwall-nvr/CamWallNVR"]
+# First start: the volume gets config.json from config.example.json, as the .deb does (retention, clockSync, ...)
+ENTRYPOINT ["/bin/sh", "-c", "[ -f \"$CAMWALL_NVR_HOME/config.json\" ] || [ ! -f /opt/camwall-nvr/config.example.json ] || cp /opt/camwall-nvr/config.example.json \"$CAMWALL_NVR_HOME/config.json\"; exec /opt/camwall-nvr/CamWallNVR \"$@\"", "camwall-nvr"]

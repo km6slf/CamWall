@@ -129,12 +129,13 @@ namespace CamWall.Ai
             if (HwAccel == "cuda" && g.VendorId == Gpus.Nvidia && g.CudaIndex >= 0) dev = g.CudaIndex.ToString(CultureInfo.InvariantCulture);
             else if (HwAccel == "d3d11va" && OperatingSystem.IsWindows()) dev = g.Index.ToString(CultureInfo.InvariantCulture);
             else if (HwAccel == "vaapi" && g.Node != "") dev = g.Node;
-            if (dev == null) { log("decode: " + HwAccel + " decoding uses ffmpeg's default device (the models use " + g.Label + ")"); return; }
+            string models = Gpus.ModelsOnGpu ? "the GPU the models use" : Gpus.ModelProvider(g, Gpus.Providers) == null ? "for decoding only: the models run on the CPU in this build" : "for decoding only: the models use OpenVINO's AUTO device";
+            if (dev == null) { log("decode: " + HwAccel + " decoding uses ffmpeg's default device (chosen GPU: " + g.Label + "; " + models + ")"); return; }
             if (Gpus.All.Count(x => HwAccel != "cuda" || x.VendorId == Gpus.Nvidia) <= 1) return;   // only one such GPU: nothing to choose
             HwDevice = dev;
             string sample = System.IO.Path.Combine(workDir ?? "", "hwtest.mp4");
             if (File.Exists(sample) && !TestHw(HwAccel, sample)) { log("decode: " + HwAccel + " decoding on device " + dev + " (" + g.Label + ") failed its test; using ffmpeg's default device"); HwDevice = null; return; }
-            log("decode: " + HwAccel + " decoding on device " + dev + " (" + g.Label + "), the GPU the models use");
+            log("decode: " + HwAccel + " decoding on device " + dev + " (" + g.Label + "), " + models);
         }
 
         // Cameras whose hardware decoding failed (NVDEC out of surfaces, say): software decoding from then on.

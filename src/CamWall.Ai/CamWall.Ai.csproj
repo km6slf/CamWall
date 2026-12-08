@@ -71,7 +71,9 @@
     <PackageReference Include="Intel.ML.OnnxRuntime.OpenVino" Version="$(CamWallOpenVinoVersion)" Condition="'$(CamWallOnnxRuntime)' == 'openvino' and '$(CamWallOrtFromFolder)' != 'true'" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="$(CamWallOpenVinoVersion)" Condition="'$(CamWallOnnxRuntime)' == 'openvino' and '$(CamWallOrtFromFolder)' != 'true'" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="[$(CamWallOrtVersion)]" Condition="'$(CamWallOrtFromFolder)' == 'true'" />
-    <None Include="$(CamWallOrtNative)/*.so*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(CamWallOrtFromFolder)' == 'true' and '$(CamWallOrtNative)' != ''" />
+    <!-- next to the program, not inside the single-file bundle: ONNX Runtime finds its provider libraries and OpenVINO
+         its plugins in its own folder, and OrtNative.cs maps "onnxruntime" to libonnxruntime.so* there -->
+    <None Include="$(CamWallOrtNative)/*.so*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Condition="'$(CamWallOrtFromFolder)' == 'true' and '$(CamWallOrtNative)' != ''" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.*" Condition="'$(CamWallOnnxRuntime)' != 'directml' and '$(CamWallOnnxRuntime)' != 'cuda' and '$(CamWallOnnxRuntime)' != 'openvino' and '$(CamWallOnnxRuntime)' != 'migraphx'" />
     <AssemblyMetadata Include="OnnxRuntime" Value="$(CamWallOnnxRuntime)" />
     <!-- Microsoft.AI.DirectML copies DirectML.dll only for an x64/arm64 platform target (publish -r win-*); a plain

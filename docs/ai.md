@@ -134,10 +134,30 @@ published on NuGet for Linux: Intel's `Intel.ML.OnnxRuntime.OpenVino` (MIT) carr
 provider was removed in 1.23 in favour of MIGraphX, which AMD ships for Python. So on Linux these builds take ONNX
 Runtime from a folder that you provide:
 
-- **OpenVINO** (Intel Arc, Intel integrated GPUs): build ONNX Runtime with `--use_openvino` (and `--build_shared_lib`),
-  or take the libraries from an OpenVINO-enabled ONNX Runtime release, so the folder has `libonnxruntime.so`,
-  `libonnxruntime_providers_shared.so`, `libonnxruntime_providers_openvino.so` and the OpenVINO runtime (or OpenVINO
-  installed on the system). The Intel GPU needs Intel's compute runtime (`intel-opencl-icd`, Level Zero).
+- **OpenVINO** (Intel Arc, Arc Pro, Intel integrated GPUs and NPUs): the folder needs `libonnxruntime.so.1.x.y`,
+  `libonnxruntime_providers_shared.so`, `libonnxruntime_providers_openvino.so` and the OpenVINO runtime with its
+  plugins. The simplest source is the `onnxruntime-openvino` wheel on PyPI (MIT; ONNX Runtime 1.24.1 with OpenVINO
+  2025.4.1 and its CPU, GPU and NPU plugins), which needs no Python: it is a zip file. Building ONNX Runtime with
+  `--use_openvino --build_shared_lib` works too. The Intel GPU needs Intel's compute runtime (`intel-opencl-icd`,
+  Level Zero); without it OpenVINO still runs the models on the CPU.
+
+  The wheel route, on the Linux build machine (x64; the SHA-256 is PyPI's for this file):
+
+      mkdir -p ~/ort-openvino && cd ~/ort-openvino
+      whl=onnxruntime_openvino-1.24.1-cp313-cp313-manylinux_2_28_x86_64.whl
+      curl -fLO https://files.pythonhosted.org/packages/08/07/f225999919f56506b603aaa3ff837ad563ab26f86906ed7fa7e5abcd849e/$whl
+      echo "2c3bb73e68ac27f4891af8a595c1faf574ec68b772e6583c90a0b997a1822782  $whl" | sha256sum -c
+      unzip -q -j -o $whl 'onnxruntime/capi/lib*.so*' -d lib
+      # the wheel stores each library under several names; keep the ones the libraries ask for
+      cd lib && rm -f libopenvino.so libopenvino.so.2025.4.1 libopenvino_c.so* libopenvino_onnx_frontend.so \
+        libopenvino_onnx_frontend.so.2025.4.1 libtbb.so && mv libtbbmalloc.so libtbbmalloc.so.2 && cd ..
+      cd /path/to/CamWall
+      dotnet publish src/CamWall.Ai/CamWall.Ai.csproj -c Release -r linux-x64 -o dist/ai-linux-x64-openvino \
+        -p:CamWallOnnxRuntime=openvino -p:CamWallOrtNative=$HOME/ort-openvino/lib -p:CamWallOrtVersion=1.24.1
+
+  (`unzip` is in the `unzip` package; the wheel's other files, the Python binding among them, aren't needed. Any of
+  the wheel's `cp3xx` manylinux files has the same libraries; the release's JSON at
+  `https://pypi.org/pypi/onnxruntime-openvino/1.24.1/json` lists them with their SHA-256.) With a folder of your own:
 
       dotnet publish -c Release -r linux-x64 -p:CamWallOnnxRuntime=openvino -p:CamWallOrtNative=/path/to/lib -p:CamWallOrtVersion=1.24.1
 
@@ -147,17 +167,32 @@ Runtime from a folder that you provide:
       dotnet publish -c Release -r linux-x64 -p:CamWallOnnxRuntime=migraphx -p:CamWallOrtNative=/path/to/lib -p:CamWallOrtVersion=1.24.1
 
 `CamWallOrtVersion` is the ONNX Runtime version in that folder: the managed API must be the same version as the native
-library. The folder's `.so` files are copied next to the program. On Windows, `-p:CamWallOnnxRuntime=openvino` takes
-Intel's package from NuGet and needs nothing else (about 130 MB of OpenVINO libraries). With OpenVINO, the chosen
-Intel GPU is OpenVINO's `GPU.0` (integrated) or `GPU.1` and on (discrete, in PCI order); with any other GPU chosen,
-OpenVINO picks its own device (`AUTO`). MIGraphX takes AMD GPUs in PCI order. These builds have been checked on
-Windows (OpenVINO on an Intel integrated GPU), not yet on Linux.
+library. The folder's `.so*` files are copied **next to the program** in the publish folder (not packed into the
+single-file program: ONNX Runtime loads its provider libraries, and OpenVINO its plugins, from its own folder), so
+install the whole folder: for a .deb install, stop the service and copy the publish folder's contents over
+`/opt/camwall-ai/` (`sudo systemctl stop camwall-ai && sudo cp -a dist/ai-linux-x64-openvino/. /opt/camwall-ai/ &&
+sudo systemctl start camwall-ai`; a later .deb upgrade puts the CPU build back). The program maps ONNX Runtime's
+library name to `libonnxruntime.so*` in its own folder (or the single-file extraction folder) itself, so no
+`LD_LIBRARY_PATH` or links are needed. At start the log names the library and the providers it found, e.g.
+`ONNX Runtime 1.24.1 from /opt/camwall-ai/libonnxruntime.so.1.24.1, providers: OpenVINOExecutionProvider,
+CPUExecutionProvider`; if ONNX Runtime can't be loaded at all it logs `ERROR: ONNX Runtime could not be loaded` with
+the files it tried, and no models run (not even on the CPU).
+
+On Windows, `-p:CamWallOnnxRuntime=openvino` takes Intel's package from NuGet and needs nothing else (about 130 MB of
+OpenVINO libraries). With OpenVINO, the chosen Intel GPU is OpenVINO's `GPU.0` (integrated) or `GPU.1` and on
+(discrete, in PCI order); with any other GPU chosen (or none), OpenVINO picks its own device (`AUTO`: an Intel GPU or
+NPU when there is one, else the CPU). MIGraphX takes AMD GPUs in PCI order. The OpenVINO build has been checked on
+Windows (an Intel integrated GPU), on Linux with an Arc Pro B60 (the detector at 8.9 ms a frame against 76 ms on the
+CPU), and in a Linux container without a GPU (the wheel route above; OpenVINO's CPU device). The MIGraphX build has
+not been checked yet.
 
 **Detection of the GPUs** doesn't depend on ONNX Runtime, so the Hardware page can say why a GPU is unused. Windows:
 DXGI (name, vendor, dedicated memory, driver version; the adapter number is DirectML's `device_id`), skipping software
 adapters and virtual displays. Linux: `/sys/bus/pci` (every display class: VGA, 3D and "Display controller", which
 is how an AMD APU passed through to a virtual machine shows), `lspci`, `/dev/dri` render nodes, `/proc/driver/nvidia`
-and `nvidia-smi`. macOS: `system_profiler SPDisplaysDataType`. For NVIDIA GPUs it also notes whether the CUDA driver
+and `nvidia-smi`; VRAM from amdgpu's `mem_info_vram_total`, and for Intel's `xe` driver (Arc B, Arc Pro B60), which
+has no such file, from its memory-region query on the render node (`DRM_IOCTL_XE_DEVICE_QUERY`; the VRAM in use is
+only given to root, so it shows as unknown). macOS: `system_profiler SPDisplaysDataType`. For NVIDIA GPUs it also notes whether the CUDA driver
 is installed.
 
 **Integrated GPUs on Linux.** An AMD APU's VRAM is only the BIOS carve-out (often 512 MB to 4 GB), so the size alone
@@ -348,8 +383,11 @@ one-word request, then runs the capability check below. The NVR's preflight read
 
 The check runs when the settings are saved and from **Test**, one request at a time:
 
-1. **Metadata**: Ollama `POST /api/show` (`capabilities`, `<arch>.context_length`); LM Studio `GET /api/v0/models`
-   (`type: "vlm"`, `max_context_length`); vLLM and other OpenAI-compatible servers `GET /v1/models` (`max_model_len`);
+1. **Metadata**: Ollama `POST /api/show` (`capabilities`, `<arch>.context_length`: the model's maximum) and
+   `GET /api/ps` (`context_length`: the context Ollama runs the loaded model with, its `num_ctx`, which is what a
+   request can use; read again after the probes, which load the model. CamWall AI calls Ollama's OpenAI-style `/v1`
+   API, which can't set `num_ctx`: set `OLLAMA_CONTEXT_LENGTH` on the Ollama server, or a Modelfile, for a larger
+   one); LM Studio `GET /api/v0/models` (`type: "vlm"`, `loaded_context_length`, else `max_context_length`); vLLM and other OpenAI-compatible servers `GET /v1/models` (`max_model_len`);
    llama.cpp and Strata `GET /props` (`modalities.vision`, `n_ctx`); Strata also `GET /health` (`images`).
 2. **One picture**: a 64 x 64 picture of one colour; the model must name the colour.
 3. **Several pictures**: 2, 4 and 8 pictures of different colours in one request; at least half must be named. It

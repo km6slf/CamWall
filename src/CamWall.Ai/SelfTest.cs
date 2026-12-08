@@ -616,6 +616,24 @@ namespace CamWall.Ai
             }
             finally { try { Directory.Delete(root, true); } catch { } }
 
+            // xe memory regions: system memory, then one VRAM tile of 24 GB (Arc Pro B60) with 1 GB in use
+            {
+                var xb = new byte[8 + 2 * 88];
+                BitConverter.GetBytes(2u).CopyTo(xb, 0);
+                BitConverter.GetBytes((ushort)0).CopyTo(xb, 8); BitConverter.GetBytes(64L << 30).CopyTo(xb, 16);
+                BitConverter.GetBytes((ushort)1).CopyTo(xb, 8 + 88); BitConverter.GetBytes(24L << 30).CopyTo(xb, 16 + 88); BitConverter.GetBytes(1L << 30).CopyTo(xb, 24 + 88);
+                long xu; long xt = XeQuery.ParseRegions(xb, out xu);
+                Check("GPU (Linux)", "xe memory regions: system memory + a 24 GB VRAM tile, 1 GB used", "24576 MB, 1024 MB used",
+                    Gpus.Mb(xt) + " MB, " + Gpus.Mb(xu) + " MB used", xt == 24L << 30 && xu == 1L << 30);
+            }
+
+            // search: a crop's stored box, read back for the parked-vehicle check
+            {
+                Box pb; bool okb = VecIndex.BoxOf("[0.1,0.2,0.5,0.6]", out pb); Box nb; bool bad = VecIndex.BoxOf("[0.1,x,0.5,0.6]", out nb);
+                Check("Search", "a crop's box \"[0.1,0.2,0.5,0.6]\" / a damaged one", "read / refused",
+                    (okb ? "read" : "refused") + " / " + (bad ? "read" : "refused"), okb && !bad && Math.Abs(pb.X2 - 0.5) < 1e-9 && Box.IoU(pb, new Box(0.1, 0.2, 0.5, 0.6)) > 0.99);
+            }
+
             // gpu_busy_percent: a normal reading, unreadable, out of range, and 100% that never moves
             var t = new GpuStatus.BusyTrack(); string note;
             double? v1 = GpuStatus.AmdBusy("37", t, 0, out note);

@@ -14,10 +14,10 @@ services:
     stop_grace_period: 20s
     volumes:
       - camwall-nvr-data:/var/lib/camwall-nvr
-      # times in the NVR's pages and stamps follow the host's time zone
-      - /etc/localtime:/etc/localtime:ro
-    # environment:
-    #   TZ: America/Los_Angeles      # or set the time zone by name
+    # Your time zone, by name: times in the pages, stamps and logs follow it. (Mounting /etc/localtime doesn't work:
+    # in these Debian trixie images it is a link to Etc/UTC, and .NET takes the zone's name from the link.)
+    environment:
+      TZ: America/Los_Angeles
     # GPU video encoding on Intel/AMD (VA-API / QSV): uncomment, and set the host's render and video group IDs
     # (getent group render video). NVIDIA: use "gpus: all" with the NVIDIA Container Toolkit instead.
     # devices:

@@ -1,7 +1,9 @@
 // CamWall AI - the language model's capability check: run when the settings are saved and from the Test button;
 // results are cached per model in ai_models and an admin can override them.
 //
-//   Metadata   Ollama: POST /api/show (capabilities contains "vision", model_info "<arch>.context_length").
+//   Metadata   Ollama: POST /api/show (capabilities contains "vision", model_info "<arch>.context_length": the model's
+//              maximum), GET /api/ps (context_length: what the loaded model runs with, Ollama's num_ctx; read again
+//              after the probes, which load the model).
 //              LM Studio: GET /api/v0/models (type "vlm", loaded_context_length, else max_context_length).
 //              vLLM and other OpenAI-compatible servers: GET /v1/models (max_model_len); llama.cpp: GET /props
 //              (modalities.vision, default_generation_settings.n_ctx) when it answers.
@@ -60,7 +62,7 @@ namespace CamWall.Ai
                 int ctx = 0; object cv;
                 if (meta.TryGetValue("contextLen", out cv)) ctx = Convert.ToInt32(cv, CultureInfo.InvariantCulture);
                 var lm = sv.Models.Find(m => m.Id == model);
-                if (ctx == 0 && lm != null) ctx = lm.ContextLen;
+                if (ctx == 0 && lm != null && kind != "ollama") ctx = lm.ContextLen;   // Ollama's list holds the maximum for a model not loaded
 
                 // the result before this check (raw, without the override): a probe that times out or can't connect says
                 // nothing about the model (a busy server), so the earlier answer is kept for it
@@ -85,6 +87,12 @@ namespace CamWall.Ai
                         maxImages = n;
                     }
                 if (inconclusive && prevImages > maxImages) maxImages = prevImages;
+                // the probes loaded the model: Ollama now reports the context it really runs it with
+                if (kind == "ollama")
+                {
+                    int loadedCtx = LlmClient.OllamaLoadedContext(LlmClient.BaseUrl(url), key, model);
+                    if (loadedCtx > 0) { ctx = loadedCtx; meta["contextLen"] = loadedCtx; meta["contextSource"] = "GET /api/ps (loaded)"; meta.Remove("contextNote"); }
+                }
                 // 3. a 1-second video
                 bool video = false;
                 if (vision)
@@ -166,10 +174,15 @@ namespace CamWall.Ai
                         object caps; show.TryGetValue("capabilities", out caps);
                         if (caps is List<object>) { d["capabilities"] = caps; d["vision"] = ((List<object>)caps).Exists(x => string.Equals(x as string, "vision", StringComparison.OrdinalIgnoreCase)); }
                         var mi = show.ContainsKey("model_info") ? show["model_info"] as Dictionary<string, object> : null;
-                        if (mi != null) foreach (var kv in mi) if (kv.Key.EndsWith(".context_length")) d["contextLen"] = Convert.ToInt32(kv.Value, CultureInfo.InvariantCulture);
+                        if (mi != null) foreach (var kv in mi) if (kv.Key.EndsWith(".context_length")) d["maxContextLen"] = d["contextLen"] = Convert.ToInt32(kv.Value, CultureInfo.InvariantCulture);
                         d["source"] = "POST /api/show";
                     }
                     else d["error"] = err;
+                    // the model's maximum is not what Ollama runs it with (its num_ctx, from OLLAMA_CONTEXT_LENGTH or the
+                    // Modelfile): GET /api/ps has the loaded model's context. The /v1 API we call can't set num_ctx.
+                    int loadedCtx = LlmClient.OllamaLoadedContext(b, key, model);
+                    if (loadedCtx > 0) { d["contextLen"] = loadedCtx; d["contextSource"] = "GET /api/ps (loaded)"; }
+                    else if (d.ContainsKey("contextLen")) { d.Remove("contextLen"); d["contextNote"] = "not loaded: Ollama chooses the context when it loads the model (OLLAMA_CONTEXT_LENGTH), not the model's maximum"; }
                 }
                 else if (kind == "lmstudio")
                 {

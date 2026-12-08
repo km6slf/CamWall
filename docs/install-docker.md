@@ -9,9 +9,11 @@ The Dockerfile downloads the CamWall release for the host's architecture from Gi
 
 ```sh
 docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker
-docker run -d --name camwall --network host \
+docker run -d --name camwall --network host -e TZ=America/Los_Angeles \
   -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
 ```
+
+Set `TZ` to your time zone first (see [Time zone](#time-zone)).
 
 A specific version: add `--build-arg VERSION=2.1.0`.
 
@@ -85,15 +87,17 @@ Settings > Time then says so; point cameras at the host's time server instead.
 
 ## Time zone
 
-Containers run on UTC unless told otherwise, so snapshot stamps and the add-ons' pages would show UTC. Use the
-host's zone:
+Containers run on UTC unless told otherwise, so snapshot stamps, logs and the add-ons' pages would show UTC. Give
+every container the zone by name:
 
 ```sh
-docker run ... -v /etc/localtime:/etc/localtime:ro ...      # the host's zone
-docker run ... -e TZ=America/Los_Angeles ...                # or a zone by name
+docker run ... -e TZ=America/Los_Angeles ...                # your zone (timedatectl shows the host's)
 ```
 
-The compose files mount `/etc/localtime` already.
+Mounting the host's `/etc/localtime` (`-v /etc/localtime:/etc/localtime:ro`) does **not** work for CamWall: in the
+Debian trixie images `/etc/localtime` is a link to `/usr/share/zoneinfo/Etc/UTC`, so Docker mounts the host's zone
+data over the file named `Etc/UTC`. `date` in the container then shows local time, but .NET takes the zone's name from
+the link and stays on UTC. The compose files set `TZ` (edit the zone in them).
 
 ## Video encoding
 
@@ -114,8 +118,28 @@ the VA-API drivers for Intel and AMD. For GPU encoding:
 
 Settings > Network > Video encoding shows which encoders CamWall found.
 
-CamWall AI's image runs detection with ONNX Runtime on the CPU (or a MemryX MX3). The GPU only decodes video there.
-The CUDA build of ONNX Runtime needs the CUDA 12 and cuDNN 9 libraries, which the image doesn't include.
+CamWall AI's image runs detection with ONNX Runtime on the CPU (or a MemryX MX3). The GPU only decodes video there,
+and only when the container has it: give the AI the same `--device /dev/dri --group-add ... --group-add ...` (or
+`--gpus all`) as above, or it decodes in software. The CUDA build of ONNX Runtime needs the CUDA 12 and cuDNN 9
+libraries, which the image doesn't include. The AI images include `pciutils` (`lspci` and its `pci.ids`), so GPUs are
+listed by model name rather than as "Intel GPU (device e211)".
+
+```sh
+docker run -d --name camwall-ai --network host -e TZ=America/Los_Angeles \
+  --device /dev/dri --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3) \
+  -v camwall-ai-data:/var/lib/camwall-ai --restart unless-stopped camwall-ai
+```
+
+## The NVR's config.json
+
+The NVR's images copy `config.example.json` to `config.json` in the volume on the first start (when there is none),
+as the .deb does, so retention, `clockSync` and the other settings have a file to edit. The image has no editor;
+copy the file out, edit it, and write it back as the container's user:
+
+```sh
+docker exec camwall-nvr cat /var/lib/camwall-nvr/config.json > config.json      # then edit config.json
+docker exec -i camwall-nvr sh -c 'cat > /var/lib/camwall-nvr/config.json' < config.json && docker restart camwall-nvr
+```
 
 ## Updating
 

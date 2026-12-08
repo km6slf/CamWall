@@ -4,6 +4,8 @@ if [ -d /run/systemd/system ]; then
   systemctl stop camwall >/dev/null 2>&1 || true
   if [ "$1" = "remove" ]; then
     systemctl disable camwall >/dev/null 2>&1 || true
+    # the next install counts as a first install again (postinst enables the service)
+    [ -d /var/lib/camwall ] && touch /var/lib/camwall/.removed || true
     /usr/lib/camwall/network-helper remove >/dev/null 2>&1 || true
   fi
 fi

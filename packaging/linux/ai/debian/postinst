@@ -8,10 +8,21 @@ if [ "$1" = "configure" ]; then
   for g in video render; do getent group "$g" >/dev/null && adduser --quiet camwall-ai "$g" || true; done
   for d in /dev/memx*; do [ -e "$d" ] && adduser --quiet camwall-ai "$(stat -c %G "$d")" || true; done
   if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow 8090/tcp comment "CamWall AI" >/dev/null || true; fi
+  # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
+  # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
+  first=""
+  if [ -z "$2" ] || [ -e /var/lib/camwall-ai/.removed ]; then first=1; fi
+  rm -f /var/lib/camwall-ai/.removed
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    systemctl enable camwall-ai >/dev/null
-    systemctl restart camwall-ai
+    if [ -n "$first" ]; then
+      systemctl enable camwall-ai >/dev/null
+      systemctl restart camwall-ai
+    elif systemctl is-enabled --quiet camwall-ai 2>/dev/null; then
+      systemctl restart camwall-ai
+    else
+      echo "camwall-ai is disabled, so it was left stopped ('sudo systemctl enable --now camwall-ai' starts it)."
+    fi
   fi
   port=$(cat "/var/lib/camwall-ai/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
   port=${port:-8090}

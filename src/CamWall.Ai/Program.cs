@@ -43,6 +43,7 @@ namespace CamWall.Ai
         public static int Main(string[] args)
         {
             var a = new System.Collections.Generic.List<string>(args);
+            OrtNative.Setup();   // before anything uses ONNX Runtime (OrtNative.cs)
             if (a.Contains("--version")) { Console.WriteLine("CamWall AI " + VersionText); return 0; }
             // diagnostics: what a model server says about a model (LlmCaps.cs): --llm-metadata <kind> <url> <model>
             int mi = a.IndexOf("--llm-metadata");

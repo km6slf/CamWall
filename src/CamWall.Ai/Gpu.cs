@@ -8,7 +8,8 @@
 //   Linux:   /sys/bus/pci/devices (display controllers: vendor, device, kernel driver), lspci for names when present,
 //            /dev/dri render nodes, /proc/driver/nvidia and nvidia-smi (name, memory, driver, CUDA device order),
 //            amdgpu's mem_info_vram_total and mem_info_gtt_total (an APU's VRAM is only its carve-out; the GTT is the
-//            system memory it shares), integrated GPUs by device id and memory (LinuxIntegrated).
+//            system memory it shares), Intel xe's VRAM from its memory-region query on the render node (XeQuery: xe has
+//            no VRAM size in sysfs), integrated GPUs by device id and memory (LinuxIntegrated).
 // "auto" prefers a discrete GPU with the most free memory (Used: GpuStatus.FillUsed, nvidia-smi); "gpuExclude" keeps
 // GPUs out of it.
 //   macOS:   system_profiler SPDisplaysDataType.
@@ -164,8 +165,29 @@ namespace CamWall.Ai
                     (g.Shared > 0 && g.Integrated ? ", " + Mb(g.Shared) + " MB shared" : "") + (g.Integrated ? ", integrated" : "") +
                     (g.Driver != "" ? ", driver " + g.Driver : "") + (g.CudaIndex >= 0 ? ", CUDA " + g.CudaIndex : "") + (g.Luid != "" ? ", " + g.Luid : "") +
                     (IsExcluded(g, Exclude) ? ", excluded from auto" : "") + ", " + g.Source + ")");
-            log("gpu: setting \"" + Setting + "\" (" + SettingFrom + "): " + (Chosen == null ? "no GPU" : "using " + Chosen.Label) + (why != "" ? " - " + why : "") +
+            string mp = Chosen == null ? null : ModelProvider(Chosen, Providers);
+            string models = Chosen == null ? "" : Providers.Count == 0 ? " for video decoding (ONNX Runtime didn't load, so no models run)" :
+                mp == null ? " for video decoding; the models run on the CPU in this build" :
+                mp == "OpenVINO" && Chosen.VendorId != Intel ? " for video decoding; the models use OpenVINO's AUTO device (an Intel GPU or NPU when there is one, else the CPU)" :
+                " for the models (" + mp + ") and video decoding";
+            log("gpu: setting \"" + Setting + "\" (" + SettingFrom + "): " + (Chosen == null ? "no GPU" : "using " + Chosen.Label + models) + (why != "" ? " - " + why : "") +
                 "; ONNX Runtime providers: " + string.Join(", ", Providers));
+        }
+
+        // The execution provider the models would use on GPU g with these providers (as Append picks it), or null: CPU.
+        public static string ModelProvider(GpuInfo g, List<string> available)
+        {
+            if (Off || available == null) return null;
+            if (available.Contains("CUDAExecutionProvider") && (g == null || g.VendorId == Nvidia)) return "CUDA";
+            if (OperatingSystem.IsWindows() && available.Contains("DmlExecutionProvider")) return "DirectML";
+            if (available.Contains("MIGraphXExecutionProvider") && (g == null || g.VendorId == Amd)) return "MIGraphX";
+            if (available.Contains("OpenVINOExecutionProvider")) return "OpenVINO";
+            if (available.Contains("CoreMLExecutionProvider")) return "CoreML";
+            return null;
+        }
+        public static bool ModelsOnGpu
+        {
+            get { string p = Chosen == null ? null : ModelProvider(Chosen, Providers); return p != null && (p != "OpenVINO" || Chosen.VendorId == Intel); }
         }
 
         public static string Normalise(string v)
@@ -668,6 +690,12 @@ namespace CamWall.Ai
                             if (g.Driver == "") g.Driver = nvVersion;
                         }
                         if (g.Driver == "" && g.KernelDriver != "") g.Driver = g.KernelDriver;
+                        // Intel's xe driver (Arc B, Arc Pro B60) has no VRAM size in sysfs: ask the render node
+                        if (g.Memory <= 0 && g.KernelDriver == "xe" && g.Node != "")
+                        {
+                            long used; long total = XeQuery.Vram(g.Node, out used);
+                            if (total > 0) { g.Memory = total; g.Integrated = LinuxIntegrated(g, true); }
+                        }
                         l.Add(g);
                     }
                     catch { }
@@ -830,6 +858,68 @@ namespace CamWall.Ai
                 }
             }
             catch { return null; }
+        }
+    }
+
+    // Intel's xe kernel driver: the VRAM of a discrete GPU, from DRM_IOCTL_XE_DEVICE_QUERY (DRM_XE_DEVICE_QUERY_MEM_REGIONS)
+    // on its render node (include/uapi/drm/xe_drm.h). xe has no sysfs file with the size (amdgpu's mem_info_vram_total).
+    // "used" is only filled for privileged callers (CAP_PERFMON); 0 otherwise. Returns 0 when the query fails.
+    public static class XeQuery
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct DeviceQuery { public ulong Extensions; public uint Query; public uint Size; public ulong Data; public ulong Reserved0; public ulong Reserved1; }
+
+        [DllImport("libc", SetLastError = true)] static extern int open([MarshalAs(UnmanagedType.LPStr)] string path, int flags);
+        [DllImport("libc", SetLastError = true)] static extern int close(int fd);
+        [DllImport("libc", SetLastError = true)] static extern int ioctl(int fd, ulong request, ref DeviceQuery q);
+
+        // _IOWR('d', 0x40 + DRM_XE_DEVICE_QUERY, struct drm_xe_device_query): read|write, 40 bytes, type 'd', nr 0x40
+        const ulong IoctlDeviceQuery = (3UL << 30) | (40UL << 16) | (0x64UL << 8) | 0x40;
+        const uint QueryMemRegions = 1;
+        const int RegionSize = 88;          // struct drm_xe_mem_region
+        const int VramClass = 1;            // DRM_XE_MEM_REGION_CLASS_VRAM
+
+        public static long Vram(string renderNode, out long used)
+        {
+            used = 0;
+            if (!OperatingSystem.IsLinux() || string.IsNullOrEmpty(renderNode)) return 0;
+            int fd = -1;
+            try
+            {
+                fd = open(renderNode, 2 | 0x80000);   // O_RDWR | O_CLOEXEC
+                if (fd < 0) return 0;
+                var q = new DeviceQuery { Query = QueryMemRegions };
+                if (ioctl(fd, IoctlDeviceQuery, ref q) != 0 || q.Size < 8 || q.Size > 1 << 20) return 0;   // first call: the size
+                var buf = new byte[q.Size];
+                var h = GCHandle.Alloc(buf, GCHandleType.Pinned);
+                try
+                {
+                    q.Data = (ulong)h.AddrOfPinnedObject().ToInt64();
+                    if (ioctl(fd, IoctlDeviceQuery, ref q) != 0) return 0;
+                }
+                finally { h.Free(); }
+                return ParseRegions(buf, out used);
+            }
+            catch { return 0; }
+            finally { if (fd >= 0) try { close(fd); } catch { } }
+        }
+
+        // struct drm_xe_query_mem_regions: u32 count, u32 pad, then the regions (u16 class, u16 instance, u32 min page,
+        // u64 total_size, u64 used, ...). The VRAM regions summed (one per tile).
+        internal static long ParseRegions(byte[] buf, out long used)
+        {
+            used = 0;
+            if (buf == null || buf.Length < 8) return 0;
+            uint n = BitConverter.ToUInt32(buf, 0);
+            long total = 0;
+            for (int i = 0; i < n && 8 + (i + 1) * RegionSize <= buf.Length; i++)
+            {
+                int o = 8 + i * RegionSize;
+                if (BitConverter.ToUInt16(buf, o) != VramClass) continue;
+                total += (long)BitConverter.ToUInt64(buf, o + 8);
+                used += (long)BitConverter.ToUInt64(buf, o + 16);
+            }
+            return total;
         }
     }
 }
