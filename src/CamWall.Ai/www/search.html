@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamWall AI search</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .chip { border: 1px solid var(--line); border-radius: 14px; padding: 2px 10px; background: var(--card); cursor: pointer; font-size: 13px; }
+  .chip.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .chip .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; border: 1px solid #8888; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+  .res { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+  .res img { width: 100%; height: 190px; object-fit: contain; background: #111; cursor: pointer; }
+  .res .meta { padding: 6px 8px; font-size: 12px; color: var(--muted); }
+  .res .meta b { color: var(--fg); }
+  .res .acts { display: flex; gap: 6px; padding: 0 8px 8px; flex-wrap: wrap; }
+  .res .acts a, .res .acts button { font-size: 12px; padding: 2px 8px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #q { flex: 1; min-width: 260px; padding: 7px 10px; font-size: 15px; }
+  .note { color: var(--muted); font-size: 12px; }
+  .warn { background: #fff4d6; color: #5a4200; border: 1px solid #e8c766; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+  @media (prefers-color-scheme: dark) { .warn { background: #3a3010; color: #f3dc94; border-color: #7a6420; } }
+  .err { color: var(--high); }
+  .timeline { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 22px 110px; margin: 10px 0; }
+  .lane { position: relative; height: 34px; border-bottom: 1px dashed var(--line); }
+  .lane .name { position: absolute; left: -104px; top: 8px; width: 98px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lane .mark { position: absolute; top: 4px; width: 22px; height: 26px; margin-left: -11px; border-radius: 4px; border: 2px solid var(--accent); background-size: cover; background-position: center; cursor: pointer; }
+  .axis { position: absolute; left: 110px; right: 8px; bottom: 2px; height: 16px; font-size: 11px; color: var(--muted); }
+  .axis span { position: absolute; transform: translateX(-50%); }
+  dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); max-width: 900px; width: 92vw; }
+  dialog .strip { display: flex; gap: 8px; overflow-x: auto; }
+  dialog .strip img { height: 200px; border-radius: 4px; }
+  .facecol { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr); gap: 16px; }
+  @media (max-width: 900px) { .facecol { grid-template-columns: 1fr; } }
+  .profile { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 6px 0; background: var(--card); cursor: pointer; }
+  .profile.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .profile img { width: 48px; height: 48px; border-radius: 4px; margin-right: 4px; }
+  label.block { display: block; margin: 6px 0; }
+  label.block input, label.block select, label.block textarea { width: 100%; }
+  .possible { display: inline-block; background: var(--medium); color: #fff; border-radius: 10px; padding: 0 7px; font-size: 11px; }
+  nav a { padding: 6px 10px; color: var(--muted); text-decoration: none; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CamWall AI search</h1>
+  <nav>
+    <a href="/">Status</a>
+    <button data-tab="text" class="on">Search</button>
+    <button data-tab="face" id="faceTab" hidden>Face search</button>
+    <button data-tab="audit" id="auditTab" hidden>Audit</button>
+  </nav>
+  <span id="who"></span>
+</header>
+
+<section id="login" hidden>
+  <h2>Sign in</h2>
+  <p>Open search from CamWall or the NVR, or sign in with your CamWall account.</p>
+  <form id="loginForm">
+    <label>User <input name="user" autocomplete="username"></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+    <button>Sign in</button> <span id="loginMsg" class="err"></span>
+  </form>
+</section>
+
+<main id="app" hidden>
+  <p id="notReady" class="warn" hidden></p>
+
+  <section id="tab-text">
+    <form id="searchForm" class="bar">
+      <input id="q" placeholder="e.g. person in a white shirt with a backpack near the stage after 2pm" autocomplete="off">
+      <select id="cam"><option value="">All cameras</option></select>
+      <select id="dep"><option value="">Any deployment</option></select>
+      <label class="note">From <input id="from" type="datetime-local"></label>
+      <label class="note">To <input id="to" type="datetime-local"></label>
+      <button class="primary">Search</button>
+    </form>
+    <div class="chips" id="chipsLabel"></div>
+    <div class="chips" id="chipsUpper"></div>
+    <div class="chips" id="chipsLower"></div>
+    <div class="chips" id="chipsMore"></div>
+    <p id="parsed" class="note"></p>
+    <p id="limits" class="note"></p>
+    <div id="everywhere" hidden>
+      <h2 id="evTitle">Find this person everywhere</h2>
+      <p id="evNote" class="note"></p>
+      <div class="timeline" id="evTimeline"></div>
+      <div class="grid" id="evGrid"></div>
+      <p><button id="evClose">Close</button></p>
+    </div>
+    <div class="grid" id="results"></div>
+  </section>
+
+  <section id="tab-face" hidden>
+    <div class="facecol">
+      <div>
+        <h2>Face profiles</h2>
+        <p class="note">A face profile is one person: one or more photos. Photos are not kept: only each photo's face embedding and a small face
+          thumbnail, encrypted, deleted 48 hours after the profile was made.</p>
+        <div id="profiles"></div>
+        <h3 id="newTitle">New face profile</h3>
+        <form id="profileForm">
+          <div id="newFields">
+            <label class="block">Label (who the person is, e.g. "Missing child, 7, blue shirt") <input id="pLabel" maxlength="80"></label>
+            <label class="block">Purpose <input id="pPurpose" maxlength="200"></label>
+          </div>
+          <label class="block">Photo <input id="pPhoto" type="file" accept="image/*"></label>
+          <div id="facePick" class="canvasWrap" hidden><img id="pickImg" alt=""><canvas id="pickCanvas"></canvas></div>
+          <p><button class="primary" id="pSave">Make the profile</button> <button type="button" id="pNew" hidden>New profile instead</button></p>
+          <p id="pMsg" class="note"></p>
+        </form>
+      </div>
+      <div>
+        <h2>Search the recordings</h2>
+        <div id="faceDep" class="note"></div>
+        <div id="lawWarn" class="warn" hidden></div>
+        <label class="block">Mode
+          <select id="fMode">
+            <option value="single">Single lookup: separate possible sightings, no timeline</option>
+            <option value="tracking">Tracking search: every sighting over cameras and time</option>
+          </select></label>
+        <div id="basisBox" hidden>
+          <label class="block">Basis
+            <select id="fBasis">
+              <option value="">Choose...</option>
+              <option value="warrant">Warrant</option>
+              <option value="exigent">Exigent circumstances</option>
+              <option value="court_order">Court order (locate a missing person or identify a deceased person)</option>
+            </select></label>
+          <label class="block">Reference (warrant, court order, or incident number) <input id="fRef" maxlength="120"></label>
+        </div>
+        <p><button class="primary" id="fGo">Search</button> <span id="fMsg" class="note"></span></p>
+        <div id="fTimeline" class="timeline" hidden></div>
+        <div class="grid" id="fResults"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-audit" hidden>
+    <h2>Search audit</h2>
+    <p class="note">Every search, face mode change, refusal and opened face result, kept here and copied to the NVR's audit log.</p>
+    <table><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th><th>NVR</th></tr></thead><tbody id="auditRows"></tbody></table>
+  </section>
+</main>
+
+<dialog id="trackDlg">
+  <h3 id="tdTitle"></h3>
+  <p id="tdMeta" class="note"></p>
+  <div class="strip" id="tdStrip"></div>
+  <p><button id="tdClose">Close</button></p>
+</dialog>
+
+<script src="/search.js"></script>
+</body>
+</html>

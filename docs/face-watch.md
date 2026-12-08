@@ -165,6 +165,15 @@ When an NVR is paired, the rows are copied to the NVR's audit log (signed `POST 
    - faces compared
    - matches
 
+## More than one photo
+
+A watch is a face profile: one person, one photo to start. More photos of the same person (another angle, with and
+without glasses, an older photo) can be added while the watch is active: `POST /api/svc/watch/<id>/photo` with the photo
+(up to 10 per watch; CamWall's watch page sends them). Each goes through the same quality gate; only its embedding and a
+face thumbnail are kept, encrypted, and they are deleted when the watch ends. A face is compared with every photo and the
+best score counts; the alert says which photo matched (`matchedPhoto`). The same profile idea is used by face search in
+recordings ([Search](search.md#face-search-in-recordings)), whose profiles are deleted after 48 hours.
+
 ## Models
 
 | File | What | Source | Licence |

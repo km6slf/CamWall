@@ -21,6 +21,9 @@
 //                                          times in this host's UTC ms, span capped at 2 minutes
 //   POST /api/svc/relays                   the NVR pushes its relay list (same shape as its GET /api/svc/relays)
 //   /api/svc/watch...                      live face watch, from CamWall for users with face_search (FaceWatch.cs)
+//   POST /api/svc/retention                from the NVR: delete search data for deleted recordings (Search.cs)
+// Search (Search.cs, FaceSearch.cs): /search.html, /search.js, /api/search... - text, attribute, find-everywhere and face
+//   search in recordings.
 // Face watch on the AI's own page (admins): GET /api/facewatch (settings, face watch cameras, decoders);
 //   POST /api/facewatch {camera, on} marks a face watch camera, {threshold, government} changes the site settings.
 // Language model (Narrator.cs, Llm.cs): /api/llm... - AI descriptions of Medium/High events and periodic summaries from
@@ -47,6 +50,7 @@ namespace CamWall.Ai
         public Scheduler Scheduler;
         public EventHub Events;
         public WatchService Watch;
+        public SearchService Search;   // Search.cs
         public BoxHistory Boxes;
         public Narrator Llm;
         public readonly DetectionBus Bus = new DetectionBus();
@@ -106,6 +110,8 @@ namespace CamWall.Ai
             a.Llm = new Narrator(a);
             a.Events.OnPublished = a.Llm.OnEvent;
             a.Llm.Start();
+            a.Search = new SearchService(a, a.config);
+            a.Search.Start();   // before the face watch: it keeps a watch's additional photos in the search tables
             a.Watch = new WatchService(a);
             a.Watch.Start();
             foreach (var c in a.Db.LoadCameras()) { string id = AddonServer.Str(c, "id"); if (id != null) a.cams[id] = c; }
@@ -435,8 +441,10 @@ namespace CamWall.Ai
                     if (caller.Kind == "nvr") ApplyRelays(nvrRelays, S.Parse(body)); else if (caller.Kind == "camwall") ApplyRelays(cwRelays, S.Parse(body));
                     S.Json200(ctx, AddonServer.Ok()); return true;
                 case "retention":
-                    // TODO(search milestone): delete crops and embeddings for the NVR's deleted recordings. Nothing is stored yet.
-                    S.Json200(ctx, AddonServer.Ok()); return true;
+                    {
+                        var r = Search.Retention(caller, S.Parse(body));
+                        S.WriteJson(ctx, r.ContainsKey("ok") && r["ok"] is bool && (bool)r["ok"] ? 200 : 400, r); return true;
+                    }
             }
             return false;
         }
@@ -449,12 +457,14 @@ namespace CamWall.Ai
             if (path == "/style.css") { SendFile(ctx, "style.css", "text/css; charset=utf-8"); return true; }
             if (path == "/llm.js") { SendFile(ctx, "llm.js", "text/javascript; charset=utf-8"); return true; }
             if (path == "/api/status") { S.Json200(ctx, PublicStatus()); return true; }
+            if (Search.Page(ctx, SendFile)) return true;
             if (!path.StartsWith("/api/")) return false;
             var s = Who(ctx);
             if (s == null) { S.WriteJson(ctx, 401, AddonServer.Err("Sign in, or open CamWall AI from CamWall.")); return true; }
             string cam = ctx.Request.QueryString["cam"];
             bool post = ctx.Request.HttpMethod == "POST";
             if (path == "/api/llm" || path.StartsWith("/api/llm/")) return Llm.Route(ctx, s, path, post);
+            if (path == "/api/search" || path.StartsWith("/api/search/")) return Search.Route(ctx, s, path, post);
             switch (path)
             {
                 case "/api/whoami": S.Json200(ctx, new Dictionary<string, object> { { "ok", true }, { "user", s.User }, { "role", s.Role }, { "canEdit", s.Can("manage_analysis") }, { "admin", s.Admin } }); return true;
@@ -624,6 +634,7 @@ namespace CamWall.Ai
             hw["faceModels"] = Watch.ModelNote;
             if (Poses != null) hw["pose"] = Poses.Status();
             delivery["boxHistory"] = Boxes.Status();
+            hw["search"] = Search.Status();
             var faceCams = new List<string>(Watch.FaceCameras());
             return new Dictionary<string, object> {
                 { "ok", true }, { "status", PublicStatus() }, { "hardware", hw }, { "faceWatchCameras", faceCams }, { "cameras", camList }, { "peers", peers }, { "delivery", delivery },
@@ -649,6 +660,7 @@ namespace CamWall.Ai
             Events.Stop();
             Llm.Stop();
             Watch.Stop();
+            Search.Stop();
             Boxes.Stop();
             if (Poses != null) Poses.Dispose();   // before the detector: it may share the MemryX module
             if (Backend != null) try { Backend.Dispose(); } catch { }

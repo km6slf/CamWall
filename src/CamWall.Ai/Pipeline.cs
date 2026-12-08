@@ -1,4 +1,4 @@
-// CamWall AI - one camera's analysis: source -> decode -> motion gate -> detector queue -> tracker -> rules -> events.
+﻿// CamWall AI - one camera's analysis: source -> decode -> motion gate -> detector queue -> tracker -> rules -> events.
 //
 // Each camera is analysed once, from the best source available, re-picked automatically:
 //   1. "nvr"      the NVR's relay of the camera (variant "source" preferred), while the NVR records it and has
@@ -156,6 +156,7 @@ namespace CamWall.Ai
             src = null;
             lock (stateLock) tracker.Flush();
             if (host.Poses != null) host.Poses.CameraGone(Id);
+            if (host.Search != null) host.Search.CameraGone(Id);
         }
 
         // ---- frames (decoder thread)
@@ -183,6 +184,7 @@ namespace CamWall.Ai
                 var tracks = tracker.Update(dets, utc);
                 foreach (var t in tracks) if (!trackStart.ContainsKey(t.Id)) trackStart[t.Id] = t.StartUtc;
                 if (poseAny && host.Poses != null && host.Poses.Available) host.Poses.Offer(Id, frame, w, h, utc, tracks, poseEveryFrame, rules.Aspect);
+                if (host.Search != null && Profile != null) host.Search.Offer(Id, frame, w, h, utc, tracks, Profile.Zones, TrackKey);   // search crops (Search.cs)
                 var hits = rules.Evaluate(tracks, utc, builder.HighOpen);
                 evs = builder.Process(hits, utc, Profile.Profile, Tier, TrackKey);
                 lastDets = dets; lastTracks = tracks;
@@ -263,6 +265,7 @@ namespace CamWall.Ai
         }
 
         string TrackKey(int id) { long s; trackStart.TryGetValue(id, out s); return Id + ":" + s + ":" + id; }
+        public string TrackKeyOf(int id) { lock (stateLock) return TrackKey(id); }
 
         void TrackDone(Track t)
         {
@@ -271,6 +274,7 @@ namespace CamWall.Ai
             if (t.Hits >= 3)
                 try { host.Db.SaveTrack(TrackKey(t.Id), Id, t.Label, t.StartUtc, t.LastSeenUtc, t.ZonesVisited, Math.Round(t.PeakSpeedBh, 2), null); }
                 catch (Exception e) { host.Log("track save: " + e.Message); }
+            if (host.Search != null) host.Search.TrackDone(Id, t, TrackKey(t.Id));
             trackStart.Remove(t.Id);
         }
 

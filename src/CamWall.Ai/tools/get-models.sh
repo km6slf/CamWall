@@ -1,16 +1,21 @@
 #!/bin/sh
 # Downloads the CamWall AI models into src/CamWall.Ai/models (or the folder given), from their official releases.
-#   tools/get-models.sh [--memryx] [dest]
+#   tools/get-models.sh [--memryx] [--no-search] [dest]
 # YOLOX-S: Apache-2.0, Megvii (https://github.com/Megvii-BaseDetection/YOLOX). See models/README.md.
 # Face watch: YuNet (MIT) and SFace (Apache-2.0) from the OpenCV Zoo (https://github.com/opencv/opencv_zoo).
 # Body pose: RTMPose-S (Apache-2.0, OpenMMLab MMPose, https://github.com/open-mmlab/mmpose), from OpenMMLab's ONNX zip.
+# Search: SigLIP base-patch16-224 (Apache-2.0, Google; int8 ONNX export by Xenova, pinned revision) for text and
+# attribute search, and Intel Open Model Zoo person-reidentification-retail-0277 (Apache-2.0 by Intel's designation; Intel
+# does not disclose its training data) for find-everywhere, converted from Intel's OpenVINO IR to ONNX by
+# omz-reid-to-onnx.py (needs python3 with numpy and onnx: pip install numpy onnx; skipped with a warning otherwise).
+# --no-search skips both.
 # --memryx also fetches the prebuilt MemryX MX3 DFPs (yolox_s.dfp + _pre/_post.onnx, and yolox_s_rtmpose_s.dfp +
 # rtmpose_s_post.onnx for pose on the module) into models/memryx/, from a CamWall
 # GitHub release asset. That release is TO BE PUBLISHED: until then the default URL is a placeholder and --memryx only
 # says so; compile the DFP yourself as models/README.md describes, or set CAMWALL_MX_MODELS_URL to the release base URL.
 set -eu
-MEMRYX=0
-if [ "${1:-}" = "--memryx" ]; then MEMRYX=1; shift; fi
+MEMRYX=0; SEARCH=1
+while [ $# -gt 0 ]; do case "$1" in --memryx) MEMRYX=1; shift;; --no-search) SEARCH=0; shift;; *) break;; esac; done
 DEST=${1:-"$(dirname "$0")/../models"}
 mkdir -p "$DEST"
 
@@ -50,6 +55,27 @@ else
   rm -f "$DEST/rtmpose_s.zip.part"
   if [ "$(sha "$DEST/rtmpose_s.onnx.part")" != 9aeb635b83f86aea45cf45d85798f7eba1a162de8e0d721c44e54fe5eebaf47d ]; then rm -f "$DEST/rtmpose_s.onnx.part"; echo "rtmpose_s.onnx: checksum mismatch" >&2; exit 1; fi
   mv -f "$DEST/rtmpose_s.onnx.part" "$DEST/rtmpose_s.onnx"
+fi
+if [ "$SEARCH" = 1 ]; then
+  SIGLIP=https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239
+  OMZ=https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0277/FP32
+  get siglip_vision.onnx "$SIGLIP/onnx/vision_model_quantized.onnx" ef14a954f3d57e1806666432bd9785004c1dc27100aa260eee0cb0f10a5de058
+  get siglip_text.onnx "$SIGLIP/onnx/text_model_quantized.onnx" ad0329b1f35acc66d8953ff2559ce358da8eb0a7011794cf951523d63a4dbce2
+  get siglip_tokenizer.json "$SIGLIP/tokenizer.json" 4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08
+  get LICENSE-SigLIP.txt https://www.apache.org/licenses/LICENSE-2.0.txt ""
+  get omz/person-reidentification-retail-0277.xml "$OMZ/person-reidentification-retail-0277.xml" 5adcc4ff114737479ee16c1a7f525a7e8e1487d86c7ee7a1b50fcd68ee71f596
+  get omz/person-reidentification-retail-0277.bin "$OMZ/person-reidentification-retail-0277.bin" 1968d1f91878813b632441c65c9d9147010d225828ae6acdbda364a2e3337315
+  get LICENSE-OpenModelZoo.txt https://raw.githubusercontent.com/openvinotoolkit/open_model_zoo/master/LICENSE ""
+  # Intel publishes the re-identification model as OpenVINO IR: convert it to ONNX (exact; checked against OpenVINO).
+  REID="$DEST/person-reidentification-retail-0277.onnx"; REID_SHA=6f51cb819b4f99e5e12985bcbdf953af5c3c9beccce8e75d636a19ffa6e0166e
+  if [ -f "$REID" ] && [ "$(sha "$REID")" = "$REID_SHA" ]; then echo "person-reidentification-retail-0277.onnx: already here"
+  elif command -v python3 >/dev/null && python3 -c "import numpy, onnx" 2>/dev/null; then
+    python3 -I "$(dirname "$0")/omz-reid-to-onnx.py" "$DEST/omz/person-reidentification-retail-0277.xml" "$DEST/omz/person-reidentification-retail-0277.bin" "$REID.part"
+    if [ "$(sha "$REID.part")" != "$REID_SHA" ]; then echo "person-reidentification-retail-0277.onnx: converted from the checked IR, but its bytes differ from the reference build (another onnx version?). Keeping it." >&2; fi
+    mv -f "$REID.part" "$REID"
+  else
+    echo "person-reidentification-retail-0277.onnx: needs python3 with numpy and onnx (pip install numpy onnx) to convert Intel's IR. Without it, find-everywhere compares SigLIP embeddings and colours." >&2
+  fi
 fi
 if [ "$MEMRYX" = 1 ]; then
   if [ "$MX_URL" = "$MX_PLACEHOLDER" ]; then

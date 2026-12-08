@@ -4,6 +4,35 @@
 
 Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
+- **CamWall AI: search** ([docs/search.md](docs/search.md)), on the AI's new Search page (also opened from the NVR with
+  `/search.html?deployment=<id>&camera=<id>`), for users with *view recordings*:
+  - 2-3 JPEG crops per tracked person or vehicle (at most 8 a frame and camera, fewer when the detector is overloaded),
+    never from mask or door zones, each with a SigLIP embedding (Apache-2.0, int8 ONNX) and clothing attributes
+    (upper and lower colour, hat, bag) from colour histograms (body regions from the pose when there is one) and
+    zero-shot SigLIP prompts.
+  - Text and attribute search: time words ("yesterday after 2pm", "last 30 minutes"), camera and zone names, colours,
+    garments, hat and bag are understood; the rest ranks by SigLIP similarity. Results are grouped by track: the best
+    crop, camera, time and a link to the clip on the NVR. Attribute chips, camera, deployment and time pickers.
+  - **Find this person everywhere**: a timeline of possible sightings across the deployment's cameras, only where the
+    NVR deployment allows re-identification. Re-identification model: Intel Open Model Zoo
+    person-reidentification-retail-0277 (Apache-2.0 by Intel's designation; Intel does not disclose its training
+    data), converted from OpenVINO IR to ONNX by `tools/get-models`; pluggable (`"reidModel"`).
+  - **Face search in recordings**, for users with *face search* (never viewers): while a deployment has face search on,
+    up to 3 faces per track (YuNet + SFace quality gate) are stored encrypted. Face profiles hold one or more photos of a
+    person (only embeddings and thumbnails are kept, deleted after 48 hours); the best score across a profile's photos
+    counts and each result says which photo matched. **Single lookup** (separate possible sightings) and **Tracking
+    search** (timeline). Washington (RCW 43.386) deployments: tracking needs the deployment's tracking mode and a basis
+    (warrant, exigent circumstances, court order) with a reference, and is refused for a government deployment with no
+    recorded basis. Other jurisdictions: both modes once the admin has acknowledged on the NVR that local law may
+    prohibit face recognition, always with a warning. Every search, refusal, mode change and opened result is audited
+    here and on the NVR.
+  - Retention: without an NVR, crops, tracks and faces are kept 24 hours; with one, until the NVR's
+    `POST /api/svc/retention` deletes them with the recordings (backstop `searchKeepDays`, 31).
+  - Contracts with the NVR: `GET /api/svc/deployment-policy` (called by the AI, cached a minute), `POST
+    /api/svc/retention` (served by the AI), `POST /api/svc/audit` (one entry per call).
+- **Face watch**: a watch can hold more photos of the same person (`POST /api/svc/watch/<id>/photo`, up to 10); matches
+  take the best score across them and alerts say which photo matched.
+
 - **Face watch** ("Watch for a person", [docs/face-watch.md](docs/face-watch.md)), for users with *face search*:
   - Start a watch from a photo, or from a face picked out of a camera's picture, with a label, purpose and basis.
     CamWall passes the photo to CamWall AI and doesn't keep it.

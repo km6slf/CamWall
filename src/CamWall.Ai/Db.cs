@@ -1,4 +1,4 @@
-// CamWall AI - ai.db: SQLite in WAL mode. All times are UTC milliseconds.
+﻿// CamWall AI - ai.db: SQLite in WAL mode. All times are UTC milliseconds.
 //
 //   cameras     cached from CamWall (the full camera record, logins included, is stored encrypted in `data`)
 //   accounts    cached from CamWall for direct sign-in while CamWall is away
@@ -353,13 +353,15 @@ CREATE INDEX IF NOT EXISTS box_history_end ON box_history(end_utc);
 
         public int PruneBoxes(long beforeUtc) { return Exec("DELETE FROM box_history WHERE end_utc < $b", "$b", beforeUtc); }
 
-        // Events and tracks are kept 24 hours here. Events not yet delivered to a paired NVR are kept up to 7 days.
+        // Events and tracks are kept 24 hours here (with an NVR, tracks with search crops: see Search.cs). Events not yet delivered to a paired NVR are kept up to 7 days.
         public void Prune(bool nvrPaired)
         {
             long day = Crypto.NowMs() - 24L * 3600 * 1000, week = Crypto.NowMs() - 7L * 24 * 3600 * 1000;
             if (nvrPaired) Exec("DELETE FROM events WHERE (start_utc < $d AND nvr_sent=1) OR start_utc < $w", "$d", day, "$w", week);
             else Exec("DELETE FROM events WHERE start_utc < $d", "$d", day);
-            Exec("DELETE FROM tracks WHERE end_utc < $d", "$d", day);
+            // with an NVR, tracks that have search crops follow the search retention instead (Search.cs)
+            if (nvrPaired) Exec("DELETE FROM tracks WHERE end_utc < $d AND NOT EXISTS (SELECT 1 FROM crops c WHERE c.track_id = tracks.id)", "$d", day);
+            else Exec("DELETE FROM tracks WHERE end_utc < $d", "$d", day);
             Exec("DELETE FROM ai_summaries WHERE end_utc < $w", "$w", week);
         }
 
