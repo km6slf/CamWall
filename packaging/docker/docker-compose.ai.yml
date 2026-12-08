@@ -1,23 +1,29 @@
 # CamWall AI with Docker Compose (save this file anywhere, then:  docker compose -f docker-compose.ai.yml up -d)
-# Host networking so CamWall and the NVR reach it on 8090 and it reaches cameras and relays.
+# Builds the image from source on the 2.2 development branch, models included (no .NET needed on the host). Once
+# 2.2 is released, use the release instead: context https://github.com/km6slf/CamWall.git#main:packaging/docker,
+# dockerfile Dockerfile.ai. Host networking so CamWall and the NVR reach it on 8090 and it reaches cameras and relays.
 services:
   camwall-ai:
     build:
-      context: https://github.com/km6slf/CamWall.git#main:packaging/docker
-      dockerfile: Dockerfile.ai
-      args:
-        VERSION: "1.0.0"
+      context: https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+      dockerfile: packaging/docker/Dockerfile.ai.src
     image: camwall-ai
     container_name: camwall-ai
     network_mode: host
     restart: unless-stopped
     volumes:
       - camwall-ai-data:/var/lib/camwall-ai
-      # MemryX shared mode through the host's mxa_manager socket folder
-      - /run/mxa_manager:/run/mxa_manager
-    devices:
-      - /dev/memx0:/dev/memx0
-      # VA-API decoding on Intel/AMD: uncomment
-      # - /dev/dri:/dev/dri
+      # times in the AI's pages follow the host's time zone
+      - /etc/localtime:/etc/localtime:ro
+      # MemryX MX3 (the host runs MemryX's driver and mxa_manager): uncomment this line and the devices below
+      # - /run/mxa_manager:/run/mxa_manager
+    # environment:
+    #   TZ: America/Los_Angeles      # or set the time zone by name
+    # devices:
+    #   - /dev/memx0:/dev/memx0      # MemryX MX3
+    #   - /dev/dri:/dev/dri          # VA-API decoding on Intel/AMD (with group_add below)
+    # group_add:                     # the host's render and video group IDs (getent group render video)
+    #   - "993"
+    #   - "44"
 volumes:
   camwall-ai-data:

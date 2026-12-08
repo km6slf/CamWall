@@ -41,5 +41,8 @@ firewall open
 
 systemctl daemon-reload
 systemctl enable --now camwall-ai
-echo "CamWall AI is running on port 8090. Pair it from CamWall: Settings > Add-ons."
+port=$(cat "/var/lib/camwall-ai/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
+port=${port:-8090}
+echo "CamWall AI is running on port $port. Pair it from CamWall: Settings > Add-ons."
+echo "If another program holds port $port, CamWall AI uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall-ai' shows which."
 command -v ffmpeg >/dev/null || echo "Install ffmpeg 6 or later (e.g. 'apt install ffmpeg'): CamWall AI needs it to decode video."

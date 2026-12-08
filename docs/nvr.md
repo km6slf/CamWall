@@ -18,7 +18,8 @@ You manage cameras and users in CamWall. The NVR gets the camera list and a copy
 | Docker | `packaging/docker/docker-compose.nvr.yml` | container `camwall-nvr`, host networking |
 
 After installing, open `http://localhost:8089/` on the NVR computer. It shows a pairing code. In CamWall, open
-**Settings > Add-ons**, find the NVR (or type its address) and enter the code. Then turn on **Record with NVR**
+**Settings > Add-ons**, find the NVR (or type its address) and enter the code. Without a screen (Docker, a server),
+`CamWallNVR --pair-code` prints the code ([Add-ons](addons.md#pairing)). Then turn on **Record with NVR**
 for each camera in CamWall.
 
 Data lives in `%ProgramData%\CamWallNVR` (Windows), `/var/lib/camwall-nvr` (Linux) or
@@ -28,7 +29,8 @@ access to that folder.
 
 ## Requirements
 
-- **ffmpeg 6 or later.** The Windows installer can install it with winget. The .deb recommends the `ffmpeg`
+- **ffmpeg 5.1 or later** (Debian 12 has 5.1, Ubuntu 24.04 has 6.1). Older versions, such as Debian 11's 4.3, are
+  not tested. The Windows installer can install it with winget. The .deb recommends the `ffmpeg`
   package. On other systems, install it yourself or set `"ffmpeg"` in `config.json`. The NVR also looks for an
   `ffmpeg` next to its program.
 - **A video encoder.** The NVR always compresses. At startup it tests every encoder (a short 1080p30 encode) and

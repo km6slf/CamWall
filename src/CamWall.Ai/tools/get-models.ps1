@@ -16,6 +16,8 @@ param([string]$Dest = (Join-Path $PSScriptRoot "..\models"), [switch]$MemryX, [s
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 New-Item -ItemType Directory -Force $Dest | Out-Null
+# On an error, remove half-downloaded files (*.part) so the next run starts clean.
+trap { Get-ChildItem -Path $Dest -Recurse -Filter *.part -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue; break }
 
 # Placeholder: the release that will carry the DFP (compiled with MemryX SDK 2.0.1, DFP v6.1, 4 chips). To be published.
 $MemryXPlaceholder = "https://github.com/OWNER/CamWall/releases/download/models-memryx-2.0.1"

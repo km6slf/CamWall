@@ -1,13 +1,12 @@
 # CamWall NVR with Docker Compose (save this file anywhere, then:  docker compose -f docker-compose.nvr.yml up -d)
-# Builds the image from the CamWall NVR release on GitHub. Host networking so CamWall reaches it on 8089 and it
-# reaches the cameras.
+# Builds the image from source on the 2.2 development branch (no .NET needed on the host). Once 2.2 is released,
+# use the release instead: context https://github.com/km6slf/CamWall.git#main:packaging/docker, dockerfile
+# Dockerfile.nvr. Host networking so CamWall reaches it on 8089 and it reaches the cameras.
 services:
   camwall-nvr:
     build:
-      context: https://github.com/km6slf/CamWall.git#main:packaging/docker
-      dockerfile: Dockerfile.nvr
-      args:
-        VERSION: "0.1.0"
+      context: https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+      dockerfile: packaging/docker/Dockerfile.nvr.src
     image: camwall-nvr
     container_name: camwall-nvr
     network_mode: host
@@ -15,8 +14,16 @@ services:
     stop_grace_period: 20s
     volumes:
       - camwall-nvr-data:/var/lib/camwall-nvr
-    # GPU video encoding on Intel/AMD (VA-API / QSV): uncomment
+      # times in the NVR's pages and stamps follow the host's time zone
+      - /etc/localtime:/etc/localtime:ro
+    # environment:
+    #   TZ: America/Los_Angeles      # or set the time zone by name
+    # GPU video encoding on Intel/AMD (VA-API / QSV): uncomment, and set the host's render and video group IDs
+    # (getent group render video). NVIDIA: use "gpus: all" with the NVIDIA Container Toolkit instead.
     # devices:
     #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "993"      # render
+    #   - "44"       # video
 volumes:
   camwall-nvr-data:

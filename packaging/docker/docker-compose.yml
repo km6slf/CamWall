@@ -1,20 +1,31 @@
 # CamWall with Docker Compose (save this file anywhere, then:  docker compose up -d)
 # Builds the image from the CamWall release on GitHub. Host networking lets CamWall find cameras (ONVIF,
 # AREDN node) and announce camwall.local.
+# Before 2.2 is released, build 2.2 from source instead (the add-ons need it):
+#   context: https://github.com/km6slf/CamWall.git#camwall-2.2-addons    dockerfile: packaging/docker/Dockerfile.src
+# and leave out args.
 services:
   camwall:
     build:
       context: https://github.com/km6slf/CamWall.git#main:packaging/docker
       args:
-        VERSION: "2.1.0"
+        VERSION: "2.2.0"
     image: camwall
     container_name: camwall
     network_mode: host
     restart: unless-stopped
     volumes:
       - camwall-data:/var/lib/camwall
-    # GPU video encoding on Intel/AMD (VA-API): uncomment
+      # snapshot stamps and pages follow the host's time zone
+      - /etc/localtime:/etc/localtime:ro
+    # environment:
+    #   TZ: America/Los_Angeles      # or set the time zone by name
+    # GPU video encoding on Intel/AMD (VA-API): uncomment, and set the host's render and video group IDs
+    # (getent group render video). NVIDIA: use "gpus: all" with the NVIDIA Container Toolkit instead.
     # devices:
     #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "993"      # render
+    #   - "44"       # video
 volumes:
   camwall-data:

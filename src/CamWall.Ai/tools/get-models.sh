@@ -7,7 +7,9 @@
 # Search: SigLIP base-patch16-224 (Apache-2.0, Google; int8 ONNX export by Xenova, pinned revision) for text and
 # attribute search, and Intel Open Model Zoo person-reidentification-retail-0277 (Apache-2.0 by Intel's designation; Intel
 # does not disclose its training data) for find-everywhere, converted from Intel's OpenVINO IR to ONNX by
-# omz-reid-to-onnx.py (needs python3 with numpy and onnx: pip install numpy onnx; skipped with a warning otherwise).
+# omz-reid-to-onnx.py (needs python3 with numpy and onnx; skipped with a warning otherwise).
+# Needs curl and unzip. Debian/Ubuntu: sudo apt install curl unzip python3-numpy python3-onnx (pip refuses to install
+# into the system Python there); elsewhere, numpy and onnx can come from a venv (see docs/building.md).
 # --no-search skips both.
 # --memryx also fetches the prebuilt MemryX MX3 DFPs (yolox_s.dfp + _pre/_post.onnx, and yolox_s_rtmpose_s.dfp +
 # rtmpose_s_post.onnx for pose on the module) into models/memryx/, from a CamWall
@@ -17,7 +19,18 @@ set -eu
 MEMRYX=0; SEARCH=1
 while [ $# -gt 0 ]; do case "$1" in --memryx) MEMRYX=1; shift;; --no-search) SEARCH=0; shift;; *) break;; esac; done
 DEST=${1:-"$(dirname "$0")/../models"}
+missing=""
+for t in curl unzip; do command -v "$t" >/dev/null || missing="$missing $t"; done
+if [ -n "$missing" ]; then
+  echo "get-models.sh needs:$missing. Debian/Ubuntu: sudo apt install curl unzip python3-numpy python3-onnx" >&2
+  exit 1
+fi
 mkdir -p "$DEST"
+# On failure or Ctrl+C, remove half-downloaded files (*.part) so the next run starts clean.
+cleanup() { find "$DEST" -name '*.part' -type f -exec rm -f {} + 2>/dev/null || true; }
+trap 'status=$?; [ "$status" = 0 ] || cleanup; exit "$status"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Placeholder: the release that will carry the DFP (compiled with MemryX SDK 2.0.1, DFP v6.1, 4 chips). To be published.
 MX_PLACEHOLDER=https://github.com/OWNER/CamWall/releases/download/models-memryx-2.0.1
@@ -74,7 +87,7 @@ if [ "$SEARCH" = 1 ]; then
     if [ "$(sha "$REID.part")" != "$REID_SHA" ]; then echo "person-reidentification-retail-0277.onnx: converted from the checked IR, but its bytes differ from the reference build (another onnx version?). Keeping it." >&2; fi
     mv -f "$REID.part" "$REID"
   else
-    echo "person-reidentification-retail-0277.onnx: needs python3 with numpy and onnx (pip install numpy onnx) to convert Intel's IR. Without it, find-everywhere compares SigLIP embeddings and colours." >&2
+    echo "person-reidentification-retail-0277.onnx: needs python3 with numpy and onnx to convert Intel's IR (Debian/Ubuntu: sudo apt install python3-numpy python3-onnx; elsewhere a venv, see docs/building.md). Without it, find-everywhere compares SigLIP embeddings and colours." >&2
   fi
 fi
 if [ "$MEMRYX" = 1 ]; then

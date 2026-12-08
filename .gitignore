@@ -27,3 +27,8 @@ src/CamWall.Ai/models/LICENSE-OpenModelZoo.txt
 *.crt
 *.pem
 *.pfx
+
+# tools/sim-cameras: your own clips and the copied font stay local
+tools/sim-cameras/clips/
+tools/sim-cameras/font.ttf
+tools/sim-cameras/*.exe

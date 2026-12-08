@@ -1,0 +1,35 @@
+# CamWall container image built from source: no .NET needed on the host. The context is the whole repository:
+#   docker build -f packaging/docker/Dockerfile.src -t camwall https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+#   (or from a clone, in the repo root:  docker build -f packaging/docker/Dockerfile.src -t camwall .)
+#   docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
+# The image is the same as Dockerfile.local's. Use #main instead of #camwall-2.2-addons once 2.2 is released.
+
+# ---- build (on the build machine's own architecture; dotnet cross-builds for ARM64)
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG TARGETARCH
+WORKDIR /src
+COPY . .
+RUN arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
+ && dotnet publish src/CamWall/CamWall.csproj -c Release -r "linux-$arch" -o /out -nologo -v q \
+ && rm -rf /out/tools/windows
+
+# ---- runtime
+FROM debian:trixie-slim
+RUN set -eu \
+ && apt-get update \
+ && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 \
+      fonts-dejavu-core tzdata libcap2-bin \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --home-dir /var/lib/camwall --shell /usr/sbin/nologin camwall \
+ && mkdir -p /var/lib/camwall && chown camwall:camwall /var/lib/camwall
+COPY --from=build /out/ /opt/camwall/
+# lets the time server use UDP 123 (and the web server a port below 1024) without running as root
+RUN setcap cap_net_bind_service=+ep /opt/camwall/CamWall
+ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall/.net \
+    CAMWALL_HOME=/var/lib/camwall \
+    NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
+USER camwall
+VOLUME /var/lib/camwall
+EXPOSE 8088
+ENTRYPOINT ["/opt/camwall/CamWall"]

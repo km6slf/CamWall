@@ -2,12 +2,18 @@
 #   docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker
 #   docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
 # Another release:  --build-arg VERSION=2.1.0      From your own build (dist/linux-*): use Dockerfile.local
-FROM debian:bookworm-slim
-ARG VERSION=2.1.0
+# From source, no .NET needed on the host (e.g. before a release): use Dockerfile.src
+# VERSION follows <Version> in src/CamWall/CamWall.csproj.
+# GPU encoding: Intel/AMD add --device /dev/dri --group-add <render GID> --group-add <video GID>; NVIDIA add --gpus all
+# (with the NVIDIA container toolkit). Debian trixie: older Mesa can't start current AMD (and some Intel) GPUs.
+FROM debian:trixie-slim
+ARG VERSION=2.2.0
 ARG TARGETARCH
 RUN set -eu \
  && apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates libssl3 zlib1g libstdc++6 fonts-dejavu-core curl libcap2-bin \
+ && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 \
+      fonts-dejavu-core tzdata curl libcap2-bin \
  && arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
  && curl -fsSL "https://github.com/km6slf/CamWall/releases/download/v${VERSION}/camwall-${VERSION}-linux-${arch}.tar.gz" | tar -xz -C /tmp \
  && mv "/tmp/camwall-${VERSION}-linux-${arch}/app" /opt/camwall \
@@ -17,7 +23,8 @@ RUN set -eu \
  && useradd --system --home-dir /var/lib/camwall --shell /usr/sbin/nologin camwall \
  && mkdir -p /var/lib/camwall && chown camwall:camwall /var/lib/camwall
 ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall/.net \
-    CAMWALL_HOME=/var/lib/camwall
+    CAMWALL_HOME=/var/lib/camwall \
+    NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
 USER camwall
 VOLUME /var/lib/camwall
 EXPOSE 8088
