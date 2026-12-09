@@ -1,10 +1,14 @@
 # CamWall container image from your own build. Build the Linux app first (packaging/linux/build.sh, or
 # dotnet publish -r linux-x64 -o dist/linux-x64), then from the repo root:
 #   docker build -f packaging/docker/Dockerfile.local --build-arg ARCH=x64 -t camwall .
-FROM debian:bookworm-slim
+# No .NET on the host: Dockerfile.src builds from source in the .NET SDK image.
+FROM debian:trixie-slim
 ARG ARCH=x64
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates libssl3 zlib1g libstdc++6 fonts-dejavu-core libcap2-bin \
+RUN set -eu \
+ && apt-get update \
+ && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 \
+      fonts-dejavu-core tzdata libcap2-bin \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home-dir /var/lib/camwall --shell /usr/sbin/nologin camwall \
  && mkdir -p /var/lib/camwall && chown camwall:camwall /var/lib/camwall
@@ -12,7 +16,8 @@ COPY dist/linux-${ARCH}/ /opt/camwall/
 # lets the time server use UDP 123 (and the web server a port below 1024) without running as root
 RUN setcap cap_net_bind_service=+ep /opt/camwall/CamWall
 ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall/.net \
-    CAMWALL_HOME=/var/lib/camwall
+    CAMWALL_HOME=/var/lib/camwall \
+    NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
 USER camwall
 VOLUME /var/lib/camwall
 EXPOSE 8088

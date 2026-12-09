@@ -10,6 +10,10 @@
 //  * Time server: SNTP on UDP 123, serving CamWall's clock (stratum 16 = "don't use me" while the time is unverified).
 //    On Windows, Windows Time holds port 123: the network helper turns on Windows Time's own server instead.
 //  * Date overlay: per camera, hide the camera's date/time text (ONVIF OSD) when its clock can't be fixed.
+//  * Clock keeper (2.2): while a CamWall NVR is paired and reachable, the NVR measures and sets camera clocks (its
+//    clock stamps the recordings) and posts its readings to POST /api/svc/clock; CamWall stops its own camera clock
+//    work and shows the NVR's readings. After 15 minutes without contact CamWall takes over until the NVR returns
+//    (see NvrIsClockKeeper in CamWall.Addons.cs).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -23,13 +27,7 @@ using System.Threading;
 
 namespace CamWall
 {
-    public class ClockReading
-    {
-        public bool Ok;
-        public long OffsetMs, RttMs;           // camera UTC minus CamWall UTC
-        public string Method, Tz, Mode, Error;   // Mode: the camera's DateTimeType ("Manual", "NTP") when it says
-        public bool Dst;
-    }
+    // ClockReading (one camera clock reading) is in CamWall.Core/Onvif.cs.
 
     public static partial class Server
     {
@@ -48,14 +46,53 @@ namespace CamWall
             TimeServerOn = B(src, "timeServer", false);
             InternetTimeCheck = B(src, "internetTimeCheck", false);
             TimeCheckServers = L(src, "timeCheckServers", TimeCheckServers.ToArray());
+            HypervisorConfirmed = t == null ? "" : S(t, "hypervisorConfirmed", "");
+            CfgTimeSeen.Clear();
+            object seenV;
+            var seen = t != null && t.TryGetValue("configSeen", out seenV) ? seenV as Dictionary<string, object> : null;
+            ClockAutoSync = FromConfig("clockAutoSync", ClockAutoSync, t, seen);
+            TimeServerOn = FromConfig("timeServer", TimeServerOn, t, seen);
+            InternetTimeCheck = FromConfig("internetTimeCheck", InternetTimeCheck, t, seen);
+        }
+
+        // config.json values of the time switches as last applied ("configSeen" in settings.json), so an edit of
+        // config.json is noticed at the next start. Before 2.2.1 settings.json always won after the first start and an
+        // edited config.json was silently ignored.
+        static readonly Dictionary<string, object> CfgTimeSeen = new Dictionary<string, object>();
+        static bool TimeSettingsChanged;
+
+        static bool FromConfig(string key, bool saved, Dictionary<string, object> t, Dictionary<string, object> seen)
+        {
+            if (Cfg == null || !Cfg.ContainsKey(key)) return saved;
+            bool cfg = B(Cfg, key, saved);
+            CfgTimeSeen[key] = cfg;
+            if (t == null) return cfg;   // first start: settings.json is made from config.json
+            if (seen != null && seen.ContainsKey(key))
+            {
+                if (B(seen, key, cfg) == cfg) return saved;   // config.json unchanged: the saved choice (Settings > Time) stands
+                TimeSettingsChanged = true;
+                Log("time: config.json now says " + key + " " + (cfg ? "true" : "false") + "; applied (it was " + (saved ? "on" : "off") + " in Settings > Time)");
+                return cfg;
+            }
+            // first start of a version that tracks this: when they disagree, take the setting that does less
+            TimeSettingsChanged = true;
+            if (cfg == saved) return saved;
+            Log("time: config.json says " + key + " " + (cfg ? "true" : "false") + " but Settings > Time says " + (saved ? "on" : "off") +
+                "; using off. Change it in Settings > Time (or edit config.json: a change there is applied at the next start)");
+            return false;
         }
 
         static Dictionary<string, object> TimeDict()
         {
             return new Dictionary<string, object> {
                 { "clockAutoSync", ClockAutoSync }, { "timeServer", TimeServerOn }, { "internetTimeCheck", InternetTimeCheck },
-                { "timeCheckServers", TimeCheckServers } };
+                { "timeCheckServers", TimeCheckServers }, { "hypervisorConfirmed", HypervisorConfirmed }, { "configSeen", new Dictionary<string, object>(CfgTimeSeen) } };
         }
+
+        // A virtual machine whose clock the hypervisor sets: the operating system often reports no time sync of its own.
+        // An operator confirms the time once; after that, while the same hypervisor time sync is present, CamWall
+        // trusts it. "<provider>|<who>|<utc>", or "".
+        static string HypervisorConfirmed = "";
 
         // ------------------------------------------------------------ CamWall's clock
         static long HostCorrectionMs;                 // added to this computer's clock
@@ -76,6 +113,7 @@ namespace CamWall
                 Interlocked.Exchange(ref HostCorrectionMs, correctionMs);
                 HostSource = source; HostDetail = detail;
                 if (source != "unverified") HostVerifiedUtc = NowUtc;
+                clockGateAt = DateTime.MinValue;   // re-check at once whether camera clocks may be set
                 if (changed) Log("time: " + source + " - " + detail);
             }
             if (source != "unverified") ClockWake.Set();   // cameras waiting for a trusted clock can be set now
@@ -99,35 +137,101 @@ namespace CamWall
                 }
             }
             if (HostSource == "operator" || (HostSource == "internet" && (NowUtc - HostVerifiedUtc).TotalHours < 24)) return;
-            string os = OsTimeSync();
+            string why;
+            string os = OsTimeSync(out why);
+            string hv = os == null ? HypervisorTimeSync() : null;
+            string[] conf = (HypervisorConfirmed ?? "").Split('|');
             if (os != null) SetHostTime("system", 0, os);
+            else if (hv != null && conf.Length >= 2 && conf[0] == hv)
+                SetHostTime("system", 0, "set by the hypervisor (" + hv + "); confirmed once by " + conf[1] + (conf.Length >= 3 ? " on " + conf[2] : ""));
             else if (HostSource != "unverified" && HostSource != "system") return;
-            else SetHostTime("unverified", 0, InternetTimeCheck ? "no internet time and the operating system isn't synced: confirm the time in Settings > Time"
-                                                                : "internet time check is off and the operating system isn't synced: confirm the time in Settings > Time");
+            else if (hv != null)
+                SetHostTime("unverified", 0, "this computer is a virtual machine (clock: " + hv + ") and reports no time sync of its own, which CamWall can't check" +
+                                             (why != null ? " (" + why + ")" : "") + ". Confirm the time once in Settings > Time; CamWall then trusts the hypervisor's clock" +
+                                             (InternetTimeCheck ? "" : ", or turn on the internet time check"));
+            else SetHostTime("unverified", 0, (why ?? "the operating system's clock isn't synced") + (InternetTimeCheck ? " and internet time didn't answer" : "") +
+                                              ". Confirm the time in Settings > Time" + (OperatingSystem.IsWindows() ? ", or start Windows Time (w32time)" :
+                                              OperatingSystem.IsLinux() ? ", or turn on time sync (timedatectl set-ntp true)" : "") +
+                                              (InternetTimeCheck ? "" : ", or turn on the internet time check"));
         }
 
-        // null unless the operating system says its clock is synced.
-        static string OsTimeSync()
+        // null unless the operating system says its clock is synced; why: the reason it isn't, in plain words.
+        static string OsTimeSync(out string why)
         {
+            why = null;
             int exit;
             if (OperatingSystem.IsWindows())
             {
                 string o = RunQuiet("w32tm", "/query /status", 10000, out exit);
-                if (exit != 0) return null;
+                if (exit != 0)
+                {
+                    // 0x80070426: "The service has not been started"
+                    string first = null;
+                    foreach (var l in (o ?? "").Replace("\r", "").Split('\n')) if (l.Trim().Length > 0) { first = l.Trim(); break; }
+                    why = o.Contains("0x80070426") || o.IndexOf("not been started", StringComparison.OrdinalIgnoreCase) >= 0
+                        ? "the Windows Time service (w32time) isn't running" : "w32tm says: " + (first ?? "exit code " + exit);
+                    return null;
+                }
                 string source = Rx(o, @"(?m)^Source:\s*(.+)$") ?? "";
                 string last = Rx(o, @"(?m)^Last Successful Sync Time:\s*(.+)$") ?? "";
                 DateTime t;
-                if (source.Length == 0 || source.Contains("Local CMOS") || source.Contains("Free-running")) return null;
-                if (!DateTime.TryParse(last, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out t)) return null;
+                if (source.Length == 0 || source.Contains("Local CMOS") || source.Contains("Free-running")) { why = "Windows Time isn't synced with a time server (source: " + (source.Trim().Length > 0 ? source.Trim() : "none") + ")"; return null; }
+                if (source.Contains("VM IC Time Synchronization Provider")) { why = "Windows Time takes its time from the Hyper-V host"; return null; }
+                if (!DateTime.TryParse(last, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out t)) { why = "Windows Time hasn't synced yet"; return null; }
                 double h = (DateTime.Now - t).TotalHours;
-                return h >= -1 && h < 48 ? "Windows Time synced with " + source.Trim().Split(',')[0] + " " + Ago(DateTime.Now - t) : null;
+                if (h >= -1 && h < 48) return "Windows Time synced with " + source.Trim().Split(',')[0] + " " + Ago(DateTime.Now - t);
+                why = "Windows Time last synced " + Ago(DateTime.Now - t);
+                return null;
             }
             if (OperatingSystem.IsLinux())
             {
-                string o = RunQuiet("timedatectl", "show -p NTPSynchronized --value", 10000, out exit);
-                return exit == 0 && o.Trim() == "yes" ? "the system clock is synced (timedatectl)" : null;
+                // the kernel's own sync state first (adjtimex): set by chrony, timesyncd or ntpd, and readable in a
+                // container, where it is the host's
+                long maxErr, estErr;
+                bool? k = HostClock.KernelSynced(out maxErr, out estErr);
+                if (k == true && maxErr >= 0 && maxErr <= HostClock.MaxErrorUs) return "the system clock is synced (kernel: max error " + (maxErr / 1000) + " ms)";
+                string o = RunQuiet("timedatectl", "show -p NTPSynchronized -p NTP", 10000, out exit);
+                if (exit == 0 && o.Contains("NTPSynchronized=yes")) return "the system clock is synced (timedatectl)";
+                // chrony without the kernel's sync flag (in a container, for example)
+                int ce;
+                string c = RunQuiet("chronyc", "-n tracking", 5000, out ce);
+                if (ce == 0 && Regex.IsMatch(c, @"(?m)^Leap status\s*:\s*Normal")) return "the system clock is synced (chrony)";
+                if (k == true) { why = "the last time sync is too old (kernel max error " + (maxErr / 1000000.0).ToString("0.#", CultureInfo.InvariantCulture) + " s)"; return null; }
+                if (k == false) { why = "the kernel reports the clock as not synced (no NTP sync" + (HostClock.InContainer() ? " on the host" : "") + ")"; return null; }
+                why = exit != 0 ? "the system's time sync status can't be read (no timedatectl)" :
+                      o.Contains("NTP=no") ? "no time sync service is on (timedatectl: NTP=no)" : "the time sync service hasn't synced yet";
+                return null;
             }
             return null;   // macOS: the internet check covers it
+        }
+
+        // The hypervisor's time sync, when this is a virtual machine that has one; else null.
+        static string HypervisorTimeSync()
+        {
+            try
+            {
+                int exit;
+                if (OperatingSystem.IsWindows())
+                {
+                    foreach (var svc in new[] { new[] { "vmictimesync", "Hyper-V time sync" }, new[] { "QEMU-GA", "QEMU guest agent" }, new[] { "VMTools", "VMware Tools" } })
+                    {
+                        string o = RunQuiet("sc", "query " + svc[0], 5000, out exit);
+                        if (exit == 0 && o.Contains("RUNNING")) return svc[1];
+                    }
+                    return null;
+                }
+                if (OperatingSystem.IsLinux())
+                {
+                    string cs = "";
+                    try { cs = File.ReadAllText("/sys/devices/system/clocksource/clocksource0/current_clocksource").Trim(); } catch { }
+                    if (File.Exists("/dev/ptp_kvm") || Directory.Exists("/sys/module/ptp_kvm")) return "KVM PTP clock";
+                    if (cs == "kvm-clock") return "kvm-clock";
+                    if (cs.StartsWith("hyperv")) return "Hyper-V clock";
+                    if (cs == "xen") return "Xen clock";
+                }
+            }
+            catch { }
+            return null;
         }
 
         static string Ago(TimeSpan t)
@@ -361,11 +465,40 @@ namespace CamWall
             return l;
         }
 
+        // Offset-log records newer than sinceMs (epoch ms of the "at" field), oldest first, for the service API.
+        static List<object> ClockOffsetsSince(long sinceMs)
+        {
+            var l = new List<object>();
+            try
+            {
+                string[] lines;
+                lock (ClockLogLock) { if (!File.Exists(ClockLogFile)) return l; lines = File.ReadAllLines(ClockLogFile); }
+                foreach (var line in lines)
+                {
+                    if (line.Length == 0) continue;
+                    Dictionary<string, object> d;
+                    try { d = Json.Deserialize<Dictionary<string, object>>(line); } catch { continue; }
+                    object at;
+                    if (d.TryGetValue("at", out at) && at != null)
+                    {
+                        DateTimeOffset t;
+                        if (DateTimeOffset.TryParse(Convert.ToString(at, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture,
+                                                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out t)
+                            && t.ToUnixTimeMilliseconds() <= sinceMs) continue;
+                    }
+                    l.Add(d);
+                }
+            }
+            catch { }
+            return l;
+        }
+
         // ------------------------------------------------------------ the clock loop
         static readonly Semaphore ClockSem = new Semaphore(4, 4);
 
         static void InitTime()
         {
+            CameraLogin.Log = Log;
             ApplyTimeServer();
             StartThread(ClockLoop, "clocks");
         }
@@ -381,20 +514,21 @@ namespace CamWall
                     try { CheckHostTime(); } catch (Exception e) { Log("time check failed: " + e.Message); }
                     nextHost = DateTime.UtcNow.AddMinutes(HostSource == "internet" ? 30 : 5);
                 }
+                if (ClockAutoSync && !NvrIsClockKeeper) ClockSetBlocked();   // re-checked at every pass (cached for a minute)
                 var cams = new List<Camera>();
-                lock (CamsLock) cams.AddRange(Cams.Values);
+                if (!NvrIsClockKeeper) lock (CamsLock) cams.AddRange(Cams.Values);   // the NVR keeps camera clocks while reachable
                 foreach (var c in cams)
                 {
-                    if (c.Removed || c.ClockBusy || c.Failures >= 3 || c.LastOk == DateTime.MinValue) continue;
+                    if (c.Removed || c.ClockBusy || c.Failures >= 3 || c.LastOk == DateTime.MinValue || ClockSiblingBusy(c)) continue;
                     bool due = c.ClockDue || (DateTime.UtcNow - c.ClockCheckedUtc).TotalMinutes >= ClockCheckMinutes ||
-                               (c.ClockWaitingForHost && HostTimeTrusted);
+                               (c.ClockWaitingForHost && HostTimeTrusted && ClockSetBlocked() == null);
                     if (!due) continue;
                     c.ClockBusy = true;
                     var cam = c;
                     StartThread(delegate
                     {
                         ClockSem.WaitOne();
-                        try { ClockWork(cam, ClockAutoSync && cam.ClockSync, null); }
+                        try { ClockWork(cam, ClockAutoSync && DeviceClockSync(cam), null, true); ShareClock(cam); }   // channels of one device: once
                         catch (Exception e) { Log("clock check of " + cam.Name + " failed: " + e.Message); }
                         finally { ClockSem.Release(); cam.ClockBusy = false; }
                     }, "clock-" + c.Id);
@@ -404,7 +538,8 @@ namespace CamWall
         }
 
         // Read the camera's clock, log it, and set it when asked and needed. Returns a one-line summary.
-        static string ClockWork(Camera c, bool sync, Action<string> log)
+        // auto: automatic sync, which sets a clock only while this computer's time is known good right now (ClockSetBlocked).
+        static string ClockWork(Camera c, bool sync, Action<string> log, bool auto = false)
         {
             var r = ReadClock(c, log);
             c.ClockCheckedUtc = DateTime.UtcNow;
@@ -442,7 +577,55 @@ namespace CamWall
                 lock (c.Lock) c.ClockNote = "waiting for this computer's time to be confirmed (Settings > Time)";
                 return summary + "; not set: confirm this computer's time first";
             }
+            string blocked = auto ? ClockSetBlocked() : null;
+            if (blocked != null)
+            {
+                c.ClockWaitingForHost = true;
+                lock (c.Lock) c.ClockNote = "not set: " + blocked;
+                return summary + "; not set: " + blocked;
+            }
             return SetCameraClock(c, r, log);
+        }
+
+        // ------------------------------------------------------------ may automatic sync set camera clocks now?
+        // Only from a time source that is known good right now, checked again at every pass: internet time checked
+        // within 90 minutes, the operating system's sync (HostClock.Fresh: Linux kernel synced with a small error;
+        // Windows Time synced within 12 hours), or an admin's confirmation within the last 4 hours (it can't notice
+        // drift). Otherwise camera clocks are measured and logged but not set. "Sync clocks" stays a manual choice.
+        const double TimeFreshHours = 12, OperatorFreshHours = 4;
+        static string clockGate;
+        static DateTime clockGateAt = DateTime.MinValue;
+        static int clockGateLogged = -1;   // 1 allowed, 0 blocked, -1 not yet
+
+        // null when automatic sync may set camera clocks now; otherwise why not.
+        static string ClockSetBlocked()
+        {
+            lock (TimeLock) if ((DateTime.UtcNow - clockGateAt).TotalSeconds < 60) return clockGate;
+            string why = null;
+            if (!(HostSource == "internet" && (NowUtc - HostVerifiedUtc).TotalMinutes <= 90))
+            {
+                string src, os = HostClock.Fresh(TimeFreshHours, out src);
+                bool op = HostSource == "operator" && (NowUtc - HostVerifiedUtc).TotalHours <= OperatorFreshHours;
+                if (os != null && !op)
+                    why = "this computer's time isn't confirmed (" + os + (HostSource == "operator" ? "; the admin confirmed it " + HostClock.Ago(NowUtc - HostVerifiedUtc) +
+                          ", which counts for " + OperatorFreshHours + " hours" : "") + ")";
+            }
+            int state = why == null ? 1 : 0;
+            lock (TimeLock) { clockGate = why; clockGateAt = DateTime.UtcNow; }
+            if (state != clockGateLogged && (clockGateLogged != -1 || state == 0))
+                Log(why == null ? "time: automatic camera clock setting can set clocks again (this computer's time is known good)" : "time: camera clocks not set automatically: " + why);
+            clockGateLogged = state;
+            return why;
+        }
+
+        // The Settings > Time line about camera clocks: who sets them, and whether they are set now.
+        static string CameraClocksNote()
+        {
+            if (NvrIsClockKeeper) return ClockKeeperNote();
+            if (!ClockAutoSync) return "Camera clocks: measured, not set (Keep camera clocks right is off).";
+            string why;
+            lock (TimeLock) { if (clockGateAt == DateTime.MinValue) return "Camera clocks: checking whether this computer's time is known good."; why = clockGate; }   // ClockLoop keeps it current
+            return why == null ? "Camera clocks: set automatically when more than 2 s off." : "Camera clocks not set: " + why + ".";
         }
 
         static string Describe(long offsetMs)
@@ -461,7 +644,7 @@ namespace CamWall
                 if (r.Ok) return r;
                 Note(log, c.Name + ": ONVIF clock: " + r.Error);
             }
-            else
+            else if (c.Source != "url")   // a camera added by its RTSP address only has no HTTP clock API to try: RTCP alone
             {
                 if (c.ClockApi == null || c.ClockApi == "hikvision")
                 {
@@ -481,8 +664,8 @@ namespace CamWall
             return r;
         }
 
-        // ------------------------------------------------------------ ONVIF
-        const string DevNs = "http://www.onvif.org/ver10/device/wsdl", MediaNs = "http://www.onvif.org/ver10/media/wsdl";
+        // ------------------------------------------------------------ ONVIF (the clock calls themselves are CamWall.Core's Onvif, shared with the NVR)
+        const string DevNs = Onvif.DevNs, MediaNs = Onvif.MediaNs;
 
         // SOAP to a camera, with the WS-Security timestamp in the camera's own time (cameras reject logins whose
         // timestamp is far from their clock, which is exactly the case for a camera that's months off).
@@ -493,93 +676,22 @@ namespace CamWall
             return Soap(url, inner, u, p, timeoutMs, NowUtc.AddMilliseconds(known ? off : 0));
         }
 
-        static string Fault(HttpResult r)
+        static SoapReply Reply(HttpResult r) { return new SoapReply { Status = r.Status, Text = r.Text, Error = r.Error }; }
+
+        // The camera's SOAP calls for Core's Onvif clock code: without a login, or with it in the camera's time.
+        static SoapCall SoapFor(Camera c, string url)
         {
-            string why = Rx(r.Text, @"<(?:\w+:)?Text[^>]*>([^<]+)<") ?? Rx(r.Text, @"<(?:\w+:)?Reason>\s*([^<]+)<");
-            return why != null ? WebUtility.HtmlDecode(why) : (r.Error ?? "HTTP " + r.Status);
+            return (inner, login) => Reply(login ? SoapCam(c, url, inner, 20000) : Soap(url, inner, null, null, 20000));
         }
 
-        static ClockReading ReadOnvifClock(Camera c, string url)
-        {
-            var res = new ClockReading { Method = "onvif" };
-            const string body = "<GetSystemDateAndTime xmlns=\"" + DevNs + "\"/>";
-            DateTime t0 = NowUtc;
-            var r = Soap(url, body, null, null, 20000);
-            DateTime t1 = NowUtc;
-            if (!r.Text.Contains("DateTime"))
-            {
-                t0 = NowUtc; r = SoapCam(c, url, body, 20000); t1 = NowUtc;   // a few cameras want a login even for this
-            }
-            if (!r.Text.Contains("DateTime")) { res.Error = r.Status == 0 ? (r.Error ?? "no answer") : Fault(r); return res; }
-            string x = r.Text;
-            res.Mode = XmlText(x, "DateTimeType");
-            res.Dst = (XmlText(x, "DaylightSavings") ?? "") == "true";
-            res.Tz = XmlText(x, "TZ");
-            DateTime cam;
-            string utc = Rx(x, @"<(?:\w+:)?UTCDateTime>(.*?)</(?:\w+:)?UTCDateTime>");
-            if (utc != null && ParseOnvifDateTime(utc, out cam)) { }
-            else
-            {
-                string local = Rx(x, @"<(?:\w+:)?LocalDateTime>(.*?)</(?:\w+:)?LocalDateTime>");
-                double tzHours;
-                if (local == null || !ParseOnvifDateTime(local, out cam) || !PosixTzHours(res.Tz, res.Dst, out tzHours))
-                { res.Error = "the camera didn't report its time in a form CamWall understands"; return res; }
-                cam = cam.AddHours(tzHours);
-                res.Method = "onvif-local";
-            }
-            Finish(res, cam.AddMilliseconds(500), t0, t1);   // the camera reports whole seconds: assume the middle
-            return res;
-        }
+        static string Fault(HttpResult r) { return Onvif.Fault(Reply(r)); }
 
-        static void Finish(ClockReading res, DateTime camUtc, DateTime t0, DateTime t1)
-        {
-            res.RttMs = (long)(t1 - t0).TotalMilliseconds;
-            DateTime mid = t0.AddMilliseconds(res.RttMs / 2.0);
-            res.OffsetMs = (long)Math.Round((camUtc - mid).TotalMilliseconds);
-            res.Ok = true;
-        }
+        static ClockReading ReadOnvifClock(Camera c, string url) { return Onvif.ReadClock(SoapFor(c, url), () => NowUtc); }
 
-        static bool ParseOnvifDateTime(string block, out DateTime t)
-        {
-            t = DateTime.MinValue;
-            int y, mo, d, h, mi, s;
-            if (!int.TryParse(Rx(block, @"<(?:\w+:)?Year>\s*(\d+)") ?? "", out y) || !int.TryParse(Rx(block, @"<(?:\w+:)?Month>\s*(\d+)") ?? "", out mo) ||
-                !int.TryParse(Rx(block, @"<(?:\w+:)?Day>\s*(\d+)") ?? "", out d) || !int.TryParse(Rx(block, @"<(?:\w+:)?Hour>\s*(\d+)") ?? "", out h) ||
-                !int.TryParse(Rx(block, @"<(?:\w+:)?Minute>\s*(\d+)") ?? "", out mi) || !int.TryParse(Rx(block, @"<(?:\w+:)?Second>\s*(\d+)") ?? "", out s)) return false;
-            try { t = new DateTime(y, mo, d, h, mi, Math.Min(s, 59), DateTimeKind.Utc); return true; }
-            catch { return false; }
-        }
-
-        // POSIX TZ ("CST6CDT,M3.2.0,M11.1.0", "CST-8", "<+08>-8"): hours to add to local time to get UTC.
-        static bool PosixTzHours(string tz, bool dst, out double hours)
-        {
-            hours = 0;
-            var m = Regex.Match(tz ?? "", @"^\s*(?:<[^>]+>|[A-Za-z]{3,})([+-]?\d{1,2})(?::(\d{2}))?(?::\d{2})?(\S*)");
-            if (!m.Success) return false;
-            int h = Math.Abs(int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
-            int mins = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : 0;
-            hours = (m.Groups[1].Value.StartsWith("-") ? -1 : 1) * (h + mins / 60.0);
-            if (dst && Regex.IsMatch(m.Groups[3].Value, "^(?:<[^>]+>|[A-Za-z]{3,})")) hours -= 1;
-            return true;
-        }
-
-        static string OnvifDateTime(DateTime t)
-        {
-            const string tt = "http://www.onvif.org/ver10/schema";
-            return "<Time xmlns=\"" + tt + "\"><Hour>" + t.Hour + "</Hour><Minute>" + t.Minute + "</Minute><Second>" + t.Second + "</Second></Time>" +
-                   "<Date xmlns=\"" + tt + "\"><Year>" + t.Year + "</Year><Month>" + t.Month + "</Month><Day>" + t.Day + "</Day></Date>";
-        }
-
-        // Wait until the moment the request will reach the camera is near the start of a second, so setting whole
-        // seconds is accurate to about a tenth of a second.
-        static DateTime AlignToSecond(long rttMs)
-        {
-            long half = Math.Max(0, rttMs / 2);
-            DateTime target = NowUtc.AddMilliseconds(half);
-            if (target.Millisecond > 50) Thread.Sleep(1000 - target.Millisecond + 10);
-            target = NowUtc.AddMilliseconds(half);
-            return new DateTime(target.Ticks - target.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
-        }
+        static void Finish(ClockReading res, DateTime camUtc, DateTime t0, DateTime t1) { Onvif.Finish(res, camUtc, t0, t1); }
+        static bool ParseOnvifDateTime(string block, out DateTime t) { return Onvif.ParseDateTime(block, out t); }
+        static bool PosixTzHours(string tz, bool dst, out double hours) { return Onvif.PosixTzHours(tz, dst, out hours); }
+        static DateTime AlignToSecond(long rttMs) { return Onvif.AlignToSecond(rttMs, () => NowUtc); }
 
         static string SetCameraClock(Camera c, ClockReading before, Action<string> log)
         {
@@ -618,10 +730,8 @@ namespace CamWall
             how = "ONVIF";
             string tz = before.Tz != null ? "<TimeZone><TZ xmlns=\"http://www.onvif.org/ver10/schema\">" + XmlEsc(before.Tz) + "</TZ></TimeZone>" : "";
             string dst = "<DaylightSavings>" + (before.Dst ? "true" : "false") + "</DaylightSavings>";
-            DateTime t = AlignToSecond(before.RttMs);
-            var r = SoapCam(c, url, "<SetSystemDateAndTime xmlns=\"" + DevNs + "\"><DateTimeType>Manual</DateTimeType>" + dst + tz +
-                                    "<UTCDateTime>" + OnvifDateTime(t) + "</UTCDateTime></SetSystemDateAndTime>", 20000);
-            if (r.Status != 200) return Fault(r);
+            string err = Onvif.SetClock(SoapFor(c, url), before, () => NowUtc);
+            if (err != null) return err;
             lock (c.Lock) { c.ClockOffsetMs = 0; c.ClockKnown = true; }   // its WS-Security clock is now ours
 
             // Keep it right: point it at CamWall's time server (when on and usable; on Windows only while CamWall's
@@ -930,12 +1040,32 @@ namespace CamWall
         static Dictionary<string, object> ClockInfo(Camera c)
         {
             var now = DateTime.UtcNow;
+            if (NvrIsClockKeeper) return NvrClockInfo(c);
             return new Dictionary<string, object> {
                 { "known", c.ClockKnown }, { "offsetMs", c.ClockOffsetMs }, { "text", c.ClockKnown ? Describe(c.ClockOffsetMs) : null },
                 { "method", c.ClockMethod }, { "tz", c.ClockTz }, { "mode", c.ClockMode }, { "note", c.ClockNote },
                 { "checkedSec", c.ClockCheckedUtc == DateTime.MinValue ? -1 : (int)(now - c.ClockCheckedUtc).TotalSeconds },
                 { "syncedSec", c.ClockSyncedUtc == DateTime.MinValue ? -1 : (int)(now - c.ClockSyncedUtc).TotalSeconds },
-                { "sync", c.ClockSync }, { "hideOsd", c.HideOsd }, { "ntp", c.NtpByUs && !c.NtpFailed }, { "busy", c.ClockBusy } };
+                { "sync", c.ClockSync }, { "hideOsd", c.HideOsd }, { "ntp", c.NtpByUs && !c.NtpFailed }, { "busy", c.ClockBusy }, { "keeper", "camwall" } };
+        }
+
+        // The Clock column while the NVR is clock keeper: its latest reading for the camera (offset against the NVR's clock).
+        static Dictionary<string, object> NvrClockInfo(Camera c)
+        {
+            var now = DateTime.UtcNow;
+            Dictionary<string, object> r; DateTime at, synced;
+            lock (c.Lock) { r = c.NvrClock; at = c.NvrClockUtc; synced = c.NvrClockSyncedUtc; }
+            bool known = r != null && S(r, "error", null) == null && r.ContainsKey("offsetMs");
+            long off = 0;
+            if (known) try { off = Convert.ToInt64(r["offsetMs"], CultureInfo.InvariantCulture); } catch { known = false; }
+            string err = r == null ? "no reading from the NVR yet" : S(r, "error", null);
+            return new Dictionary<string, object> {
+                { "known", known }, { "offsetMs", off }, { "text", known ? Describe(off) : null },
+                { "method", r == null ? null : S(r, "method", null) }, { "tz", r == null ? null : S(r, "tz", null) }, { "mode", null },
+                { "note", known ? "measured by the NVR" : err },
+                { "checkedSec", at == DateTime.MinValue ? -1 : (int)(now - at).TotalSeconds },
+                { "syncedSec", synced == DateTime.MinValue ? -1 : (int)(now - synced).TotalSeconds },
+                { "sync", c.ClockSync }, { "hideOsd", c.HideOsd }, { "ntp", false }, { "busy", false }, { "keeper", "nvr" } };
         }
 
         // For every logged-in page: the wall and Settings show a banner to admins while the time is unverified.
@@ -944,7 +1074,8 @@ namespace CamWall
             return new Dictionary<string, object> {
                 { "ok", true }, { "nowMs", (long)(NowUtc - DateTime.UnixEpoch).TotalMilliseconds }, { "trusted", HostTimeTrusted },
                 { "source", HostSource }, { "detail", HostDetail }, { "correctionMs", Interlocked.Read(ref HostCorrectionMs) },
-                { "verifiedSec", HostVerifiedUtc == DateTime.MinValue ? -1 : (int)(NowUtc - HostVerifiedUtc).TotalSeconds } };
+                { "verifiedSec", HostVerifiedUtc == DateTime.MinValue ? -1 : (int)(NowUtc - HostVerifiedUtc).TotalSeconds },
+                { "cameraClocks", CameraClocksNote() } };
         }
 
         static Dictionary<string, object> AdminTime()
@@ -957,6 +1088,8 @@ namespace CamWall
             st["helper"] = OperatingSystem.IsLinux() ? File.Exists(LinuxHelper) : OperatingSystem.IsWindows() && HelperTaskExists();
             st["firewallInSync"] = NetApplied == NetSignature();
             st["events"] = ClockLogTail(40, true);
+            st["keeper"] = NvrIsClockKeeper ? "nvr" : "camwall";
+            st["keeperNote"] = ClockKeeperNote();
             return st;
         }
 
@@ -1012,6 +1145,18 @@ namespace CamWall
                             (Math.Abs(corr) >= 500 ? " (this computer's clock is " + Span(corr) + (corr > 0 ? " behind" : " ahead") + "; CamWall corrects for it)" : ""));
             }
             else SetHostTime("operator", Interlocked.Read(ref HostCorrectionMs), "confirmed by " + who);
+            // a virtual machine without its own time sync: remember the confirmation for this hypervisor's time sync
+            string why;
+            if (OsTimeSync(out why) == null)
+            {
+                string hv = HypervisorTimeSync();
+                if (hv != null && Interlocked.Read(ref HostCorrectionMs) == 0)
+                {
+                    HypervisorConfirmed = hv + "|" + who.Replace("|", "") + "|" + DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    SaveSettings();
+                    Log("time: " + who + " confirmed the clock set by the hypervisor (" + hv + "); trusted from now on while that time sync is present");
+                }
+            }
             return null;
         }
 
@@ -1022,6 +1167,8 @@ namespace CamWall
             var cams = new List<Camera>();
             lock (CamsLock) { if (id.Length > 0) { Camera c; if (Cams.TryGetValue(id, out c)) cams.Add(c); } else cams.AddRange(Cams.Values); }
             if (cams.Count == 0) return id.Length > 0 ? "No such camera." : "No cameras yet.";
+            cams = OnePerDevice(cams);   // channels of one device share its clock
+            if (NvrIsClockKeeper) return "The paired NVR keeps camera clocks while it is reachable (its clock stamps the recordings). Check or sync clocks on the NVR.";
             if (sync && !HostTimeTrusted) return "First confirm this computer's time (Settings > Time): CamWall only sets cameras from a confirmed clock.";
             var j = NewJob(sync ? "clock-sync" : "clock-check");
             j.Total = cams.Count;
@@ -1043,6 +1190,7 @@ namespace CamWall
                                 c.ClockBusy = true;
                                 // "Sync" is an explicit request: it sets the camera even if its automatic sync is off.
                                 string line = c.Removed ? null : ClockWork(c, sync, j.Log);
+                                if (line != null) ShareClock(c);
                                 if (line != null) { j.Log(line); lock (lines) lines.Add(line); }
                             }
                             catch (Exception e) { j.Log(c.Name + ": " + e.Message); }

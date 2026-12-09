@@ -1,0 +1,15 @@
+Package: camwall-nvr
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: CamWall contributors
+Installed-Size: @SIZE@
+Depends: libc6, libgcc-s1, libstdc++6, libssl3 | libssl3t64, zlib1g, ca-certificates, adduser
+Recommends: ffmpeg
+Suggests: ufw
+Section: video
+Priority: optional
+Homepage: https://github.com/km6slf/CamWall
+Description: Network video recorder for CamWall cameras
+ CamWall NVR records CamWall's cameras, plays the footage back and manages
+ deployments. It pairs with CamWall for its camera list and accounts, can re-encode
+ recordings to AV1 on a GPU or the CPU, and keeps them within a retention limit.

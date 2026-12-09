@@ -34,9 +34,30 @@ encoder** makes this cheap; without one, software encoders work for a few camera
 | Raspberry Pi 5 | no | no | no | no hardware encoder: software only (fine for MJPEG/snapshots, a few video streams) |
 | none | software | software | software | SVT-AV1 / x265 / x264, about 1 core per 720p stream; limited to 2 at once by default |
 
-CamWall tests the encoders at startup and shows what it found in Settings > Network > Video encoding. Consumer
-NVIDIA cards allow about 8 simultaneous encodes; CamWall shares one encode between all viewers of the same
-camera, size and codec, and falls back to the next encoder or codec when a GPU is full.
+CamWall tests each encoder when it starts. The test measures speed (frames per second at 1080p) and how much delay
+the encoder adds. The results are cached in `data/video-probe.json` until ffmpeg changes and are shown in Settings >
+Network > Video encoding, which also has a **Test encoders again** button. CamWall encodes once per camera, codec
+and tier, and every viewer of that camera shares the encode. It spreads encodes over the GPUs (for example NVENC
+and Quick Sync) and falls back to the next encoder or codec when one is full. Consumer NVIDIA cards allow 8
+simultaneous encodes (`maxHardwareEncodes`).
+
+**AV1** gives the best picture for the bandwidth, which matters most on the mesh. To encode AV1 in hardware you need
+an NVIDIA RTX 40 series or newer, an Intel Arc or Core Ultra, or an AMD RX 7000 / Ryzen 7040 or newer. Apple M3 and
+later Macs decode AV1 but cannot encode it. With **Auto**, CamWall uses AV1 when this computer encodes it and the
+viewer's browser decodes it in hardware. If AV1 adds more than 500 ms of delay over H.264 on this computer, CamWall
+uses H.265 or H.264 instead (`av1ExtraLatencyLimitMs`). All encoders use low-latency settings.
+
+**Tiers.** Viewers on the LAN get the camera's full size. Viewers on mesh addresses (`meshViewerRanges`, default
+`10.0.0.0/8`, except addresses on this computer's own networks) get 640x360 at 15 fps. The bitrate depends on the
+codec: about 350 kbit/s for AV1, 450 for H.265 and 600 for H.264. A mesh viewer can press **Full quality** in the
+full-screen view to get the full size for that camera.
+
+### CamWall AI: detection hardware
+
+[CamWall AI](ai.md) detects people with a MemryX MX3 module first, then a GPU, then the CPU. The Windows build uses
+any DirectX 12 GPU (NVIDIA, AMD, Intel) through DirectML, with no extra install. The Linux build uses the CPU unless
+it is built for CUDA (NVIDIA, with CUDA 12 and cuDNN 9 installed). The macOS build uses CoreML. Its Hardware page
+lists the GPUs it found and what it uses each for; see [GPUs](ai.md#gpus).
 
 ## Viewers (browsers)
 
@@ -55,6 +76,8 @@ for any of AV1/H.265/H.264, gets JPEG pictures instead. Typical hardware decodin
 - **ONVIF** cameras (Profile S; most IP cameras made since about 2012): discovery, all streams, snapshots, PTZ.
 - **MJPEG** cameras or apps (e.g. Android "IP Webcam"): live pictures.
 - Anything with a **JPEG snapshot URL**.
+- **RTSP-only** cameras (no ONVIF, no snapshot): wall pictures are taken from the video with ffmpeg
+  ([docs/cameras.md](docs/cameras.md)).
 - For video, the camera's **RTSP H.264/H.265** stream is used when ONVIF reports one (most efficient), otherwise
   its MJPEG stream.
 
@@ -71,10 +94,12 @@ rights while you watch cameras.
 | Installs to `C:\Program Files\CamWall` | program files (normal users can read, not modify) | uninstaller |
 | Windows service **CamWall**, account **`NT SERVICE\CamWall`** (a virtual account: no password, no rights beyond what is listed here), delayed automatic start, restarts on failure | runs CamWall without anyone logged in | uninstaller |
 | Data folder `C:\ProgramData\CamWall`, access limited to the service, SYSTEM and Administrators | accounts, cameras, encrypted camera passwords, logs | uninstaller asks whether to delete it |
-| Windows Firewall rule **CamWall**: inbound TCP 8088, **only for `CamWall.exe`**, **Private** networks, from private address ranges (10.x, 172.16-31.x, 192.168.x, 100.64-127.x, IPv6 local) | lets LAN/mesh/VPN devices connect | uninstaller |
-| Scheduled task **CamWall Network Helper**: runs `tools\windows\NetworkHelper.ps1` as SYSTEM when CamWall asks; the service account may **start** it but not change it | lets an admin change the port, network types and address ranges in Settings without an admin prompt; the helper only ever edits the "CamWall" rule and validates every value | uninstaller |
+| Windows Firewall rule **CamWall**: inbound TCP 8088, **only for `CamWall.exe`**, **Private and Domain** networks, from private address ranges (10.x, 172.16-31.x, 192.168.x, 100.64-127.x, IPv6 local) | lets LAN/mesh/VPN devices connect | uninstaller |
+| Windows Firewall rule **CamWall (mDNS)**: inbound UDP 5353, only for `CamWall.exe`, the same network types, this network segment only (local subnet); present only while Settings > Network lets other devices connect | other devices resolve `camwall.local` | uninstaller |
+| Scheduled task **CamWall Network Helper**: runs `tools\windows\NetworkHelper.ps1` as SYSTEM when CamWall asks; the service account may **start** it but not change it | lets an admin change the port, network types and address ranges in Settings without an admin prompt; the helper only ever edits the "CamWall" and "CamWall (mDNS)" rules and validates every value | uninstaller |
 | Only when **Time server** is turned on (Settings > Time): Windows Time's NTP server turned on (`NtpServer\Enabled=1`, `AnnounceFlags=5`) and firewall rule **CamWall time server** (inbound UDP 123 for the Windows Time service, same networks and ranges) | cameras set their clocks from this computer; Windows Time already owns port 123 | turning the option off, or the uninstaller, restores the previous Windows Time settings |
 | Optional: FFmpeg via winget (`Gyan.FFmpeg`, machine-wide) | live video, snapshot stamps | Apps & Features |
+| winget's ffmpeg package folder: **Users** given read and run (as Program Files normally has); a copy of `ffmpeg.exe` and `ffprobe.exe` in `C:\Program Files\CamWall ffmpeg` (also made by the NVR and AI installers) | winget leaves ffmpeg readable only by the installing user, so the service accounts couldn't run it | the copy: uninstalling the last CamWall program |
 | Start menu / desktop shortcuts | open http://localhost:8088/ | uninstaller |
 
 Portable zip: no installer, no service, no helper. CamWall runs as you. The first time it listens on the
@@ -115,7 +140,8 @@ ask for **Local Network** access the first time CamWall contacts cameras; allow 
 The container runs CamWall as an unprivileged `camwall` user. The program file has the `cap_net_bind_service`
 file capability, so the optional time server can use UDP 123 without root. **Host networking** is recommended so CamWall can
 discover cameras (multicast) and announce `camwall.local`; this gives the container the host's network view, not
-extra privileges. GPU encoding needs `/dev/dri` (Intel/AMD) or the NVIDIA Container Toolkit. No firewall changes
+extra privileges. GPU encoding needs `/dev/dri` plus the host's `render` and `video` group IDs (`--group-add`) on Intel/AMD, or the
+NVIDIA Container Toolkit ([details](install-docker.md#video-encoding)). No firewall changes
 are made from inside the container: open the port on the host.
 
 ## Ports and network traffic
@@ -128,6 +154,9 @@ are made from inside the container: open the port on the host.
 | Outbound | UDP 3702 multicast | ONVIF camera discovery during a network scan |
 | Outbound | the AREDN node's web port (80/8080) | mesh host list, AREDN setup assistant |
 | Inbound | UDP 123, only when **Time server** is on | cameras set their clocks from CamWall ([time](time.md)) |
+| Outbound | the add-ons' web ports | signed calls to paired [CamWall NVR / CamWall AI](addons.md) (health every 60 s, relays, detections) |
+| Inbound | TCP 8088 (same port) | signed calls from paired add-ons (`/api/svc/...`) and camera relays (`/api/relay/...`) |
+| Inbound/outbound | UDP 5353 multicast | finding add-ons (**Find add-ons on this network**, only when clicked) |
 | Outbound | UDP 123 to `pool.ntp.org` / `time.cloudflare.com`, every 30 minutes, only when **Check this computer's clock against internet time** is on (off by default) | internet time check |
 
 CamWall never contacts the internet: no telemetry, no update checks, no cloud services. The one exception is

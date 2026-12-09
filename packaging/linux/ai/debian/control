@@ -1,0 +1,16 @@
+Package: camwall-ai
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: CamWall contributors
+Installed-Size: @SIZE@
+Depends: libc6, libgcc-s1, libstdc++6, libssl3 | libssl3t64, zlib1g, ca-certificates, adduser
+Recommends: ffmpeg, memx-accl, mxa-manager
+Suggests: ufw
+Section: video
+Priority: optional
+Homepage: https://github.com/km6slf/CamWall
+Description: Detection, tracking and event profiles for CamWall cameras
+ CamWall AI analyses CamWall's cameras (from the CamWall NVR's relay when it records
+ them) with object detection on a MemryX MX3, a GPU or the CPU, tracks people and
+ vehicles, and raises behaviour alerts from event profiles (event space, restroom
+ area). Alerts appear on CamWall's wall and on the NVR's timeline.

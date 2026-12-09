@@ -105,6 +105,7 @@ namespace CamWall
                 var ports = new List<int>();
                 if (port > 0) ports.Add(port);
                 foreach (int p in ScanPorts) if (!ports.Contains(p)) ports.Add(p);
+                foreach (int p in RtspPorts) if (!ports.Contains(p)) ports.Add(p);   // e.g. 7447 (UniFi Protect RTSP)
                 j.Log("Checking camera ports...");
                 var open = OpenPorts(ip, ports, 2500);
                 result["openPorts"] = open;
@@ -122,15 +123,53 @@ namespace CamWall
                 var info = new Dictionary<string, object>();
                 bool authFailed, unreachable;
                 bool ok = ProbeHost(c, creds, open, info, j.Log, out authFailed, out unreachable);
+                // No ONVIF: after the snapshot guesses, try the make/model templates' RTSP paths (CamWall.Rtsp.cs).
+                bool rtspOnly = false;
+                if (!unreachable && !authFailed && c.DeviceUrl == null && c.ProbeError == null)
+                {
+                    bool haveRtsp = false;
+                    foreach (var s in c.Streams) if (s.Rtsp != null) haveRtsp = true;
+                    info["httpIdentity"] = HttpIdentity(ip.ToString(), open);
+                    bool rtspAuthFailed = false;
+                    if (!haveRtsp && ProbeRtspTemplates(c, ip.ToString(), open, creds, info, j.Log, out rtspAuthFailed))
+                    {
+                        if (!ok)
+                        {
+                            if (FfmpegPath == null)
+                            {
+                                j.Error = "This camera has RTSP video but no snapshot address, and CamWall needs ffmpeg to make pictures from RTSP. Install ffmpeg (see the README) and inspect it again.";
+                                return;
+                            }
+                            ok = rtspOnly = true;
+                            c.Source = "rtsp";
+                        }
+                        AssignRoles(c.Streams);
+                        ChooseDefaultStreams(c);
+                        var sl = new List<object>();
+                        foreach (var s in c.Streams) sl.Add(s.ToDict());
+                        info["streams"] = sl;
+                    }
+                    else if (!ok && rtspAuthFailed) authFailed = true;
+                    info.Remove("httpIdentity");
+                }
                 foreach (var kv in info) result[kv.Key] = kv.Value;
                 var known = CameraAt(host) ?? CameraAt(ip.ToString());
+                // NVR or hub: each channel is its own camera (CamWall.Channels.cs)
+                var channels = ok ? ChannelList(c, host, ip.ToString()) : null;
+                if (channels != null)
+                {
+                    result["channels"] = channels;
+                    result["streams"] = ChannelStreams(c);   // roles within each channel
+                    known = WholeDeviceAt(host) ?? WholeDeviceAt(ip.ToString());
+                }
                 result["knownAs"] = known == null ? null : known.Name;
                 if (!ok)
                 {
-                    j.Error = authFailed
+                    j.Error = c.ProbeError != null ? c.ProbeError
+                        : authFailed
                         ? (typed ? "The camera rejected that user name and password." : "The camera rejected every saved camera login. Type its login above, or add it under Camera logins.")
                         : unreachable ? "The device stopped answering during the check."
-                        : "Couldn't get a picture from this device. It may not be a camera, or it may need a snapshot URL (use \"Add by snapshot URL\").";
+                        : "Couldn't get a picture or video from this device. It may not be a camera, or it may need its addresses entered by hand (use \"Add by URL\", which has make and model templates).";
                     return;
                 }
                 result["ok"] = true;
@@ -142,7 +181,8 @@ namespace CamWall
                 // Live MJPEG if the camera has it; gentle snapshots on the mesh (10.x with mesh discovery on); fast otherwise.
                 bool hasLive = false;
                 foreach (var s in c.Streams) if (s.Mjpeg != null) hasLive = true;
-                string sp = hasLive ? "live" : (MeshEnabled && ip.ToString().StartsWith("10.")) ? "mesh" : "fast";
+                bool mesh = MeshEnabled && ip.ToString().StartsWith("10.");
+                string sp = hasLive ? "live" : mesh ? "mesh" : rtspOnly ? "live" : "fast";   // RTSP-only: video while watched, ffmpeg pictures otherwise
                 c.Speed = sp;
                 ChooseDefaultStreams(c);
                 j.SuggestedSpeed = sp;
@@ -416,6 +456,7 @@ namespace CamWall
             string all = string.Join(" ", new[] { server ?? "", realm ?? "", title ?? "", model ?? "", rtsp ?? "", name ?? "" });
             bool words = Regex.IsMatch(all, CameraWords);
             bool likely = onvifPort > 0 || wsd != null || rtsp != null || ports.Contains(37777) || ports.Contains(34567) || words;
+            string brand = likely ? GuessBrand(all, ports) : null;   // from the make/model templates (CamWall.Rtsp.cs)
 
             var known = CameraAt(ip) ?? (name != null ? CameraAt(name) : null);
             h["name"] = name;
@@ -424,6 +465,7 @@ namespace CamWall
             h["onvifPort"] = onvifPort;
             h["hints"] = hints;
             h["likely"] = likely;
+            h["brand"] = brand;
             h["knownAs"] = known == null ? null : known.Name;
             return h;
         }
@@ -438,6 +480,20 @@ namespace CamWall
                 return string.IsNullOrEmpty(n) || n == ip ? null : n;
             }
             catch { return null; }
+        }
+
+        // What the device's web page says about itself (server header, login realm, page title), for the brand guess.
+        static string HttpIdentity(string ip, List<int> ports)
+        {
+            foreach (int p in new[] { 80, 8080, 81, 88, 8000, 443, 8443 })
+            {
+                if (!ports.Contains(p)) continue;
+                var r = Http("GET", HostPort(ip, p, p == 443 || p == 8443) + "/", null, 3000, null, null);
+                if (r.Status == 0) continue;
+                string t = Rx(r.Body == null || r.Body.Length > 200000 ? "" : r.Text, @"<title[^>]*>([^<]*)</title>");
+                return string.Join(" ", new[] { r.Server ?? "", r.Realm ?? "", string.IsNullOrEmpty(t) ? "" : WebUtility.HtmlDecode(t).Trim() });
+            }
+            return "";
         }
 
         // Returns the RTSP server banner ("" if none), or null if the port doesn't speak RTSP.

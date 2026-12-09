@@ -15,6 +15,7 @@ namespace CamWall
     {
         public string Name, Role, Salt, Hash, Stamp;   // Stamp changes with the password, which ends old sessions
         public bool Ptz;
+        public List<string> Perms;   // add-on permissions for a viewer (admins get all); null = none
     }
 
     public static partial class Server
@@ -24,6 +25,7 @@ namespace CamWall
         static readonly List<Cred> Creds = new List<Cred>();
         static readonly HashSet<string> Ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         static volatile bool MeshEnabled = true;
+        static volatile bool MeshNodeSeen;   // a mesh node has answered at least once (data/settings.json); the wall shows the node line only then
         static byte[] HmacKey;
         static readonly UserAcct OpenAccess = new UserAcct { Name = "", Role = "admin", Ptz = true };
         const string CookieName = "camwall_session";
@@ -43,6 +45,7 @@ namespace CamWall
             ExcludePattern = S(Cfg, "excludeHostPattern", "");
             NoPtzPattern = S(Cfg, "noPtzPattern", "");
             GridMs = Clamp(I(Cfg, "gridIntervalMs", 3000), 500, 60000);
+            LiveCodec = NormLiveCodec(S(Cfg, "liveCodec", "auto"));
 
             if (File.Exists(SettingsFile))
             {
@@ -50,10 +53,12 @@ namespace CamWall
                 {
                     var d = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(SettingsFile));
                     MeshEnabled = B(d, "meshEnabled", MeshEnabled);
+                    MeshNodeSeen = B(d, "meshNodeSeen", false);
                     NodeUrls = L(d, "nodeUrls", NodeUrls.ToArray());
                     ExcludePattern = S(d, "excludeHostPattern", ExcludePattern);
                     NoPtzPattern = S(d, "noPtzPattern", NoPtzPattern);
                     GridMs = Clamp(I(d, "gridIntervalMs", GridMs), 500, 60000);
+                    LiveCodec = NormLiveCodec(S(d, "liveCodec", LiveCodec));
                     foreach (var o in Items(d, "cameraLogins"))
                     {
                         string pw = Secrets.Unprotect(S(o, "pass", ""));
@@ -62,10 +67,11 @@ namespace CamWall
                     }
                     foreach (var o in Items(d, "users"))
                         Users.Add(new UserAcct { Name = S(o, "name", ""), Role = S(o, "role", "viewer") == "admin" ? "admin" : "viewer",
-                                                 Salt = S(o, "salt", ""), Hash = S(o, "hash", ""), Stamp = S(o, "stamp", NewToken(8)), Ptz = B(o, "ptz", false) });
+                                                 Salt = S(o, "salt", ""), Hash = S(o, "hash", ""), Stamp = S(o, "stamp", NewToken(8)), Ptz = B(o, "ptz", false), Perms = L(o, "perms", new string[0]) });
                     foreach (var s in L(d, "ignoredHosts", new string[0])) Ignored.Add(s);
                     LoadNetwork(d);
                     LoadTime(d);
+                    if (TimeSettingsChanged) { TimeSettingsChanged = false; SaveSettings(); }
                     Log("settings loaded: " + Users.Count + " user account(s), " + Creds.Count + " camera login(s), mesh discovery " + (MeshEnabled ? "on" : "off"));
                     return;
                 }
@@ -97,16 +103,19 @@ namespace CamWall
                 foreach (var c in Creds) logins.Add(new Dictionary<string, object> { { "user", c.User }, { "pass", Secrets.Protect(c.Pass) } });
                 var users = new List<object>();
                 foreach (var u in Users)
-                    users.Add(new Dictionary<string, object> { { "name", u.Name }, { "role", u.Role }, { "ptz", u.Ptz }, { "salt", u.Salt }, { "hash", u.Hash }, { "stamp", u.Stamp } });
+                    users.Add(new Dictionary<string, object> { { "name", u.Name }, { "role", u.Role }, { "ptz", u.Ptz }, { "salt", u.Salt }, { "hash", u.Hash }, { "stamp", u.Stamp }, { "perms", u.Perms ?? new System.Collections.Generic.List<string>() } });
                 d["meshEnabled"] = MeshEnabled;
+                d["meshNodeSeen"] = MeshNodeSeen;
                 d["nodeUrls"] = NodeUrls;
                 d["excludeHostPattern"] = ExcludePattern;
                 d["noPtzPattern"] = NoPtzPattern;
                 d["gridIntervalMs"] = GridMs;
+                d["liveCodec"] = LiveCodec;
                 d["cameraLogins"] = logins;
                 d["users"] = users;
                 d["ignoredHosts"] = new List<string>(Ignored);
                 if (NetConfigured) d["network"] = NetworkDict();
+                else if (NetApplied != "") d["networkApplied"] = NetApplied;   // defaults in use, already applied to the firewall
                 d["time"] = TimeDict();
                 try { WriteAtomic(SettingsFile, Json.Serialize(d)); }
                 catch (Exception e) { Log("could not save settings: " + e.Message); }
@@ -237,6 +246,16 @@ namespace CamWall
             return n;
         }
 
+        // Add-on permissions. Admins have all of them; a viewer has the ones an admin granted.
+        public static readonly string[] AllPerms = { "view_recordings", "export_clips", "face_search", "manage_deployments", "manage_analysis" };
+
+        static IEnumerable<string> PermsOf(UserAcct u)
+        {
+            if (u == null) return new string[0];
+            if (u.Role == "admin") return AllPerms;
+            return u.Perms ?? (IEnumerable<string>)new string[0];
+        }
+
         static bool AuthRequired() { lock (SettingsLock) return Users.Count > 0; }
         static bool IsAdmin(UserAcct u) { return u != null && u.Role == "admin"; }
         static bool CanPtz(UserAcct u) { return u != null && (u.Role == "admin" || u.Ptz); }
@@ -258,7 +277,9 @@ namespace CamWall
             return new Dictionary<string, object> {
                 { "ok", true }, { "authRequired", AuthRequired() }, { "loggedIn", u != null },
                 { "user", u == null ? null : u.Name }, { "role", u == null ? null : u.Role },
-                { "admin", IsAdmin(u) }, { "ptz", CanPtz(u) } };
+                { "admin", IsAdmin(u) }, { "ptz", CanPtz(u) }, { "perms", new List<string>(PermsOf(u)) },
+                { "nvr", NvrPaired }, { "ai", AiPaired }, { "aiReachable", AiReachable }, { "recordings", NvrPaired && u != null && Can(u, "view_recordings") },
+                { "faceWatch", AiPaired && u != null && Can(u, "face_search") } };
         }
 
         static void ApiLogin(WebContext ctx)

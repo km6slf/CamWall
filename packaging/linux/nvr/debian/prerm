@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl stop camwall-nvr >/dev/null 2>&1 || true
+  if [ "$1" = "remove" ]; then
+    systemctl disable camwall-nvr >/dev/null 2>&1 || true
+    # the next install counts as a first install again (postinst enables the service)
+    [ -d /var/lib/camwall-nvr ] && touch /var/lib/camwall-nvr/.removed || true
+    if command -v ufw >/dev/null; then ufw delete allow 8089/tcp >/dev/null 2>&1 || true; fi
+  fi
+fi
+exit 0

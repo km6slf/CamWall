@@ -86,7 +86,7 @@ namespace CamWall
             {
                 string link = S(s, "link", ""), sip = S(s, "ip", "");
                 Uri u;
-                bool here = Uri.TryCreate(link, UriKind.Absolute, out u) && u.Port == NetPort &&
+                bool here = Uri.TryCreate(link, UriKind.Absolute, out u) && u.Port == RunPort &&
                             ((meshName != null && u.Host.StartsWith(meshName, StringComparison.OrdinalIgnoreCase)) || u.Host == lanIp || sip == lanIp);
                 if (here) ours.Add(new Dictionary<string, object> { { "name", S(s, "name", "") }, { "link", link } });
             }
@@ -95,16 +95,16 @@ namespace CamWall
             // Will mesh users get through CamWall's own "who may connect" check?
             bool allowsMesh = NetAccess == "network" && (NetAllowed.Count == 0 || AllowedBy(IPAddress.Parse("10.1.2.3"), NetAccess, NetAllowed));
             r["allowsMesh"] = allowsMesh;
-            r["port"] = NetPort;
-            r["meshUrl"] = meshName != null ? "http://" + meshName + ".local.mesh" + (NetPort == 80 ? "" : ":" + NetPort) + "/" : null;
+            r["port"] = RunPort;
+            r["meshUrl"] = meshName != null ? "http://" + meshName + ".local.mesh" + (RunPort == 80 ? "" : ":" + RunPort) + "/" : null;
 
             // What to enter on the node: one service for CamWall, and optionally one per camera.
-            var sugg = new List<object> { new Dictionary<string, object> { { "name", "CamWall" }, { "protocol", "http" }, { "port", NetPort }, { "path", "/" } } };
+            var sugg = new List<object> { new Dictionary<string, object> { { "name", "CamWall" }, { "protocol", "http" }, { "port", RunPort }, { "path", "/" } } };
             var cams = new List<Camera>();
             lock (CamsLock) cams.AddRange(Cams.Values);
             cams.Sort(delegate(Camera a, Camera b) { return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); });
             foreach (var c in cams)
-                sugg.Add(new Dictionary<string, object> { { "name", "CamWall " + c.Name }, { "protocol", "http" }, { "port", NetPort }, { "path", "/?cam=" + Uri.EscapeDataString(c.Id) } });
+                sugg.Add(new Dictionary<string, object> { { "name", "CamWall " + c.Name }, { "protocol", "http" }, { "port", RunPort }, { "path", "/?cam=" + Uri.EscapeDataString(c.Id) } });
             r["suggestedServices"] = sugg;
             return r;
         }

@@ -1,0 +1,36 @@
+# CamWall NVR container image built from source: no .NET needed on the host. The context is the whole repository:
+#   docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+#   (or from a clone, in the repo root:  docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr .)
+#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped camwall-nvr
+# The image is the same as Dockerfile.nvr.local's. Use #main instead of #camwall-2.2-addons once 2.2 is released.
+# Hardware encoding: Intel/AMD add --device /dev/dri --group-add <render GID> --group-add <video GID>; NVIDIA add
+# --gpus all (with the NVIDIA container toolkit). Without either, the NVR uses SVT-AV1 on the CPU or copies.
+# The NVR needs ffmpeg 5.1 or later; Debian trixie has 7.1, and its Mesa starts current AMD and Intel GPUs.
+
+# ---- build (on the build machine's own architecture; dotnet cross-builds for ARM64)
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG TARGETARCH
+WORKDIR /src
+COPY . .
+RUN arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
+ && dotnet publish src/CamWall.Nvr/CamWall.Nvr.csproj -c Release -r "linux-$arch" -o /out -nologo -v q \
+ && cp packaging/nvr.config.example.json /out/config.example.json
+
+# ---- runtime
+FROM debian:trixie-slim
+RUN set -eu \
+ && apt-get update \
+ && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 tzdata \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --home-dir /var/lib/camwall-nvr --shell /usr/sbin/nologin camwall-nvr \
+ && mkdir -p /var/lib/camwall-nvr && chown camwall-nvr:camwall-nvr /var/lib/camwall-nvr
+COPY --from=build /out/ /opt/camwall-nvr/
+ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-nvr/.net \
+    CAMWALL_NVR_HOME=/var/lib/camwall-nvr \
+    NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
+USER camwall-nvr
+VOLUME /var/lib/camwall-nvr
+EXPOSE 8089
+# First start: the volume gets config.json from config.example.json, as the .deb does (retention, clockSync, ...)
+ENTRYPOINT ["/bin/sh", "-c", "[ -f \"$CAMWALL_NVR_HOME/config.json\" ] || [ ! -f /opt/camwall-nvr/config.example.json ] || cp /opt/camwall-nvr/config.example.json \"$CAMWALL_NVR_HOME/config.json\"; exec /opt/camwall-nvr/CamWallNVR \"$@\"", "camwall-nvr"]

@@ -1,0 +1,7 @@
+<Project>
+  <!-- Keep mxbench's build output out of CamWall.Ai's source globs (CamWall.Ai excludes its own obj folder). -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\obj\mxbench\obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\obj\mxbench\bin\</BaseOutputPath>
+  </PropertyGroup>
+</Project>

@@ -24,7 +24,9 @@ namespace CamWall
         static string NetAccess = "network";             // "local" (this computer only) or "network"
         static int NetPort = 8088;
         static List<string> NetAllowed = new List<string>();   // CIDR ranges allowed to connect; empty = any
-        static List<string> NetProfiles = new List<string> { "Private" };   // Windows network types the firewall rule covers
+        // Windows network types the firewall rule covers: private and domain networks, as the add-ons' installers use
+        static List<string> NetProfiles = new List<string> { "Private", "Domain" };
+        static readonly string[] DefaultProfiles = { "Private", "Domain" };
         static bool NetConfigured;
         static string NetApplied = "";                   // NetSignature() last confirmed applied by the helper
         const string HelperTask = "CamWall Network Helper";
@@ -34,7 +36,8 @@ namespace CamWall
         static readonly string[] PrivateRanges = { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10" };
 
         // At startup: if the helper is installed and the firewall doesn't match the saved options yet, apply them
-        // (new installs, or settings changed while CamWall was stopped). No prompt is involved.
+        // (new installs, or settings changed while CamWall was stopped). No prompt is involved. What was applied is
+        // saved (with the default options too, as "networkApplied"), so this happens once, not at every start.
         static void AutoApplyNetwork()
         {
             if (NetApplied == NetSignature() || OperatingSystem.IsMacOS()) return;
@@ -44,7 +47,7 @@ namespace CamWall
             {
                 Thread.Sleep(5000);
                 var j = NewJob("network");
-                Log("network: applying the saved access settings to the firewall (helper installed, not applied yet)");
+                Log("network: the firewall doesn't have the " + (NetConfigured ? "saved" : "default") + " access settings yet; asking the network helper to apply them");
                 RunNetworkApply(j, "helper");
             }, "network-autoapply");
         }
@@ -73,12 +76,12 @@ namespace CamWall
             object nv;
             var n = d != null && d.TryGetValue("network", out nv) ? nv as Dictionary<string, object> : null;
             // New installs: private addresses only (LAN, AREDN mesh 10.x, VPN/CGNAT, IPv6 local), not the whole internet.
-            if (n == null) { NetAllowed = new List<string>(PrivateRanges); return; }
+            if (n == null) { NetAllowed = new List<string>(PrivateRanges); NetApplied = d != null ? S(d, "networkApplied", "") : ""; return; }
             NetConfigured = true;
             NetAccess = S(n, "access", NetAccess) == "local" ? "local" : "network";
             NetPort = Clamp(I(n, "port", NetPort), 1, 65535);
             NetAllowed = L(n, "allowed", new string[0]);
-            NetProfiles = L(n, "profiles", new[] { "Private" });
+            NetProfiles = L(n, "profiles", DefaultProfiles);
             NetApplied = S(n, "applied", "");
         }
 
@@ -198,7 +201,7 @@ namespace CamWall
         // ------------------------------------------------------------ what the OS currently has (no admin rights needed)
         static Dictionary<string, object> NetworkStatus()
         {
-            var st = new Dictionary<string, object> { { "platform", PlatformName }, { "listening", ListenUrl } };
+            var st = new Dictionary<string, object> { { "platform", PlatformName }, { "listening", ListenUrl }, { "runPort", RunPort }, { "portNote", PortNote } };
             int exit;
             if (OperatingSystem.IsWindows())
             {
@@ -247,6 +250,7 @@ namespace CamWall
             if (access != "local" && access != "network") return "Unknown access choice.";
             int port = I(b, "port", NetPort);
             if (port < 1 || port > 65535) return "Port must be between 1 and 65535.";
+            if (port != RunPort && !Ports.Free(port)) return "Port " + port + " is already in use by another program on this computer.";
             var allowed = new List<string>();
             foreach (var c in L(b, "allowed", NetAllowed.ToArray()))
             {
@@ -263,8 +267,8 @@ namespace CamWall
             if (OperatingSystem.IsWindows() && access == "network" && profiles.Count == 0) return "Choose at least one network type.";
             if (!AllowedBy(requester, access, allowed) && !B(b, "lockMeOut", false))
                 return "This would lock out your own connection (from " + requester + "). Include your network, or make this change on the CamWall computer.";
-            bool restart = access != NetAccess || port != NetPort;
-            NetAccess = access; NetPort = port; NetAllowed = allowed; NetProfiles = profiles.Count > 0 ? profiles : new List<string> { "Private" }; NetConfigured = true;
+            bool restart = access != NetAccess || port != RunPort;
+            NetAccess = access; NetPort = port; NetAllowed = allowed; NetProfiles = profiles.Count > 0 ? profiles : new List<string>(DefaultProfiles); NetConfigured = true;
             SaveSettings();
             Log("network options saved: " + (access == "local" ? "this computer only" : "port " + port + ", allowed " +
                 (allowed.Count == 0 ? "any address" : string.Join(", ", allowed)) + (OperatingSystem.IsWindows() ? ", " + string.Join("+", NetProfiles) + " networks" : "")));

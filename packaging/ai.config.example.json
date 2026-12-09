@@ -1,0 +1,12 @@
+{
+  "port": 8090,
+  "viewerUrl": null,
+  "backend": "auto",
+  "pose": "auto",
+  "gpu": "auto",
+  "ffmpeg": "",
+  "defaultProfile": "event_space",
+  "analyseNewCameras": true,
+  "boxHistoryDays": 7,
+  "mdns": true
+}

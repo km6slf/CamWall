@@ -13,6 +13,9 @@ namespace CamWall
     public class StreamInfo
     {
         public string Key, Name, Role, Encoding, Snapshot, Mjpeg, Rtsp;
+        public string Source;      // ONVIF video source token: one physical camera (channel) of the device
+        public string HttpVideo;   // runtime only: an NVR relay served over HTTP (fMP4 / MPEG-TS), read by ffmpeg as is
+        public bool Relay;         // runtime only: an NVR relay, which needs no camera login
         public int Width, Height, SnapKB;
         public long Pixels { get { return (long)Width * Height; } }
 
@@ -20,7 +23,7 @@ namespace CamWall
         {
             return new Dictionary<string, object> {
                 { "key", Key }, { "name", Name }, { "role", Role }, { "encoding", Encoding }, { "width", Width }, { "height", Height },
-                { "snapshot", Snapshot }, { "mjpeg", Mjpeg }, { "rtsp", Rtsp }, { "snapKB", SnapKB }, { "label", Label() } };
+                { "snapshot", Snapshot }, { "mjpeg", Mjpeg }, { "rtsp", Rtsp }, { "snapKB", SnapKB }, { "source", Source }, { "label", Label() } };
         }
 
         public static StreamInfo FromDict(Dictionary<string, object> d)
@@ -28,7 +31,7 @@ namespace CamWall
             Func<string, string> g = delegate(string k) { object v; return d.TryGetValue(k, out v) && v != null ? Convert.ToString(v) : null; };
             Func<string, int> n = delegate(string k) { object v; int r; return d.TryGetValue(k, out v) && v != null && int.TryParse(Convert.ToString(v), out r) ? r : 0; };
             return new StreamInfo { Key = g("key"), Name = g("name"), Role = g("role"), Encoding = g("encoding"), Snapshot = g("snapshot"),
-                                    Mjpeg = g("mjpeg"), Rtsp = g("rtsp"), Width = n("width"), Height = n("height"), SnapKB = n("snapKB") };
+                                    Mjpeg = g("mjpeg"), Rtsp = g("rtsp"), Width = n("width"), Height = n("height"), SnapKB = n("snapKB"), Source = g("source") };
         }
 
         // e.g. "Sub · 640×360 · H.264 · live"
@@ -184,15 +187,28 @@ namespace CamWall
             return null;
         }
 
+        // Role of a stream from another channel of a multi-channel device kept as one camera (not Main or Sub).
+        const string OtherChannelRole = "Other channel";
+
         // Largest resolution = Main, next = Sub, next = Third. Names decide only when sizes are missing or equal.
+        // Multi-channel devices (NVRs, hubs): roles are ranked within one channel (ONVIF video source) only; the
+        // camera's channel is the first stream's, and streams of other channels get OtherChannelRole.
         static void AssignRoles(List<StreamInfo> streams)
         {
+            string primary = null;
+            foreach (var s in streams) if (s.Source != null) { primary = s.Source; break; }
+            var mine = new List<StreamInfo>();
+            foreach (var s in streams)
+            {
+                if (s.Source == null || s.Source == primary) mine.Add(s);
+                else s.Role = OtherChannelRole;
+            }
             var sizes = new List<long>();
-            foreach (var s in streams) if (s.Pixels > 0 && !sizes.Contains(s.Pixels)) sizes.Add(s.Pixels);
+            foreach (var s in mine) if (s.Pixels > 0 && !sizes.Contains(s.Pixels)) sizes.Add(s.Pixels);
             sizes.Sort(); sizes.Reverse();
             string[] names = { "Main", "Sub", "Third" };
             int n = 0;
-            foreach (var s in streams)
+            foreach (var s in mine)
             {
                 n++;
                 if (s.Pixels > 0 && sizes.Count > 1)
@@ -200,7 +216,7 @@ namespace CamWall
                     int rank = sizes.IndexOf(s.Pixels);
                     s.Role = rank < names.Length ? names[rank] : "Stream " + (rank + 1);
                 }
-                else s.Role = RoleFromName(s.Name + " " + s.Key + " " + s.Mjpeg + " " + s.Snapshot) ?? (streams.Count == 1 || sizes.Count == 1 ? "Main" : "Stream " + n);
+                else s.Role = RoleFromName(s.Name + " " + s.Key + " " + s.Mjpeg + " " + s.Snapshot) ?? (mine.Count == 1 || sizes.Count == 1 ? "Main" : "Stream " + n);
             }
         }
 
@@ -208,7 +224,8 @@ namespace CamWall
         static void ChooseDefaultStreams(Camera c)
         {
             var usable = new List<StreamInfo>();
-            foreach (var s in c.Streams) if (s.Snapshot != null || s.Mjpeg != null) usable.Add(s);
+            foreach (var s in c.Streams) if ((s.Snapshot != null || s.Mjpeg != null) && s.Role != OtherChannelRole) usable.Add(s);
+            if (usable.Count == 0) foreach (var s in c.Streams) if (s.Rtsp != null && s.Role != OtherChannelRole) usable.Add(s);   // RTSP-only camera: pictures through ffmpeg
             if (usable.Count == 0) return;
             bool live = c.Speed == "live";
             Comparison<StreamInfo> cmp = delegate(StreamInfo a, StreamInfo b)
@@ -243,9 +260,11 @@ namespace CamWall
             var f = StreamByKey(c, fullKey) ?? w;
             c.WallStream = w.Key; c.FocusStream = f.Key;
             c.GridSnap = w.Snapshot; c.GridMjpeg = w.Mjpeg;
-            bool same = f == w || (f.Snapshot == w.Snapshot && f.Mjpeg == w.Mjpeg);
+            c.GridRtsp = w.Snapshot == null && w.Mjpeg == null ? w.Rtsp : null;   // pictures from RTSP only when there's nothing else
+            bool same = f == w || (f.Snapshot == w.Snapshot && f.Mjpeg == w.Mjpeg && (f.Snapshot != null || f.Mjpeg != null || f.Rtsp == w.Rtsp));
             c.HiSnap = same ? null : f.Snapshot;
             c.HiMjpeg = same ? null : f.Mjpeg;
+            c.HiRtsp = same || f.Snapshot != null || f.Mjpeg != null ? null : f.Rtsp;
         }
 
         // Older saved cameras only have snapshot URLs: describe them as streams so Settings can show them.
@@ -445,22 +464,38 @@ namespace CamWall
             public long NextFrag;
             public int SentSeq = -1;
             public DateTime SentAt = DateTime.MinValue, VideoRetry = DateTime.MinValue;
+            public OverlaySub Ov;                     // CamWall AI detections for this camera (when the viewer wants them)
+            public long OvSeq, ZSeq;
+            public DateTime OvSentAt = DateTime.MinValue, OvRetry = DateTime.MinValue;
         }
 
         //   ?focus=<camera>&hd=1   only that camera (full screen), otherwise every camera (the wall)
         //   ?fps=N                 picture rate cap per camera     ?low=1  smaller video for slow links
         //   ?video=av1,hevc,h264   codecs this browser decodes in hardware, best first (omit for pictures only)
+        //   ?fq=1                  full quality even from a mesh address      ?ov=1  CamWall AI overlays
+        //   ?as=<seq>              Alerts sidebar: alerts changed after <seq>, then each new one (CamWall.Alerts.cs)
+        // Records: "O <camera> <length>\n" + detection JSON, "Z <camera> <length>\n" + zones JSON (CamWall.Overlay.cs),
+        //          "A <length>\n" + alerts JSON { nowMs, seq, alerts },
+        //          "F <camera> <seq> <utc> <length>\n" + JPEG (utc: when CamWall got the picture),
+        //          "V <camera> [<utc0>] <length>\n" + fMP4 fragment (utc0: UTC ms of media time 0, see MediaZeroUtc;
+        //          the browser draws overlays for the picture's own time). The length is always the last field.
         static void ServeFeed(WebContext ctx)
         {
             var q = ctx.Request.QueryString;
             Camera focus = Find(q["focus"]);
-            bool hd = q["hd"] == "1", low = q["low"] == "1";
+            bool hd = q["hd"] == "1";
+            // the small tier for "Save bandwidth" and for AREDN mesh viewers, unless they asked for full quality
+            bool low = q["low"] == "1" || (IsMeshViewer(ctx.Request.RemoteAddress) && q["fq"] != "1");
             double maxFps = D(q["fps"]);
             if (maxFps <= 0) maxFps = focus != null ? 30 : 5;
             int gapMs = (int)(1000 / Math.Min(30, Math.Max(0.2, maxFps)));
             var codecs = new List<string>();
             foreach (var v in (q["video"] ?? "").Split(',')) if (Array.IndexOf(CodecOrder, v.Trim()) >= 0) codecs.Add(v.Trim());
             string quality = (focus != null ? "full" : "wall") + (low ? "-low" : "");
+            bool overlays = q["ov"] == "1";
+            int ovGapMs = low ? 500 : 0;   // mesh viewers: at most 2 overlay updates a second
+            long alertsSent = -1;
+            if (q["as"] != null && !long.TryParse(q["as"], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out alertsSent)) alertsSent = 0;
 
             var resp = ctx.Response;
             resp.StatusCode = 200;
@@ -484,16 +519,54 @@ namespace CamWall
                     foreach (var id in new List<string>(state.Keys))
                         if (!cams.Exists(x => x.Id == id)) { DropFeedCam(state[id]); state.Remove(id); }
 
+                    // --- Alerts sidebar: whatever changed since the last record
+                    if (alertsSent >= 0 && LatestAlertSeq() != alertsSent)
+                    {
+                        var ad = AlertsSince(alertsSent);
+                        alertsSent = (long)ad["seq"];
+                        if (((List<object>)ad["alerts"]).Count > 0)
+                        {
+                            var ab = Encoding.UTF8.GetBytes(Json.Serialize(ad));
+                            Write(output, "A " + ab.Length + "\n", ab);
+                            lastWrite = now;
+                        }
+                    }
+
                     bool waiting = false;
                     foreach (var c in cams)
                     {
                         FeedCam fc;
                         if (!state.TryGetValue(c.Id, out fc)) state[c.Id] = fc = new FeedCam { Cam = c };
 
+                        // --- CamWall AI overlays: one upstream subscription per camera, shared by every viewer
+                        if (overlays)
+                        {
+                            if (fc.Ov != null && (fc.Ov.Stop || !OverlayAvailable(c))) { ReleaseOverlay(fc.Ov); fc.Ov = null; fc.OvRetry = now.AddSeconds(10); }
+                            if (fc.Ov == null && now >= fc.OvRetry && OverlayAvailable(c)) { fc.Ov = AcquireOverlay(c); fc.OvSeq = 0; fc.ZSeq = 0; }
+                            if (fc.Ov != null)
+                            {
+                                byte[] zb = null, ob = null;
+                                bool pend = false;
+                                lock (OverlaySubs)
+                                {
+                                    if (fc.Ov.ZonesSeq != fc.ZSeq) { zb = fc.Ov.Zones; fc.ZSeq = fc.Ov.ZonesSeq; }
+                                    if (fc.Ov.Seq != fc.OvSeq)
+                                    {
+                                        if ((now - fc.OvSentAt).TotalMilliseconds >= ovGapMs) { ob = fc.Ov.Latest; fc.OvSeq = fc.Ov.Seq; }
+                                        else pend = true;
+                                    }
+                                }
+                                if (zb != null) Write(output, "Z " + c.Id + " " + zb.Length + "\n", zb);
+                                if (ob != null) { Write(output, "O " + c.Id + " " + ob.Length + "\n", ob); fc.OvSentAt = now; lastWrite = now; }
+                                if (pend) waiting = true;
+                            }
+                        }
+
                         // --- video, when the camera is Live and this browser and computer share a codec
                         if (fc.Video != null && (fc.Video.Dead || c.Speed != "live"))
                         {
-                            ReleaseVideo(fc.Video); fc.Video = null; fc.VideoRetry = now.AddSeconds(30);
+                            // the camera refused another main stream: try again at once (with the sub stream)
+                            ReleaseVideo(fc.Video); fc.Video = null; fc.VideoRetry = now.AddSeconds(MainRefused(c) ? 1 : 30);
                             if (fc.InitSent) Write(output, "I " + c.Id + " none 0\n", null);   // tell the browser: back to pictures
                             fc.InitSent = false;
                         }
@@ -504,8 +577,8 @@ namespace CamWall
                         }
                         if (fc.Video != null)
                         {
-                            byte[] init; List<byte[]> frags; long fragBase;
-                            lock (VideoLock) { init = fc.Video.Init; frags = new List<byte[]>(fc.Video.Frags); fragBase = fc.Video.FragBase; }
+                            byte[] init; List<byte[]> frags; List<long> utc0s; long fragBase;
+                            lock (VideoLock) { init = fc.Video.Init; frags = new List<byte[]>(fc.Video.Frags); utc0s = new List<long>(fc.Video.FragUtc0); fragBase = fc.Video.FragBase; }
                             if (!fc.InitSent && init != null && frags.Count > 0)
                             {
                                 Write(output, "I " + c.Id + " " + fc.Video.CodecString + " " + init.Length + "\n", init);
@@ -518,8 +591,10 @@ namespace CamWall
                                 if (fc.NextFrag < fragBase) fc.NextFrag = fragBase;   // fell behind: skip ahead
                                 for (; fc.NextFrag < fragBase + frags.Count; fc.NextFrag++)
                                 {
-                                    var f = frags[(int)(fc.NextFrag - fragBase)];
-                                    Write(output, "V " + c.Id + " " + f.Length + "\n", f);
+                                    int fi = (int)(fc.NextFrag - fragBase);
+                                    var f = frags[fi];
+                                    long u0 = fi < utc0s.Count ? utc0s[fi] : long.MinValue;
+                                    Write(output, "V " + c.Id + " " + (u0 != long.MinValue ? u0.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " : "") + f.Length + "\n", f);
                                     lastWrite = now;
                                 }
                                 continue;
@@ -534,11 +609,11 @@ namespace CamWall
                             focus.FocusUntil = now.AddSeconds(8);
                             focus.HdUntil = hd ? now.AddSeconds(8) : DateTime.MinValue;
                         }
-                        byte[] jpg; int seq;
-                        lock (c.Lock) { jpg = c.Jpeg; seq = c.Seq; }
+                        byte[] jpg; int seq; DateTime got;
+                        lock (c.Lock) { jpg = c.Jpeg; seq = c.Seq; got = c.LastOk; }
                         if (jpg == null || seq == fc.SentSeq) continue;
                         if ((now - fc.SentAt).TotalMilliseconds < gapMs) { waiting = true; continue; }
-                        Write(output, "F " + c.Id + " " + seq + " " + jpg.Length + "\n", jpg);
+                        Write(output, "F " + c.Id + " " + seq + " " + UnixMs(got) + " " + jpg.Length + "\n", jpg);
                         fc.SentSeq = seq; fc.SentAt = now; lastWrite = now;
                     }
                     if ((now - lastWrite).TotalSeconds >= 10) { Write(output, "H\n", null); lastWrite = now; }   // heartbeat: notices closed browsers
@@ -557,7 +632,11 @@ namespace CamWall
         {
             if (fc.JpegCounted) { Interlocked.Decrement(ref fc.Cam.JpegViewers); fc.JpegCounted = false; }
             if (fc.Video != null) { ReleaseVideo(fc.Video); fc.Video = null; }
+            if (fc.Ov != null) { ReleaseOverlay(fc.Ov); fc.Ov = null; }
         }
+
+        // UTC milliseconds of a DateTime kept in UTC (0 for "never")
+        static long UnixMs(DateTime utc) { return utc == DateTime.MinValue ? 0 : (long)(utc - DateTime.UnixEpoch).TotalMilliseconds; }
 
         static void Write(Stream output, string head, byte[] body)
         {

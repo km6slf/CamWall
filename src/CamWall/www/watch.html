@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch for a person - CamWall</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#2d333b; --text:#e6edf3; --muted:#8b949e;
+          --live:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI",system-ui,sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line);
+           position:sticky; top:0; z-index:5; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .spacer { flex:1; }
+  .muted { color:var(--muted); font-size:13px; }
+  main { max-width:1100px; margin:0 auto; padding:14px; display:grid; gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .card h2 { font-size:15px; margin:0 0 8px; }
+  .btn { background:#21262d; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 12px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; }
+  .btn:hover { border-color:var(--accent); }
+  .btn.primary { background:#1f6feb; border-color:#1f6feb; }
+  .btn.bad { border-color:var(--bad); color:#ffb4ae; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  input, select, textarea { background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  .form { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:10px 14px; }
+  .form label { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:13px; }
+  .form .wide { grid-column:1/-1; }
+  .msg { min-height:18px; margin-top:8px; }
+  .msg.err { color:var(--bad); } .msg.ok { color:var(--live); }
+  .note { background:rgba(210,153,34,.12); border:1px solid var(--warn); border-radius:6px; padding:8px 12px; font-size:13px; }
+  #pick { display:none; margin-top:8px; }
+  #pickCanvas { max-width:100%; border:1px solid var(--line); cursor:crosshair; touch-action:none; }
+  #preview { max-width:180px; max-height:180px; border:1px solid var(--line); display:none; }
+  .watch { border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:10px; display:grid; grid-template-columns:auto 1fr; gap:12px; }
+  .watch.ended { opacity:.7; }
+  .thumb { width:112px; height:112px; border:1px solid var(--line); border-radius:4px; background:#000; object-fit:cover; }
+  .alerts { grid-column:1/-1; display:flex; flex-direction:column; gap:8px; }
+  .alert { display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-top:1px solid var(--line); padding-top:8px; }
+  .alert img { width:96px; height:96px; border:1px solid var(--line); border-radius:4px; background:#000; }
+  .tag { font-size:11px; border:1px solid var(--line); border-radius:10px; padding:0 7px; color:var(--muted); }
+  .tag.confirmed { border-color:var(--live); color:var(--live); } .tag.dismissed { color:var(--muted); } .tag.new { border-color:var(--bad); color:#ffb4ae; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Watch for a person</h1>
+  <a class="btn" href="/">&larr; Camera wall</a>
+  <span class="spacer"></span>
+  <span class="muted" id="who"></span>
+</header>
+<main>
+  <div class="note">CamWall AI raises <b>possible matches</b> only, on the cameras an admin marked as face watch cameras (entrances, choke points). It
+    misses people who look away, are far from the camera or are partly hidden. Check every alert yourself; nothing happens automatically.
+    A watch ends after 12 hours, when ended or found, or when the NVR deployment ends; the enrolled face is then deleted.
+    <span id="govNote"></span></div>
+  <div class="card" id="camCard"><h2>Cameras checked for faces</h2><div id="camNote" class="muted">Loading...</div><div class="msg" id="camMsg"></div></div>
+
+  <div class="card">
+    <h2>Start a watch</h2>
+    <form id="startForm">
+      <div class="form">
+        <div class="wide row">
+          <label class="btn">Upload a photo <input type="file" id="file" accept="image/*" style="display:none"></label>
+          <span class="muted">or pick a face from a camera:</span>
+          <select id="camSel"><option value="">Camera...</option></select>
+          <button class="btn" type="button" id="loadCam">Show its picture</button>
+          <img id="preview" alt="Photo to enrol">
+          <button class="btn" type="button" id="cropBtn" style="display:none">Crop to one face</button>
+        </div>
+        <div class="wide" id="pick">
+          <div class="muted" id="pickHelp">Drag a box around the person's face, then click <b>Use this face</b>. The picture stays in this browser; only the face area is sent.</div>
+          <canvas id="pickCanvas"></canvas>
+          <div class="row"><button class="btn" type="button" id="useFace" disabled>Use this face</button><button class="btn" type="button" id="cancelPick">Cancel</button></div>
+        </div>
+        <label>Label (what operators see) <input id="label" maxlength="80" placeholder="Missing child, 7, blue shirt" required></label>
+        <label>Purpose <input id="purpose" maxlength="200" placeholder="Locate a missing child at the county fair" required></label>
+        <label>Basis <select id="basis" required>
+          <option value="">Choose...</option>
+          <option value="missing_person">Missing person report</option>
+          <option value="exigent">Exigent circumstances</option>
+          <option value="warrant">Warrant</option>
+          <option value="court_order">Court order</option>
+          <option value="consent">Consent of the person or their guardian</option></select></label>
+        <label>Reference (case, warrant or court order number) <input id="reference" maxlength="120"></label>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="startBtn">Start watching</button><span class="muted">The photo goes to CamWall AI only; CamWall does not keep it.</span></div>
+      <div class="msg" id="startMsg"></div>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Active watches</h2>
+    <div id="active"><span class="muted">Loading...</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Ended in the last 7 days</h2>
+    <div id="ended" class="muted"></div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const BASIS = { missing_person: 'Missing person report', exigent: 'Exigent circumstances', warrant: 'Warrant', court_order: 'Court order', consent: 'Consent' };
+let photo = null, data = null, admin = false, skew = 0;
+
+async function call(path, body) {
+  const r = await fetch('/api/watch/' + path, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (r.status === 401) { location.href = '/login?next=/watch'; throw new Error('Please log in again.'); }
+  let j; try { j = await r.json(); } catch (e) { throw new Error('Server error (' + r.status + ')'); }
+  if (!j.ok) { const e = new Error(j.reason || j.error || 'Failed'); e.data = j; throw e; }
+  return j;
+}
+function say(id, text, ok) { const m = $(id); m.textContent = text || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+
+// A photo, upright, no larger than 1600 px on its long side, as JPEG (the browser applies the EXIF orientation).
+async function toJpeg(source, sx, sy, sw, sh) {
+  const s = Math.min(1, 1600 / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * s); c.height = Math.round(sh * s);
+  c.getContext('2d').drawImage(source, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.92);
+}
+function setPhoto(url) { photo = url; $('preview').src = url || ''; $('preview').style.display = url ? '' : 'none'; $('cropBtn').style.display = url ? '' : 'none'; }
+
+$('file').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' }); setPhoto(await toJpeg(bmp, 0, 0, bmp.width, bmp.height)); bmp.close(); say('startMsg', ''); }
+  catch (err) { say('startMsg', 'That file is not a picture this browser can read.'); }
+  e.target.value = '';
+});
+
+// ---- pick one face: from a camera's picture (a paused frame: the camera's full-resolution snapshot), or from the
+// uploaded photo when it holds several faces. CamWall AI's refusal lists the faces it found (fractions of the picture);
+// they are drawn numbered, and a click inside one selects it. Dragging a box works in every case.
+let pickImg = null, sel = null, drag = null, faceBoxes = [], resubmit = false;
+function openPicker(img, boxes, help) {
+  pickImg = img; sel = null; faceBoxes = boxes || [];
+  $('pickHelp').innerHTML = help;
+  $('pick').style.display = 'block'; drawPick();
+  $('pick').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function imageFrom(url) { return new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = fail; i.src = url; }); }
+$('loadCam').addEventListener('click', async () => {
+  const id = $('camSel').value; if (!id) return;
+  say('startMsg', 'Getting the picture...', true);
+  try {
+    const img = await imageFrom('/api/snapshot/' + encodeURIComponent(id) + '?stamp=0&t=' + Date.now());
+    resubmit = false;
+    openPicker(img, [], 'Drag a box around the person\'s face, then click <b>Use this face</b>. The picture stays in this browser; only the face area is sent.');
+    say('startMsg', '');
+  } catch (e) { say('startMsg', 'No picture from this camera right now.'); }
+});
+$('cropBtn').addEventListener('click', async () => {
+  if (!photo) return;
+  resubmit = false;
+  openPicker(await imageFrom(photo), [], 'Drag a box around the person\'s face, then click <b>Use this face</b>.');
+});
+function drawPick() {
+  const c = $('pickCanvas'); c.width = pickImg.naturalWidth; c.height = pickImg.naturalHeight;
+  const g = c.getContext('2d'), lw = Math.max(2, c.width / 400);
+  g.drawImage(pickImg, 0, 0);
+  g.font = 'bold ' + Math.max(14, Math.round(c.width / 45)) + 'px sans-serif'; g.textBaseline = 'bottom';
+  faceBoxes.forEach((b, i) => {
+    g.strokeStyle = '#58a6ff'; g.lineWidth = lw; g.setLineDash([lw * 3, lw * 2]); g.strokeRect(b.x, b.y, b.w, b.h); g.setLineDash([]);
+    g.fillStyle = '#58a6ff'; g.fillText(String(i + 1), b.x, b.y - lw);
+  });
+  if (sel) { g.strokeStyle = '#3fb950'; g.lineWidth = lw * 1.5; g.strokeRect(sel.x, sel.y, sel.w, sel.h); }
+  $('useFace').disabled = !sel || sel.w < 8 || sel.h < 8;
+}
+function pt(e) { const c = $('pickCanvas'), r = c.getBoundingClientRect(); return { x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height }; }
+$('pickCanvas').addEventListener('pointerdown', e => { drag = pt(e); e.target.setPointerCapture(e.pointerId); });
+$('pickCanvas').addEventListener('pointermove', e => {
+  if (!drag) return; const p = pt(e);
+  if (Math.abs(p.x - drag.x) < 4 && Math.abs(p.y - drag.y) < 4) return;   // still a click
+  sel = { x: Math.min(drag.x, p.x), y: Math.min(drag.y, p.y), w: Math.abs(p.x - drag.x), h: Math.abs(p.y - drag.y) }; drawPick();
+});
+$('pickCanvas').addEventListener('pointerup', e => {
+  const p = pt(e), click = drag && Math.abs(p.x - drag.x) < 4 && Math.abs(p.y - drag.y) < 4;
+  drag = null;
+  if (!click) return;
+  // a click selects the smallest listed face under the pointer
+  const hit = faceBoxes.filter(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  sel = hit ? { x: hit.x, y: hit.y, w: hit.w, h: hit.h } : null;
+  drawPick();
+});
+$('cancelPick').addEventListener('click', () => { $('pick').style.display = 'none'; pickImg = null; faceBoxes = []; resubmit = false; });
+$('useFace').addEventListener('click', async () => {
+  // the box plus a margin, so the face detector sees the whole head
+  const m = Math.max(sel.w, sel.h) * 0.6, W = pickImg.naturalWidth, H = pickImg.naturalHeight;
+  const x = Math.max(0, sel.x - m), y = Math.max(0, sel.y - m), x2 = Math.min(W, sel.x + sel.w + m), y2 = Math.min(H, sel.y + sel.h + m);
+  setPhoto(await toJpeg(pickImg, x, y, x2 - x, y2 - y));
+  $('pick').style.display = 'none'; pickImg = null; faceBoxes = [];
+  if (resubmit) { resubmit = false; $('startForm').requestSubmit(); }
+});
+
+$('startForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!photo) { say('startMsg', 'Add a photo of the person, or pick their face from a camera.'); return; }
+  $('startBtn').disabled = true; say('startMsg', 'Checking the photo...', true);
+  try {
+    const j = await call('start', { photo, label: $('label').value.trim(), purpose: $('purpose').value.trim(), basis: $('basis').value, reference: $('reference').value.trim() });
+    say('startMsg', 'Watching for "' + $('label').value.trim() + '".' + (j.warning ? ' ' + j.warning : ''), !j.warning);
+    setPhoto(null); $('label').value = ''; $('purpose').value = ''; $('reference').value = ''; $('basis').value = '';
+    load();
+  } catch (err) {
+    const f = err.data && Array.isArray(err.data.faces) ? err.data.faces : null;
+    if (f && f.length > 1 && photo) {
+      // several faces: show the photo with them marked; picking one crops to it and starts the watch again
+      const img = await imageFrom(photo), W = img.naturalWidth, H = img.naturalHeight;
+      resubmit = true;
+      openPicker(img, f.map(b => ({ x: b[0] * W, y: b[1] * H, w: b[2] * W, h: b[3] * H })),
+        f.length + ' faces were found. Click the person\'s face (or drag a box around it), then click <b>Use this face</b>. Only that face is sent.');
+      say('startMsg', 'Choose which face to watch for.', true);
+    } else say('startMsg', err.message);
+  }
+  $('startBtn').disabled = false;
+});
+
+// ---- the lists
+function left(sec) { if (sec <= 0) return 'ending'; const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return (h ? h + ' h ' : '') + m + ' min left'; }
+function when(ms) { return new Date(ms).toLocaleString(); }
+function alertHtml(w, a) {
+  return '<div class="alert"><img alt="Enrolled" src="/api/watch/' + encodeURIComponent(w.id) + '/thumb" title="Enrolled photo">' +
+    (a.hasCrop ? '<img alt="Live" src="/api/watch/alert/' + encodeURIComponent(a.id) + '/crop" title="Live camera">' : '') +
+    '<div><b>Possible match: ' + esc(w.label) + '</b><br>score ' + a.score.toFixed(3) + ' on <b>' + esc(a.cameraName) + '</b>, ' + esc(when(a.utc - skew)) +
+    '<br><a href="/?cam=' + encodeURIComponent(a.camera) + '">Live tile</a> <span class="tag ' + esc(a.state) + '">' +
+    esc(a.state === 'new' ? 'to check' : a.state === 'confirmed' ? 'confirmed by ' + a.reviewer : 'not this person (' + a.reviewer + ')') + '</span></div>' +
+    (a.state === 'new' && w.state === 'active' ? '<div class="row"><button class="btn" data-confirm="' + esc(w.id) + '" data-alert="' + esc(a.id) + '">Confirmed</button>' +
+      '<button class="btn" data-dismiss="' + esc(w.id) + '" data-alert="' + esc(a.id) + '">Not this person</button></div>' : '') + '</div>';
+}
+function render() {
+  const act = data.watches.filter(w => w.state === 'active'), ended = data.watches.filter(w => w.state !== 'active');
+  $('active').innerHTML = act.length ? act.map(w =>
+    '<div class="watch"><img class="thumb" alt="Enrolled" src="/api/watch/' + encodeURIComponent(w.id) + '/thumb"><div>' +
+    '<b>' + esc(w.label) + '</b> <span class="tag">' + esc(left(w.secondsLeft)) + '</span>' + (w.renewed ? ' <span class="tag">renewed by ' + esc(w.renewedBy) + '</span>' : '') +
+    '<div class="muted">' + esc(w.purpose) + '<br>Basis: ' + esc(BASIS[w.basis] || w.basis) + (w.reference ? ' (' + esc(w.reference) + ')' : '') +
+    (w.government ? ' · government agency' : '') + '<br>Started by ' + esc(w.createdBy) + ', ' + esc(when(w.createdUtc - skew)) + ' · ' + w.alerts.length + ' alert(s)</div>' +
+    '<div class="row" style="margin-top:6px"><button class="btn" data-found="' + esc(w.id) + '">Mark found</button><button class="btn bad" data-end="' + esc(w.id) + '">End</button>' +
+    (admin && !w.renewed ? '<button class="btn" data-renew="' + esc(w.id) + '">Renew for 12 hours</button>' : '') + '</div></div>' +
+    '<div class="alerts">' + w.alerts.map(a => alertHtml(w, a)).join('') + '</div></div>').join('') : '<span class="muted">No active watch.</span>';
+  $('ended').innerHTML = ended.length ? ended.map(w => '<div style="margin-bottom:6px"><b>' + esc(w.label) + '</b> · ' + esc(w.endReason) + ' ' + esc(when(w.endedUtc - skew)) +
+    (w.endedBy && w.endedBy !== 'system' ? ' by ' + esc(w.endedBy) : '') + ' · started by ' + esc(w.createdBy) + ' · ' + w.alerts.length + ' alert(s), ' +
+    w.alerts.filter(a => a.state === 'confirmed').length + ' confirmed. The face data was deleted.</div>').join('') : 'None.';
+  const st = data.settings;
+  $('govNote').textContent = st.government ? 'This deployment is run for a government agency (' + st.governmentSource + '): consent is not a basis; record a missing-person report, exigent circumstances, or a warrant or court order.'
+                                           : 'Not run for a government agency (' + st.governmentSource + ').';
+  if (!st.modelsReady) $('govNote').textContent += ' Face watch is not available on CamWall AI: ' + st.models;
+  renderCams(st);
+}
+// Face watch runs only on cameras an admin chose (entrances, choke points). Show which, warn when none, and let admins choose.
+function renderCams(st) {
+  const marked = new Set((st.faceCameras || []).map(c => c.id)), all = st.cameras || [];
+  const none = marked.size === 0;
+  $('camCard').style.borderColor = none ? 'var(--warn)' : '';
+  let h = none ? '<b style="color:var(--warn)">No camera is checked for faces, so a watch cannot raise any alert.</b> ' +
+                 (admin ? 'Tick the entrances or choke points to check:' : 'Ask an admin to choose face watch cameras here.')
+               : 'Checking ' + (st.faceCameras || []).map(c => '<b>' + esc(c.name) + '</b>').join(', ') + ' while a watch is active.' + (admin ? ' Change:' : '');
+  if (admin) h += '<div class="row" style="margin-top:6px">' + (all.length ? all.map(c => '<label class="muted" style="margin-right:14px"><input type="checkbox" data-facecam="' + esc(c.id) + '"' +
+    (marked.has(c.id) ? ' checked' : '') + '> ' + esc(c.name) + '</label>').join('') : 'CamWall AI is not analysing any camera yet.') + '</div>';
+  $('camNote').innerHTML = h;
+}
+document.addEventListener('change', async e => {
+  const cam = e.target.dataset && e.target.dataset.facecam;
+  if (!cam) return;
+  e.target.disabled = true; say('camMsg', '');
+  try { await call('settings', { camera: cam, faceWatch: e.target.checked }); say('camMsg', 'Saved.', true); await load(); }
+  catch (err) { e.target.checked = !e.target.checked; e.target.disabled = false; say('camMsg', err.message); }
+});
+async function load() {
+  try { data = await call('list'); admin = data.admin; skew = data.nowUtc - Date.now(); render(); }
+  catch (e) { $('active').innerHTML = '<span class="msg err">' + esc(e.message) + '</span>'; }
+}
+document.addEventListener('click', async e => {
+  const d = e.target.dataset;
+  try {
+    if (d.confirm) await call(d.confirm + '/confirm', { alertId: d.alert });
+    else if (d.dismiss) await call(d.dismiss + '/dismiss', { alertId: d.alert });
+    else if (d.found) { if (!confirm('Mark this person found? The watch ends and the enrolled face is deleted.')) return; await call(d.found + '/found', {}); }
+    else if (d.end) { if (!confirm('End this watch? The enrolled face is deleted.')) return; await call(d.end + '/end', {}); }
+    else if (d.renew) {
+      const basis = prompt('Basis for the renewal (missing_person, exigent, warrant, court_order or consent):', 'missing_person'); if (!basis) return;
+      const reference = prompt('Reference (case, warrant or court order number):', '') || '';
+      await call(d.renew + '/renew', { basis: basis.trim(), reference: reference.trim() });
+    } else return;
+    load();
+  } catch (err) { alert(err.message); }
+});
+
+(async () => {
+  const me = await (await fetch('/api/me', { cache: 'no-store' })).json();
+  if (!me.loggedIn && me.authRequired) { location.href = '/login?next=/watch'; return; }
+  $('who').textContent = me.user ? me.user + ' (' + me.role + ')' : '';
+  try { const s = await (await fetch('/api/cameras', { cache: 'no-store' })).json(); for (const c of s.cameras) { const o = document.createElement('option'); o.value = c.id; o.textContent = c.name; $('camSel').appendChild(o); } } catch (e) { }
+  load(); setInterval(load, 10000);
+})();
+</script>
+</body>
+</html>

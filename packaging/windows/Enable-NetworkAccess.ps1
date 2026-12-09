@@ -33,6 +33,7 @@ if ($ApplyRequest) {
 if ($Remove) {
   Get-NetFirewallRule -DisplayName 'CamWall' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   Get-NetFirewallRule -DisplayName 'CamWall (TCP *)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  Get-NetFirewallRule -DisplayName 'CamWall (mDNS)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   Get-NetFirewallRule -DisplayName 'CamWall time server' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   $marker = Join-Path $resultDir 'w32time-before.json'
   if (Test-Path $marker) {
@@ -67,12 +68,13 @@ if ($Install) {
   $sddl = "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;$sid)"
   $svc.GetFolder('\').RegisterTaskDefinition($task, $def, 6, 'SYSTEM', $null, 5, $sddl) | Out-Null
   Write-Host "Task '$task' registered (runs as SYSTEM; $Account may start it)."
-  # First rule: CamWall's defaults until Settings changes them (private networks, port from config.json).
+  # First rules: CamWall's defaults until Settings changes them (private and domain networks, as the add-ons' installers
+  # use; port from config.json).
   $port = 8088
   try { $cfg = Get-Content -Raw (Join-Path (Split-Path $DataDir) 'config.json') | ConvertFrom-Json; if ($cfg.port) { $port = [int]$cfg.port } } catch { }
   New-Item -ItemType Directory -Force $DataDir | Out-Null
   $init = Join-Path $env:TEMP 'camwall-initial-request.json'
-  [IO.File]::WriteAllText($init, (@{ id = 'setup'; access = 'network'; port = $port; profiles = @('Private');
+  [IO.File]::WriteAllText($init, (@{ id = 'setup'; access = 'network'; port = $port; profiles = @('Private', 'Domain');
     allowed = @('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7', 'fe80::/10') } | ConvertTo-Json))
   & $helper -RequestFile $init -Program $Program -ResultDir $resultDir
   Remove-Item $init

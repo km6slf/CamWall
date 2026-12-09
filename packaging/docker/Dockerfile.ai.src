@@ -1,0 +1,41 @@
+# CamWall AI container image built from source, models included: no .NET needed on the host. The context is the
+# whole repository:
+#   docker build -f packaging/docker/Dockerfile.ai.src -t camwall-ai https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+#   (or from a clone, in the repo root:  docker build -f packaging/docker/Dockerfile.ai.src -t camwall-ai .)
+#   docker run -d --name camwall-ai --network host -v camwall-ai-data:/var/lib/camwall-ai --restart unless-stopped camwall-ai
+# The image is the same as Dockerfile.ai.local's (see there for MemryX, VA-API and NVIDIA). Use #main instead of
+# #camwall-2.2-addons once 2.2 is released. The build downloads the models (about 300 MB) from their publishers.
+
+# ---- build (on the build machine's own architecture; dotnet cross-builds for ARM64)
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl unzip python3-numpy python3-onnx \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN sh src/CamWall.Ai/tools/get-models.sh \
+ && arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
+ && dotnet publish src/CamWall.Ai/CamWall.Ai.csproj -c Release -r "linux-$arch" -o /out -nologo -v q \
+ && rm -f /out/memx_shim.dll
+
+# ---- runtime
+FROM debian:trixie-slim
+RUN set -eu \
+ && apt-get update \
+ && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 pciutils tzdata \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --home-dir /var/lib/camwall-ai --shell /usr/sbin/nologin camwall-ai \
+ && mkdir -p /var/lib/camwall-ai && chown camwall-ai:camwall-ai /var/lib/camwall-ai
+COPY --from=build /out/ /opt/camwall-ai/
+# pciutils (lspci, with pci.ids): the Hardware page and log name GPUs by model, not "Intel GPU (device e211)".
+# The MemryX runtime (libmemx-accl) is not in Debian: mount it from the host, or extend this image with MemryX's
+# packages from https://developer.memryx.com. Without it CamWall AI uses ONNX Runtime on the CPU.
+ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-ai/.net \
+    CAMWALL_AI_HOME=/var/lib/camwall-ai \
+    NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
+USER camwall-ai
+VOLUME /var/lib/camwall-ai
+EXPOSE 8090
+ENTRYPOINT ["/opt/camwall-ai/CamWallAI"]

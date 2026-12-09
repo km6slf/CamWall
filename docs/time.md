@@ -17,8 +17,11 @@ CamWall needs to know the right time before it sets any camera. It uses, in orde
    for the difference in everything it does; the computer's own clock isn't changed. It's off by default so that
    CamWall contacts nothing on the internet unless you choose; most computers already sync their clock (source 2).
 2. **The operating system's time sync.** On Windows, Windows Time synced within the last 48 hours; on Linux,
-   `timedatectl` reports the clock as synchronized. A computer that was online yesterday is still trusted at
-   today's event.
+   the kernel reports the clock as synchronized (`adjtimex`: set by chrony, systemd-timesyncd or ntpd, with a
+   maximum error under 1.5 s), or `timedatectl` does. The kernel check also works in Docker, where it reads the
+   host's sync state. A virtual machine's clocksource (`kvm-clock`, Hyper-V) is not a sync by itself. A computer
+   that was online yesterday is still trusted for showing and stamping time at today's event (but see
+   **Automatic sync** below for setting cameras).
 3. **An admin's confirmation.** With no internet and no recent sync, admins see **"Is this time correct?"** on the
    wall and in Settings. Check it against a phone:
    - **Yes, it's correct**: CamWall uses its current time.
@@ -66,6 +69,29 @@ time zone or daylight-saving setting on the camera doesn't matter, because CamWa
 When **Keep camera clocks right** is on (the default) and a camera is more than **2 seconds** off, CamWall sets
 the camera's clock to CamWall's time, in UTC, keeping the camera's own time zone. It then reads the clock again to
 confirm. CamWall times the request to the start of a second, so the camera ends up within about a tenth of a second.
+
+**Automatic sync sets a camera only from a time source that is known good right now.** Before each pass (every
+10 minutes, and the source is re-checked every minute) CamWall, or the NVR while it keeps the clocks, needs one of:
+
+| Source | Counts when |
+|---|---|
+| Internet time check (CamWall) | answered within the last 90 minutes |
+| Linux time sync | the kernel says synced (`STA_UNSYNC` clear) with a maximum error under 1.5 s; in Docker this is the host's sync |
+| Windows Time | last successful sync within 12 hours and root dispersion under 2 s (`w32tm /query /status`) |
+| GPS (NVR) | the NVR's GPS receiver has a fix and agrees with the computer's clock |
+| An admin's confirmation (CamWall, Settings > Time) | within the last 4 hours (a confirmation can't notice drift) |
+| A deployment's time confirmation (NVR preflight) | in the running deployment, within the last 4 hours |
+
+Without one, camera clocks are still read, logged and shown, but not set. Settings > Time (and the NVR's status
+page) says why, for example "Camera clocks not set: this computer's time isn't confirmed (the last time sync was
+3 days ago (Windows Time))". The change between "set" and "not set" is logged once, not at every pass. Windows
+syncs only once a week by default; for automatic sync on Windows, turn on the internet time check or make Windows
+Time sync more often. **Sync clocks** and a camera's **Sync** button stay a manual choice: they need CamWall's time
+to be trusted (sources 1-3 above), not this stricter rule.
+
+While a paired NVR keeps the clocks (see [add-ons](addons.md#clock-keeper)), it sets a clock only when CamWall's
+**Keep camera clocks right**, the NVR's own `clockSync` (config.json, default on: follow CamWall) and the camera's
+own setting all allow it, and the rule above holds on the NVR's computer.
 
 - To leave one camera alone, open its **Edit** panel, then **Camera clock**, and clear **Keep this camera's clock right**.
 - **Sync clocks** (Settings > Cameras) or a camera's **Sync** button sets cameras now, even those with automatic

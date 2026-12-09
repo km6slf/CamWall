@@ -1,20 +1,29 @@
 # CamWall with Docker Compose (save this file anywhere, then:  docker compose up -d)
-# Builds the image from the CamWall release on GitHub. Host networking lets CamWall find cameras (ONVIF,
-# AREDN node) and announce camwall.local.
+# Until 2.2 is released this builds CamWall from source on the camwall-2.2-addons branch (no .NET needed on the
+# host). After the release, switch to the smaller release-based image:
+#   context: https://github.com/km6slf/CamWall.git#main:packaging/docker   (no dockerfile line)
+# Host networking lets CamWall find cameras (ONVIF, AREDN node) and announce camwall.local.
 services:
   camwall:
     build:
-      context: https://github.com/km6slf/CamWall.git#main:packaging/docker
-      args:
-        VERSION: "2.1.0"
+      context: https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+      dockerfile: packaging/docker/Dockerfile.src
     image: camwall
     container_name: camwall
     network_mode: host
     restart: unless-stopped
     volumes:
       - camwall-data:/var/lib/camwall
-    # GPU video encoding on Intel/AMD (VA-API): uncomment
+    # Your time zone, by name: times in the pages, stamps and logs follow it. (Mounting /etc/localtime doesn't work:
+    # in these Debian trixie images it is a link to Etc/UTC, and .NET takes the zone's name from the link.)
+    environment:
+      TZ: America/Los_Angeles
+    # GPU video encoding on Intel/AMD (VA-API): uncomment, and set the host's render and video group IDs
+    # (getent group render video). NVIDIA: use "gpus: all" with the NVIDIA Container Toolkit instead.
     # devices:
     #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "993"      # render
+    #   - "44"       # video
 volumes:
   camwall-data:

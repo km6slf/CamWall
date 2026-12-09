@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- CamWall AI background service (launchd). Runs as the hidden "_camwallai" account created by the installer;
+     KeepAlive restarts it after a crash or a restart from its web pages. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.camwall.ai</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/CamWallAI/CamWallAI</string>
+    <string>--home</string>
+    <string>/Library/Application Support/CamWallAI</string>
+  </array>
+  <key>UserName</key><string>_camwallai</string>
+  <key>GroupName</key><string>_camwallai</string>
+  <key>WorkingDirectory</key><string>/Library/Application Support/CamWallAI</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DOTNET_BUNDLE_EXTRACT_BASE_DIR</key><string>/Library/Application Support/CamWallAI/.net</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>StandardOutPath</key><string>/Library/Application Support/CamWallAI/launchd.log</string>
+  <key>StandardErrorPath</key><string>/Library/Application Support/CamWallAI/launchd.log</string>
+</dict>
+</plist>

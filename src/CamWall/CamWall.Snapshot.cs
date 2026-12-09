@@ -41,19 +41,20 @@ namespace CamWall
         // Full-screen stream first (largest picture); the last received picture if the camera doesn't answer.
         static byte[] BestSnapshot(Camera c, out DateTime taken, out bool fresh)
         {
-            string snap, mjpeg, user, pass;
+            string snap, mjpeg, rtsp, user, pass;
             byte[] cached; DateTime lastOk; bool lastHd;
             lock (c.Lock)
             {
-                snap = c.HiSnap ?? c.GridSnap; mjpeg = c.HiMjpeg ?? c.GridMjpeg;
+                snap = c.HiSnap ?? c.GridSnap; mjpeg = c.HiMjpeg ?? c.GridMjpeg; rtsp = c.HiRtsp ?? c.GridRtsp;
                 user = c.User; pass = c.Pass;
-                cached = c.Jpeg; lastOk = c.LastOk; lastHd = c.LastWasHd || (c.HiSnap == null && c.HiMjpeg == null);
+                cached = c.Jpeg; lastOk = c.LastOk; lastHd = c.LastWasHd || (c.HiSnap == null && c.HiMjpeg == null && c.HiRtsp == null);
             }
             fresh = true;
             // already streaming the full-size picture: the newest frame is as good as a new request
             if (cached != null && lastHd && (DateTime.UtcNow - lastOk).TotalSeconds < 2) { taken = lastOk; return cached; }
             HttpResult r = snap != null ? Http("GET", snap, CredOf(user, pass), 30000, null, null)
-                         : mjpeg != null ? MjpegSnapshot(mjpeg, user, pass, 15000) : null;
+                         : mjpeg != null ? MjpegSnapshot(mjpeg, user, pass, 15000)
+                         : rtsp != null ? RtspSnapshot(c, rtsp, user, pass, 20000) : null;
             if (r != null && r.Status == 200 && IsJpeg(r.Body)) { taken = DateTime.UtcNow; return r.Body; }
             fresh = false;
             taken = lastOk;
@@ -75,7 +76,7 @@ namespace CamWall
                         (FontFile != null ? ":fontfile='" + FontFile.Replace("\\", "/").Replace(":", "\\:") + "'" : "");
             try
             {
-                var p = Process.Start(new ProcessStartInfo {
+                var p = ChildProcesses.Start(new ProcessStartInfo {
                     FileName = FfmpegPath, UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     Arguments = "-hide_banner -loglevel error -nostdin -f image2pipe -c:v mjpeg -i pipe:0 -vf \"" + vf.Replace("\"", "\\\"") +

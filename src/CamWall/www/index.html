@@ -68,6 +68,71 @@
   select { flex:1; background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
   #ptzmsg { color:var(--warn); font-size:12px; min-height:16px; }
   .hint { color:var(--muted); font-size:12px; }
+  /* 2.2: event badges, tile menu, High-event banner, CamWall AI overlays */
+  canvas.ov { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; }
+  .badge { position:absolute; top:6px; left:6px; display:none; gap:5px; align-items:center; max-width:75%; z-index:2;
+           background:rgba(0,0,0,.7); border:1px solid var(--line); border-radius:4px; padding:1px 6px; font-size:12px; cursor:pointer; }
+  .badge.sev-High { border-color:var(--bad); color:#ffb4ae; }
+  .badge.sev-Medium { border-color:var(--warn); color:#f2cc60; }
+  .badge span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .badge .bage { color:var(--muted); flex:none; }
+  .more { position:absolute; top:4px; right:4px; z-index:3; background:rgba(0,0,0,.6); color:#fff; border:1px solid var(--line);
+          border-radius:4px; width:26px; height:24px; cursor:pointer; font-size:15px; line-height:1; display:none; }
+  .tile:hover .more, .more.show { display:block; }
+  #menu { position:fixed; z-index:20; display:none; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:4px; min-width:170px; }
+  #menu button { display:block; width:100%; text-align:left; background:none; border:none; color:var(--text); padding:6px 10px; font:inherit; cursor:pointer; border-radius:4px; }
+  #menu button:hover { background:#21262d; }
+  #alert { display:none; background:#5a1d1d; border-bottom:2px solid var(--bad); padding:6px 14px; gap:10px; align-items:center; flex-wrap:wrap; }
+  #alert b { color:#fff; }
+  #alert .btn { padding:2px 8px; font-size:12px; }
+  /* face watch: possible matches, for users with face search only */
+  #fwalert { display:none; background:#3d1a4a; border-bottom:2px solid #d2a8ff; padding:8px 14px; gap:14px; align-items:center; flex-wrap:wrap; }
+  #fwalert .fw { display:flex; gap:8px; align-items:center; }
+  #fwalert img { width:72px; height:72px; border:1px solid var(--line); border-radius:4px; background:#000; }
+  #fwalert .btn { padding:2px 8px; font-size:12px; }
+  /* Alerts sidebar: the add-ons' recent events, newest first (on wide screens it narrows the wall, on narrow ones it overlays) */
+  :root { --aw:340px; }
+  @media (min-width:900px) { body.aopen { padding-right:var(--aw); } }
+  #apanel { display:none; position:fixed; top:0; right:0; bottom:0; width:var(--aw); max-width:92vw; z-index:6; background:var(--panel);
+            border-left:1px solid var(--line); flex-direction:column; }
+  body.aopen #apanel { display:flex; }
+  @media (max-width:899px) { #apanel { box-shadow:-6px 0 18px rgba(0,0,0,.6); } }
+  #apanel .ahead { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line); }
+  #apanel .ahead h2 { font-size:15px; margin:0; }
+  #apanel .ahead .btn { padding:2px 8px; font-size:12px; }
+  #apanel .afilt { display:flex; gap:6px; padding:8px 10px; border-bottom:1px solid var(--line); }
+  #apanel .afilt select { padding:3px 4px; font-size:12px; min-width:0; }
+  #alist { flex:1; overflow:auto; }
+  #alist .aempty { color:var(--muted); padding:20px 12px; text-align:center; font-size:13px; }
+  .arow { display:flex; gap:8px; padding:7px 10px 7px 7px; border-bottom:1px solid var(--line); border-left:3px solid var(--muted); cursor:pointer; }
+  .arow:hover { background:#1c2129; }
+  .arow.sev-High { border-left-color:var(--bad); }
+  .arow.sev-Medium { border-left-color:var(--warn); }
+  .arow.unread { background:rgba(88,166,255,.07); }
+  .arow.flash { outline:2px solid var(--accent); outline-offset:-2px; }
+  .arow canvas { width:64px; height:40px; flex:none; background:#000; border-radius:3px; }
+  .arow .abody { flex:1; min-width:0; }
+  .arow .atop { display:flex; gap:6px; align-items:baseline; }
+  .arow .asev { font-size:11px; font-weight:700; flex:none; color:var(--muted); }
+  .arow.sev-High .asev { color:var(--bad); }
+  .arow.sev-Medium .asev { color:var(--warn); }
+  .arow .alabel { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .arow .adis { background:none; border:none; color:var(--muted); cursor:pointer; font-size:15px; line-height:1; padding:0 2px; flex:none; }
+  .arow .adis:hover { color:var(--text); }
+  .arow .ameta, .arow .atext { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .arow .ameta { font-variant-numeric:tabular-nums; }
+  .arow .acam { font-size:12px; color:#c9d1d9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .arow .arec { color:var(--accent); font-size:12px; text-decoration:none; }
+  .arow .arec:hover { text-decoration:underline; }
+  .arow .asrc { font-size:10px; color:var(--muted); border:1px solid #444c56; border-radius:3px; padding:0 4px; flex:none; }
+  #ahandle { position:fixed; right:0; top:140px; z-index:6; writing-mode:vertical-rl; background:var(--panel); color:var(--text);
+             border:1px solid var(--line); border-right:none; border-radius:6px 0 0 6px; padding:10px 5px; cursor:pointer; font:inherit;
+             font-size:13px; display:flex; align-items:center; gap:6px; }
+  #ahandle:hover { border-color:var(--accent); }
+  body.aopen #ahandle { display:none; }
+  #aunread { display:none; text-combine-upright:all; background:var(--bad); color:#fff; border-radius:9px; padding:3px 2px; font-size:11px; font-weight:700; }
+  .tile.aflash { outline:3px solid var(--warn); outline-offset:-3px; }
+  #alert a { color:#fff; text-decoration:underline; cursor:pointer; font-size:12px; }
   @media (max-width:800px) { #focus { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) auto; }
                              #fimg { max-height:60vh; } #side { border-left:none; border-top:1px solid var(--line); } }
 </style>
@@ -84,20 +149,42 @@
     <select id="vchoice"><option value="auto">Auto</option><option value="av1">AV1</option><option value="hevc">H.265</option>
       <option value="h264">H.264</option><option value="off">Pictures only</option></select></label>
   <span class="stat" id="sCodec"></span>
+  <label id="ovlabel" style="display:none" title="Draw what CamWall AI detects (boxes, zones, alerts) over the live pictures">
+    <input type="checkbox" id="ovchk"> AI overlays</label>
   <label>Tile size <input type="range" id="size" min="220" max="720" step="20"></label>
   <span class="stat" id="sClock"></span>
   <span class="stat" id="sUser"></span>
+  <a class="btn" id="watchLink" href="/watch" style="display:none" title="Watch for a person (face watch with CamWall AI)">Watch for a person</a>
   <a class="btn" id="settingsLink" href="/settings" style="display:none">&#9881; Settings</a>
   <button class="btn" id="logout" style="display:none">Log out</button>
 </header>
 <div id="banner"></div>
-<div id="timeNote"><b>CamWall's time isn't confirmed</b>, so it isn't setting camera clocks. <a href="/settings#time">Check it in Settings &gt; Time</a></div>
+<div id="alert"></div>
+<div id="fwalert"></div>
+<div id="menu"></div>
+<div id="timeNote"><b>CamWall's time isn't confirmed</b>, so it isn't setting camera clocks<span id="timeWhy"></span>. <a href="/settings#time">Check it in Settings &gt; Time</a> and click "Yes, it's correct" if it is.</div>
 <main id="grid"><div class="empty">Connecting to camera server...</div></main>
+
+<button id="ahandle" title="Alerts from CamWall AI and the NVR">Alerts <span id="aunread"></span></button>
+<aside id="apanel" aria-label="Alerts">
+  <div class="ahead">
+    <h2>Alerts</h2><span class="sub" id="acount"></span><span class="spacer"></span>
+    <button class="btn" id="aseen" title="Mark every alert as seen">Mark all seen</button>
+    <button class="btn" id="aclose" title="Close the alerts">&times;</button>
+  </div>
+  <div class="afilt">
+    <select id="asev" title="Severity"><option value="all">All severities</option><option value="Medium">Medium and High</option><option value="High">High only</option></select>
+    <select id="acam" title="Camera"><option value="">All cameras</option></select>
+  </div>
+  <div id="alist"><div class="aempty">No alerts in the last 24 hours.</div></div>
+</aside>
 
 <div id="focus">
   <div id="fwrap">
     <img id="fimg" alt="">
-    <div id="fstatus"><span class="pill" id="fpill"></span><span id="fage"></span></div>
+    <canvas class="ov" id="fov"></canvas>
+    <div class="badge" id="fbadge"></div>
+    <div id="fstatus" style="z-index:2"><span class="pill" id="fpill"></span><span id="fage"></span></div>
   </div>
   <aside id="side">
     <div>
@@ -111,6 +198,10 @@
     <div class="row">
       <button class="btn" id="snapbtn" title="Download a fresh full-resolution picture (S)">&#128247; Save snapshot</button>
       <button class="btn" id="linkbtn" title="Copy a link that opens this camera directly">&#128279; Copy link</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="recbtn" style="display:none" title="Open this camera's recordings on the NVR, at the current time (new tab)">&#9654; Recordings</button>
+      <button class="btn" id="fqbtn" style="display:none" title="You are on a mesh address, so video is sent small. Full quality uses much more radio bandwidth.">Full quality</button>
     </div>
     <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="stampchk"> Stamp camera name and time on snapshots</label>
     <div id="snapmsg" class="hint" style="min-height:16px"></div>
@@ -155,6 +246,7 @@ function fmtAge(s) {
 // The server pushes every camera's pictures over ONE long response (browsers allow only ~6 connections per server):
 //   "F <camera> <seq> <length>\n" + JPEG bytes      "H\n" = heartbeat
 //   "I <camera> <mime> <length>\n" + video init      "V <camera> <length>\n" + video fragment (see video.js part below)
+//   "A <length>\n" + alerts JSON (the Alerts sidebar, further down)
 class ByteReader {
   constructor(r) { this.r = r; this.chunks = []; this.len = 0; }
   async fill(n) {
@@ -196,6 +288,9 @@ function feedParams() {
   if (focusId) { p.set('focus', focusId); if (hdOn) p.set('hd', '1'); p.set('fps', lowBw() ? 2 : 30); }
   else p.set('fps', lowBw() ? 1 : 5);
   if (lowBw()) p.set('low', '1');
+  if (focusId && fullQ) p.set('fq', '1');
+  if (overlaysOn()) p.set('ov', '1');
+  p.set('as', alertCursor);   // Alerts sidebar: what changed since this cursor, then each new alert
   if (typeof videoCodecs === 'function') { const v = videoCodecs(); if (v) p.set('video', v); }
   return p;
 }
@@ -219,8 +314,11 @@ async function runFeed(url, ctl) {
     const n = +parts[parts.length - 1];
     const data = n > 0 ? await br.bytes(n) : new Uint8Array(0);
     if (ctl.signal.aborted) return;
-    if (parts[0] === 'F') showFrame(parts[1], data);
-    else if ((parts[0] === 'I' || parts[0] === 'V') && typeof videoData === 'function') videoData(parts[0], parts[1], parts[0] === 'I' ? parts[2] : null, data);
+    if (parts[0] === 'F') { showFrame(parts[1], data); if (parts.length >= 5) picUtc.set(parts[1], +parts[3]); }   // F id seq utc len
+    else if ((parts[0] === 'I' || parts[0] === 'V') && typeof videoData === 'function')
+      videoData(parts[0], parts[1], parts[0] === 'I' ? parts[2] : null, data, parts[0] === 'V' && parts.length >= 4 ? +parts[2] : null);   // V id utc0 len
+    else if (parts[0] === 'O' || parts[0] === 'Z') overlayData(parts[0], parts[1], data);
+    else if (parts[0] === 'A') alertsData(data);
   }
 }
 
@@ -267,8 +365,13 @@ function startVideo(id, codecs, init) {
   const video = document.createElement('video');
   video.muted = true; video.autoplay = true; video.playsInline = true; video.disableRemotePlayback = true;
   video.className = focusId === id ? 'fvideo' : 'tvideo';
-  const v = { video, ms: new MS(), sb: null, queue: [init], codec: codecs, bytes: 0, since: Date.now(), rate: 0 };
+  const v = { video, ms: new MS(), sb: null, queue: [init], codec: codecs, bytes: 0, since: Date.now(), rate: 0, utc0: null, mt: null };
   vids.set(id, v);
+  // the media time of the frame actually on screen (for the overlays), where the browser reports it
+  if (video.requestVideoFrameCallback) {
+    const onFrame = (now, md) => { if (vids.get(id) !== v) return; v.mt = md.mediaTime; video.requestVideoFrameCallback(onFrame); };
+    video.requestVideoFrameCallback(onFrame);
+  }
   video.src = URL.createObjectURL(v.ms);
   v.ms.addEventListener('sourceopen', () => {
     try {
@@ -301,10 +404,11 @@ function stopVideo(id) {
   if (host === $('fwrap')) $('fimg').style.display = '';
 }
 function videoReset() { for (const id of [...vids.keys()]) stopVideo(id); }
-function videoData(type, id, codecs, data) {
+function videoData(type, id, codecs, data, utc0) {
   if (type === 'I') { if (codecs === 'none') stopVideo(id); else startVideo(id, codecs, data); return; }
   const v = vids.get(id);
   if (!v) return;
+  if (utc0 > 0) v.utc0 = utc0;
   v.queue.push(data); v.bytes += data.length;
   pump(v);
 }
@@ -349,9 +453,14 @@ function showFrame(id, data) {
 function makeTile(cam) {
   const el = document.createElement('div');
   el.className = 'tile';
-  el.innerHTML = '<img alt=""><div class="msg"></div><div class="bar"><span class="pill"></span>' +
-                 '<span class="name"></span><span class="tag ptz">PTZ</span><span class="age"></span></div>';
-  el.addEventListener('click', () => openFocus(cam.id));
+  el.innerHTML = '<img alt=""><canvas class="ov"></canvas><div class="badge"></div><button class="more" title="More">&#8942;</button>' +
+                 '<div class="msg"></div><div class="bar"><span class="pill"></span>' +
+                 '<span class="name"></span><span class="tag ptz">PTZ</span><span class="tag rec" title="Recorded by the NVR">REC</span><span class="age"></span></div>';
+  el.addEventListener('click', e => {
+    if (e.target.closest('.more')) { e.stopPropagation(); return showMenu(cam.id, e.target.closest('.more')); }
+    if (e.target.closest('.badge')) { e.stopPropagation(); const c = window.cam(cam.id); if (c && c.event && me && me.recordings) return openRecordings(cam.id, c.event.utc, c.event.id); }
+    openFocus(cam.id);
+  });
   const t = { el, img: el.querySelector('img'), seq: -1, busy: false, url: null };
   tiles.set(cam.id, t);
   return t;
@@ -362,7 +471,8 @@ function render(d) {
   const cams = d.cameras;
   const live = cams.filter(c => c.status === 'live').length;
   $('sCount').innerHTML = '<b>' + live + '</b> of <b>' + cams.length + '</b> cameras live';
-  $('sNode').textContent = d.meshEnabled ? 'Mesh node: ' + d.node + (d.discoveryAgeSec >= 0 ? ' · scanned ' + fmtAge(d.discoveryAgeSec) : '') : '';
+  // on a plain LAN (no mesh node has ever answered) the node line stays hidden; Settings > Network still shows it
+  $('sNode').textContent = d.meshEnabled && d.meshNodeSeen ? 'Mesh node: ' + d.node + (d.discoveryAgeSec >= 0 ? ' · scanned ' + fmtAge(d.discoveryAgeSec) : '') : '';
 
   if (!cams.length) {
     const add = me && me.admin ? ' <a href="/settings#find">Open Settings to find and add cameras.</a>' : '';
@@ -389,12 +499,21 @@ function render(d) {
     pill.textContent = c.status.toUpperCase();
     el.querySelector('.name').textContent = c.name;
     el.querySelector('.ptz').style.display = c.ptz ? '' : 'none';
+    el.querySelector('.rec').style.display = c.record && d.nvrPaired ? '' : 'none';
+    el.querySelector('.more').style.display = me && me.recordings ? '' : 'none';
+    setBadge(el.querySelector('.badge'), c);
     el.querySelector('.age').textContent = c.status === 'live' ? fpsText(c) : fmtAge(c.ageSec);
     el.querySelector('.msg').textContent = c.seq === 0 ? 'Waiting for first image...'
       : 'OFFLINE · last image ' + fmtAge(c.ageSec) + (c.error ? ' (' + c.error + ')' : '');
-    el.title = c.name + ' — ' + c.ip + (c.error ? '\n' + c.error : '');
+    el.title = c.name + ' — ' + c.ip + (c.error ? '\n' + c.error : '') + (c.videoNote ? '\n' + c.videoNote : '');
   }
   if (focusId) renderFocus();
+  renderAlert();
+  alertsCameras(cams);
+  clockSkew = d.nowMs ? d.nowMs - Date.now() : 0;
+  $('ovlabel').style.display = d.aiReachable ? '' : 'none';
+  const ovNow = overlaysOn();
+  if (ovNow !== lastOv) { lastOv = ovNow; if (feedCtl) restartFeed(); }
 }
 
 function fpsText(c) {
@@ -492,12 +611,16 @@ function renderFocus() {
   const c = cam(focusId);
   if (!c) return;
   $('fname').textContent = c.name;
-  $('fip').textContent = c.ip + (c.error ? ' — ' + c.error : '');
+  $('fip').textContent = c.ip + (c.error ? ' — ' + c.error : '') + (c.videoNote ? ' — ' + c.videoNote : '');
   const pill = $('fpill');
   pill.className = 'pill ' + c.status; pill.textContent = c.status.toUpperCase();
   $('fage').textContent = c.status === 'live' ? [c.hd ? 'HD' : '', fpsText(c)].filter(Boolean).join(' · ') : 'last image ' + fmtAge(c.ageSec);
   $('hdbtn').style.display = c.hasHd ? '' : 'none';
   $('hdbtn').classList.toggle('on', hdOn);
+  $('recbtn').style.display = me && me.recordings ? '' : 'none';
+  $('fqbtn').style.display = me && me.meshViewer ? '' : 'none';
+  $('fqbtn').classList.toggle('on', fullQ);
+  setBadge($('fbadge'), c);
   const canPtz = c.ptz && me && me.ptz;
   $('ptzbox').style.display = canPtz ? '' : 'none';
   $('noptz').style.display = canPtz ? 'none' : '';
@@ -565,6 +688,8 @@ async function loadPresets(id) {
 }
 $('goto').addEventListener('click', () => { const v = $('presets').value; if (v) ptz({ action: 'preset', token: v }); });
 $('close').addEventListener('click', closeFocus);
+$('recbtn').addEventListener('click', () => { if (focusId) openRecordings(focusId); });
+$('fqbtn').addEventListener('click', () => { fullQ = !fullQ; renderFocus(); restartFeed(); });
 $('hdbtn').addEventListener('click', () => { hdOn = !hdOn; renderFocus(); restartFeed(); });
 $('lowbw').checked = lowBw();
 $('lowbw').addEventListener('change', e => { localStorage.setItem('camwall.lowbw', e.target.checked ? '1' : '0'); restartFeed(); });
@@ -586,6 +711,8 @@ async function loadMe() {
     me = await (await fetch('/api/me', { cache: 'no-store' })).json();
     if (me.authRequired && !me.loggedIn) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); return; }
     $('settingsLink').style.display = me.admin ? '' : 'none';
+    $('watchLink').style.display = me.faceWatch ? '' : 'none';
+    if (me.faceWatch && !fwTimer) { fwTimer = true; pollWatch(); }
     $('logout').style.display = me.authRequired ? '' : 'none';
     $('sUser').textContent = me.authRequired ? me.user + ' (' + me.role + ')' : '';
     if (me.admin) checkTime();
@@ -593,7 +720,7 @@ async function loadMe() {
 }
 // Admins see a note while CamWall can't confirm its time (no internet time, operating system not synced).
 async function checkTime() {
-  try { const t = await (await fetch('/api/time', { cache: 'no-store' })).json(); $('timeNote').style.display = t.ok && !t.trusted ? 'block' : 'none'; } catch (e) { }
+  try { const t = await (await fetch('/api/time', { cache: 'no-store' })).json(); $('timeNote').style.display = t.ok && !t.trusted ? 'block' : 'none'; $('timeWhy').textContent = t.detail ? ' (' + t.detail.split('. ')[0] + ')' : ''; } catch (e) { }
   setTimeout(checkTime, 60000);
 }
 $('logout').addEventListener('click', async () => {
@@ -606,6 +733,412 @@ function showCodecs() {
   $('sCodec').textContent = detectedCodecs.length ? 'decodes: ' + detectedCodecs.map(c => ({ av1: 'AV1', hevc: 'H.265', h264: 'H.264' })[c]).join(', ') : 'no video decoding';
   $('sCodec').title = 'Hardware video decoding this device offers (most compact first)';
 }
+// ---------------------------------------------------------------- 2.2: recordings links, events, AI overlays
+let fullQ = false, clockSkew = 0, lastOv = false;
+// Opens the NVR at this camera and time in a new tab, signed in with a 5-minute token from CamWall.
+async function openRecordings(id, utc, eventId) {
+  const w = window.open('', '_blank');   // open now, inside the click, so popup blockers allow it
+  try {
+    const q = new URLSearchParams({ kind: 'nvr' });
+    if (utc) q.set('utc', utc);
+    if (eventId) q.set('event', eventId);
+    const r = await fetch('/api/open/' + encodeURIComponent(id) + '?' + q, { cache: 'no-store' });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'failed');
+    if (w) { w.opener = null; w.location.href = j.url; } else location.href = j.url;
+  } catch (e) {
+    if (w) w.close();
+    $('banner').textContent = 'Recordings: ' + e.message; $('banner').style.display = 'block';
+    setTimeout(() => $('banner').style.display = 'none', 6000);
+  }
+}
+function showMenu(id, btn) {
+  const m = $('menu'), r = btn.getBoundingClientRect();
+  const items = [['Full screen', () => openFocus(id)]];
+  if (me && me.recordings) items.push(['Recordings', () => openRecordings(id)]);
+  const c = cam(id);
+  if (me && me.recordings && c && c.event) items.push(['Recordings at the event', () => openRecordings(id, c.event.utc, c.event.id)]);
+  items.push(['Copy link', async () => { const l = cameraLink(id); $('banner').textContent = (await copyText(l)) ? 'Link copied: ' + l : 'Copy this link: ' + l; $('banner').style.display = 'block'; setTimeout(() => $('banner').style.display = 'none', 4000); }]);
+  m.innerHTML = '';
+  for (const [label, fn] of items) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { hideMenu(); fn(); }; m.appendChild(b); }
+  m.style.display = 'block';
+  m.style.left = Math.min(r.left, window.innerWidth - m.offsetWidth - 8) + 'px';
+  m.style.top = (r.bottom + 4) + 'px';
+}
+function hideMenu() { $('menu').style.display = 'none'; }
+document.addEventListener('click', e => { if (!e.target.closest('#menu') && !e.target.closest('.more')) hideMenu(); });
+
+const SEV_ICON = { High: '\u26a0', Medium: '\u25b2', Low: '\u25cf' };
+function setBadge(b, c) {
+  const ev = c.event;
+  if (!ev) { b.style.display = 'none'; return; }
+  b.style.display = 'flex';
+  b.className = 'badge sev-' + ev.severity;
+  b.title = (ev.text || ev.label) + ' (' + ev.severity + ', from ' + (ev.from === 'ai' ? 'CamWall AI' : 'the NVR') + ')' + (me && me.recordings ? '\nClick to open the recording' : '');
+  b.innerHTML = '<span>' + esc(ev.icon || SEV_ICON[ev.severity] || '\u25cf') + '</span><span>' + esc(ev.label) + '</span><span class="bage">' + esc(fmtAge(ev.ageSec)) + '</span>';
+}
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// High-severity events: a banner for people who can open recordings (others see the tile badge).
+const dismissed = new Set();
+function renderAlert() {
+  const a = $('alert');
+  if (!state || !me || !me.recordings) { a.style.display = 'none'; return; }
+  const hi = state.cameras.filter(c => c.event && c.event.severity === 'High' && c.event.ageSec < 600 && !dismissed.has(c.id + '@' + c.event.utc));
+  if (!hi.length) { a.style.display = 'none'; return; }
+  a.style.display = 'flex';
+  a.innerHTML = hi.slice(0, 3).map(c => '<span><b>' + esc(c.event.label) + '</b> on <b>' + esc(c.name) + '</b> · ' + esc(fmtAge(c.event.ageSec)) + '</span>' +
+    '<button class="btn" data-ashow="' + esc(c.id) + '">Show</button><button class="btn" data-arec="' + esc(c.id) + '">Recording</button>' +
+    '<button class="btn" data-adis="' + esc(c.id + '@' + c.event.utc) + '">Dismiss</button>' +
+    '<a data-aside="' + esc(c.id) + '" data-aev="' + esc(c.event.id || '') + '" data-autc="' + esc(c.event.utc) + '">Show in alerts</a>').join('<span style="width:16px"></span>') +
+    (hi.length > 3 ? '<span>and ' + (hi.length - 3) + ' more</span>' : '');
+}
+$('alert').addEventListener('click', e => {
+  const t = e.target, d = t.dataset;
+  if (d.ashow) openFocus(d.ashow);
+  else if (d.arec) { const c = cam(d.arec); openRecordings(d.arec, c && c.event ? c.event.utc : null, c && c.event ? c.event.id : null); }
+  else if (d.adis) { dismissed.add(d.adis); renderAlert(); }
+  else if (d.aside) showInAlerts(d.aside, d.aev, +d.autc);
+});
+
+// CamWall AI overlays: detections arrive over the live feed ("O" records; "Z" = zones), and are drawn on a
+// canvas over the picture for the moment the picture on screen was taken: CamWall AI stamps each analysed frame with
+// when its packets came off the network, and CamWall tells when the video's media time 0 did ("V" records) or when a
+// picture arrived ("F" records), on the same clock. Between two analysed frames each box is moved in proportion.
+const overlaysOn = () => localStorage.getItem('camwall.overlays') === '1' && !!(state ? state.aiReachable : (me && me.aiReachable));
+const ovData = new Map();   // camera id -> { msgs: [...], zones }
+function overlayData(type, id, data) {
+  let j; try { j = JSON.parse(new TextDecoder().decode(data)); } catch (e) { return; }
+  const o = ovData.get(id) || { msgs: [], zones: null };
+  ovData.set(id, o);
+  if (type === 'Z') { o.zones = j.zones || []; return; }
+  o.msgs.push(j);
+  if (o.msgs.length > 1 && o.msgs[o.msgs.length - 2].utcMs > j.utcMs) o.msgs.sort((a, b) => a.utcMs - b.utcMs);
+  const cut = Date.now() + clockSkew - 15000;
+  while (o.msgs.length > 2 && o.msgs[0].utcMs < cut) o.msgs.shift();
+  if (o.msgs.length > 200) o.msgs.splice(0, o.msgs.length - 200);
+}
+const picUtc = new Map();   // camera id -> when CamWall got the picture shown (CamWall's clock)
+// When the picture on screen was taken (CamWall's clock, ms): the video's media time + utc0, or the picture's arrival.
+// Older servers send neither: then an estimate of the delay.
+function shownUtc(id) {
+  const v = vids.get(id);
+  if (v && v.utc0 && v.video.buffered.length) return v.utc0 + (v.mt != null ? v.mt : v.video.currentTime) * 1000;
+  if (!v && picUtc.get(id) > 0) return picUtc.get(id);
+  return Date.now() + clockSkew - shownDelayMs(id);
+}
+// How far behind real time the picture on screen is (estimate, for servers that don't send times).
+function shownDelayMs(id) {
+  const v = vids.get(id);
+  if (v && v.video.buffered.length) return (v.video.buffered.end(v.video.buffered.length - 1) - v.video.currentTime) * 1000 + 1000 + 250;   // + one 1-s fragment + encode
+  const c = cam(id);
+  return 300 + (c && c.ageSec > 0 ? Math.min(c.ageSec, 10) * 1000 : 0);
+}
+const SEV_COL = { High: '#f85149', Medium: '#d29922', Low: '#e3b341' };
+// COCO-17 skeleton (keypoint index pairs) for tracks that carry "keypoints" (x, y, score per keypoint; CamWall AI's poses)
+const SKEL = [15, 13, 13, 11, 16, 14, 14, 12, 11, 12, 5, 11, 6, 12, 5, 6, 5, 7, 6, 8, 7, 9, 8, 10, 1, 2, 0, 1, 0, 2, 1, 3, 2, 4, 3, 5, 4, 6];
+function drawOverlay(canvas, id, media) {
+  const o = ovData.get(id), c = cam(id);
+  const ctx = canvas.getContext('2d');
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  ctx.clearRect(0, 0, W, H);
+  if (!o || !overlaysOn() || !c || !c.overlay) return;
+  const iw = media && (media.videoWidth || media.naturalWidth) || 16, ih = media && (media.videoHeight || media.naturalHeight) || 9;
+  const sc = Math.min(W / iw, H / ih), dw = iw * sc, dh = ih * sc, ox = (W - dw) / 2, oy = (H - dh) / 2;   // object-fit: contain
+  const X = x => ox + x * dw, Y = y => oy + y * dh;
+  ctx.lineWidth = 1.5; ctx.font = '12px system-ui,sans-serif';
+  for (const z of o.zones || []) {
+    const pts = z.points || z.polygon || [];
+    if (pts.length < 2) continue;
+    ctx.strokeStyle = z.kind === 'door' ? 'rgba(255,166,87,.8)' : z.kind === 'line' ? 'rgba(210,168,255,.9)' : 'rgba(88,166,255,.55)';
+    ctx.setLineDash(z.kind === 'zone' ? [6, 4] : []);
+    ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+    if (z.kind !== 'line') ctx.closePath();
+    ctx.stroke(); ctx.setLineDash([]);
+    if (z.name) { ctx.fillStyle = ctx.strokeStyle; ctx.fillText(z.name, X(pts[0][0]) + 3, Y(pts[0][1]) + 13); }
+  }
+  const m = overlayAt(o.msgs, shownUtc(id) - (c.overlayDelayMs || 0));
+  if (!m) return;
+  const alertOf = {};
+  for (const a of m.alerts || []) for (const t of a.trackIds || []) if (!alertOf[t] || a.severity === 'High') alertOf[t] = a;
+  for (const t of m.tracks || []) {
+    const b = t.box || [0, 0, 0, 0], a = alertOf[t.id];
+    const col = a ? SEV_COL[a.severity] || SEV_COL.Low : '#58a6ff';
+    ctx.strokeStyle = col; ctx.lineWidth = a ? 3 : 1.5;
+    ctx.strokeRect(X(b[0]), Y(b[1]), b[2] * dw, b[3] * dh);
+    const k = t.keypoints;
+    if (k && k.length >= 51) {   // thin lines in the box's colour, only between keypoints seen clearly enough
+      ctx.lineWidth = 1; ctx.beginPath();
+      for (let i = 0; i < SKEL.length; i += 2) {
+        const p = SKEL[i] * 3, q = SKEL[i + 1] * 3;
+        if (k[p + 2] < 0.3 || k[q + 2] < 0.3) continue;
+        ctx.moveTo(X(k[p]), Y(k[p + 1])); ctx.lineTo(X(k[q]), Y(k[q + 1]));
+      }
+      ctx.stroke();
+    }
+    const label = (t.label || '') + ' #' + t.id + (t.score ? ' ' + Math.round(t.score * 100) + '%' : '') + (a ? ' · ' + a.alert : '');
+    const tw = ctx.measureText(label).width + 6;
+    ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect(X(b[0]), Math.max(0, Y(b[1]) - 16), tw, 16);
+    ctx.fillStyle = col; ctx.fillText(label, X(b[0]) + 3, Math.max(12, Y(b[1]) - 4));
+  }
+}
+// The detections at time t: between the analysed frames before and after it (up to 1.5 s apart) each track's box is
+// moved in proportion (keypoints and alerts from the nearer frame); otherwise the frame just before, if under 0.6 s
+// old, or just after, if under 0.2 s away. Null when none is close enough (no boxes rather than stale ones).
+function overlayAt(msgs, t) {
+  let i = msgs.length - 1;
+  while (i >= 0 && msgs[i].utcMs > t) i--;
+  const a = i >= 0 ? msgs[i] : null, b = msgs[i + 1] || null;
+  if (a && b && b.utcMs - a.utcMs <= 1500) {
+    const k = (t - a.utcMs) / (b.utcMs - a.utcMs), near = k < 0.5 ? a : b, far = near === a ? b : a;
+    const byId = new Map((far.tracks || []).map(x => [x.id, x]));
+    return Object.assign({}, near, { tracks: (near.tracks || []).map(x => {
+      const y = byId.get(x.id);
+      if (!y || !x.box || !y.box) return x;
+      const p = near === a ? x.box : y.box, q = near === a ? y.box : x.box;
+      return Object.assign({}, x, { box: p.map((v, n) => v + (q[n] - v) * k) });
+    }) });
+  }
+  if (a && t - a.utcMs <= 600) return a;
+  if (b && b.utcMs - t <= 200) return b;
+  return null;
+}
+let ovLast = 0;
+function overlayLoop(ts) {
+  requestAnimationFrame(overlayLoop);
+  if (ts - ovLast < 66) return;   // about 15 redraws a second
+  ovLast = ts;
+  if (!overlaysOn() && !ovData.size) return;
+  if (focusId) { const v = vids.get(focusId); drawOverlay($('fov'), focusId, v ? v.video : $('fimg')); }
+  else for (const [id, t] of tiles) { const v = vids.get(id); drawOverlay(t.el.querySelector('canvas.ov'), id, v ? v.video : t.img); }
+}
+requestAnimationFrame(overlayLoop);
+$('ovchk').checked = localStorage.getItem('camwall.overlays') === '1';
+$('ovchk').addEventListener('change', e => { localStorage.setItem('camwall.overlays', e.target.checked ? '1' : '0'); if (!e.target.checked) ovData.clear(); restartFeed(); });
+
+// ---------------------------------------------------------------- face watch alerts (users with face search only)
+// The server answers /api/watch/alerts only to them; the alerts never appear as tile badges.
+let fwTimer = false, fwSince = 0, fwShown = [];
+const fwDismissed = new Set();
+function fwBeep() {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.35, 0.7].forEach(t => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g); g.connect(ac.destination); o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.2); });
+    setTimeout(() => ac.close(), 1500);
+  } catch (e) { }
+}
+function renderWatchAlerts() {
+  const a = $('fwalert');
+  const list = fwShown.filter(x => !fwDismissed.has(x.id)).slice(-3).reverse();
+  if (!list.length) { a.style.display = 'none'; return; }
+  a.style.display = 'flex';
+  a.innerHTML = list.map(x => '<div class="fw"><img alt="Enrolled" title="Enrolled photo" src="/api/watch/' + encodeURIComponent(x.watchId) + '/thumb">' +
+    '<img alt="Live" title="Live camera" src="/api/watch/alert/' + encodeURIComponent(x.id) + '/crop"><div><b>Possible match: ' + esc(x.label) + '</b><br>' +
+    'score ' + Number(x.score).toFixed(3) + ' on <b>' + esc(x.cameraName) + '</b> · ' + esc(new Date(x.utc - clockSkew).toLocaleTimeString()) + '<br>' +
+    '<button class="btn" data-fwshow="' + esc(x.camera) + '">Live tile</button> <a class="btn" href="/watch">Confirm or dismiss</a> ' +
+    '<button class="btn" data-fwdis="' + esc(x.id) + '">Hide</button></div></div>').join('');
+}
+$('fwalert').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.fwshow) openFocus(d.fwshow);
+  else if (d.fwdis) { fwDismissed.add(d.fwdis); renderWatchAlerts(); }
+});
+async function pollWatch() {
+  try {
+    const j = await (await fetch('/api/watch/alerts?since=' + fwSince, { cache: 'no-store' })).json();
+    if (j.ok) {
+      const first = fwSince === 0;
+      let fresh = false;
+      for (const x of j.alerts) {
+        fwSince = Math.max(fwSince, x.utc);
+        if (first && j.nowMs - x.utc > 5 * 60000) continue;   // on opening the wall: the last 5 minutes only
+        fwShown.push(x); fresh = true;
+      }
+      if (first && !fwSince) fwSince = j.nowMs - 60000;
+      if (fresh) { fwBeep(); renderWatchAlerts(); }
+    }
+  } catch (e) { }
+  setTimeout(pollWatch, 3000);
+}
+
+// ---------------------------------------------------------------- Alerts sidebar
+// Every event CamWall AI and the NVR report (not face watch matches: those go to face search users only, above),
+// newest first. They arrive over the live feed ("A" records, from the cursor in ?as=) and stay 24 hours, 500 at most.
+// Dismissing, "seen" and the filters are kept in this browser only; the server's list doesn't change.
+let alertCursor = 0, alertSkew = 0, alertsAll = [], alertsLoaded = false, alertCams = '';
+const alertsById = new Map();
+const ALERT_KEEP_MS = 24 * 3600 * 1000, ALERT_MAX = 500, ALERT_THUMBS = 60;
+const SEV_RANK = { Low: 0, Medium: 1, High: 2 };
+const lsList = k => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch (e) { return []; } };
+const alertDismissed = new Set(lsList('camwall.alerts.dismissed'));
+const alertSeenIds = new Set(lsList('camwall.alerts.seen'));
+let alertSeenUtc = +(localStorage.getItem('camwall.alerts.seenUtc') || 0);
+
+function alertsData(data) {
+  let j; try { j = JSON.parse(new TextDecoder().decode(data)); } catch (e) { return; }
+  if (j.nowMs) alertSkew = j.nowMs - Date.now();
+  if (j.seq) alertCursor = j.seq;
+  for (const a of j.alerts || []) alertsById.set(a.id, a);   // an update to the same event replaces it
+  alertsLoaded = true;
+  pruneAlerts();
+  renderAlerts();
+}
+function pruneAlerts() {
+  const cut = Date.now() + alertSkew - ALERT_KEEP_MS;
+  for (const [id, a] of alertsById) if (a.utc < cut) alertsById.delete(id);
+  alertsAll = [...alertsById.values()].sort((x, y) => y.utc - x.utc || y.seq - x.seq);
+  if (alertsAll.length > ALERT_MAX) { for (const a of alertsAll.slice(ALERT_MAX)) alertsById.delete(a.id); alertsAll.length = ALERT_MAX; }
+}
+// Browser-local lists: keep only ids that still exist, so they don't grow forever.
+function saveAlertSets() {
+  if (!alertsLoaded) return;
+  for (const s of [alertDismissed, alertSeenIds]) for (const id of [...s]) if (!alertsById.has(id)) s.delete(id);
+  localStorage.setItem('camwall.alerts.dismissed', JSON.stringify([...alertDismissed]));
+  localStorage.setItem('camwall.alerts.seen', JSON.stringify([...alertSeenIds]));
+}
+const alertUnread = a => a.utc > alertSeenUtc && !alertSeenIds.has(a.id);
+const alertCamName = a => { const c = cam(a.camera); return c ? c.name : a.cameraName || a.camera; };
+function alertTime(a) {
+  const d = new Date(a.utc - alertSkew), now = new Date();
+  const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + t;
+}
+function alertAge(a) {
+  const s = Math.max(0, Math.round((Date.now() + alertSkew - a.utc) / 1000));
+  if (s < 10) return 'just now';
+  if (s < 60) return s + ' s ago';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  const m = Math.floor(s % 3600 / 60);
+  return Math.floor(s / 3600) + ' h' + (m ? ' ' + m + ' min' : '') + ' ago';
+}
+function alertVisible(a) {
+  if (alertDismissed.has(a.id)) return false;
+  const sev = $('asev').value, cf = $('acam').value;
+  if (sev !== 'all' && (SEV_RANK[a.severity] || 0) < SEV_RANK[sev]) return false;
+  return !cf || a.camera === cf;
+}
+const alertsOpen = () => document.body.classList.contains('aopen');
+function setAlertsOpen(open) {
+  document.body.classList.toggle('aopen', open);
+  localStorage.setItem('camwall.alerts.open', open ? '1' : '0');
+  if (open) renderAlerts();
+}
+
+function renderAlerts() {
+  const unread = alertsAll.filter(a => !alertDismissed.has(a.id) && alertUnread(a)).length;
+  const u = $('aunread');
+  u.textContent = unread > 99 ? '99+' : unread;
+  u.style.display = unread ? 'inline-block' : 'none';
+  $('ahandle').title = 'Alerts from CamWall AI and the NVR' + (unread ? ' (' + unread + ' unread)' : '');
+  if (!alertsOpen()) return;
+  const list = alertsAll.filter(alertVisible);
+  $('acount').textContent = list.length ? list.length + (unread ? ' · ' + unread + ' unread' : '') : '';
+  const box = $('alist'), scroll = box.scrollTop;
+  if (!list.length) {
+    box.innerHTML = '<div class="aempty">' + (alertsAll.length ? 'No alerts match the filters.' : 'No alerts in the last 24 hours.') + '</div>';
+    return;
+  }
+  const rec = !!(me && me.recordings && state && state.nvrPaired);
+  box.innerHTML = list.map((a, i) => {
+    const text = a.text && a.text !== a.label ? '<div class="atext" title="' + esc(a.text) + '">' + esc(a.text) + '</div>' : '';
+    return '<div class="arow sev-' + esc(a.severity) + (alertUnread(a) ? ' unread' : '') + '" data-aid="' + esc(a.id) + '" title="Show ' + esc(alertCamName(a)) + ' full screen">' +
+      (i < ALERT_THUMBS ? '<canvas width="64" height="40" data-tcam="' + esc(a.camera) + '"></canvas>' : '') +
+      '<div class="abody"><div class="atop"><span class="asev">' + esc(SEV_ICON[a.severity] || '●') + ' ' + esc(a.severity) + '</span>' +
+      '<b class="alabel" title="' + esc(a.label) + '">' + esc((a.icon ? a.icon + ' ' : '') + a.label) + '</b>' +
+      '<span class="asrc" title="Reported by ' + (a.source === 'ai' ? 'CamWall AI' : 'the NVR') + '">' + (a.source === 'ai' ? 'AI' : 'NVR') + '</span>' +
+      '<button class="adis" data-adis="' + esc(a.id) + '" title="Dismiss (this browser only)">&times;</button></div>' +
+      '<div class="ameta">' + esc(alertTime(a)) + ' · <span class="arel" data-utc="' + a.utc + '">' + esc(alertAge(a)) + '</span></div>' +
+      '<div class="acam">' + esc(alertCamName(a)) + '</div>' + text +
+      (rec ? '<a class="arec" href="#" data-arec="' + esc(a.id) + '" title="Open the NVR at the time of this alert (new tab)">&#9654; Recording</a>' : '') +
+      '</div></div>';
+  }).join('');
+  box.scrollTop = scroll;
+  alertThumbs();
+}
+// Thumbnails: the camera's current picture, copied from what the wall already shows (no extra download).
+function alertThumbs() {
+  if (!alertsOpen()) return;
+  for (const cv of $('alist').querySelectorAll('canvas[data-tcam]')) {
+    const id = cv.dataset.tcam, t = tiles.get(id), v = vids.get(id);
+    const src = v && v.video.readyState >= 2 ? v.video : t && t.img.complete && t.img.naturalWidth ? t.img : null;
+    if (!src) continue;
+    try { cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height); } catch (e) { }
+  }
+}
+// The camera filter lists the wall's cameras.
+function alertsCameras(cams) {
+  const key = cams.map(c => c.id + '\u0001' + c.name).join('\u0002');
+  if (key === alertCams) return;
+  alertCams = key;
+  const sel = $('acam'), cur = sel.value || localStorage.getItem('camwall.alerts.cam') || '';
+  sel.innerHTML = '<option value="">All cameras</option>' + cams.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('');
+  sel.value = cams.some(c => c.id === cur) ? cur : '';
+  renderAlerts();
+}
+function flashTile(id) {
+  const t = tiles.get(id);
+  if (!t) return;
+  t.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  t.el.classList.add('aflash');
+  setTimeout(() => t.el.classList.remove('aflash'), 4000);
+}
+function markSeen(id) { alertSeenIds.add(id); saveAlertSets(); }
+// From the High banner: open the sidebar on that alert.
+function showInAlerts(camId, eventId, utc) {
+  let a = alertsAll.find(x => x.camera === camId && (eventId ? x.eventId === eventId : x.utc === utc))
+       || alertsAll.find(x => x.camera === camId);
+  setAlertsOpen(true);
+  if (!a) return;
+  if (alertDismissed.has(a.id)) { alertDismissed.delete(a.id); saveAlertSets(); }
+  if (!alertVisible(a)) { $('asev').value = 'all'; $('acam').value = ''; saveAlertFilters(); }
+  renderAlerts();
+  const row = $('alist').querySelector('[data-aid="' + CSS.escape(a.id) + '"]');
+  if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 4000); }
+}
+function saveAlertFilters() { localStorage.setItem('camwall.alerts.sev', $('asev').value); localStorage.setItem('camwall.alerts.cam', $('acam').value); }
+
+$('alist').addEventListener('click', e => {
+  const t = e.target;
+  if (t.dataset.adis) { e.stopPropagation(); alertDismissed.add(t.dataset.adis); saveAlertSets(); renderAlerts(); return; }
+  if (t.dataset.arec) {
+    e.preventDefault(); e.stopPropagation();
+    const a = alertsById.get(t.dataset.arec);
+    if (a) { markSeen(a.id); openRecordings(a.camera, a.utc, a.eventId); renderAlerts(); }
+    return;
+  }
+  const row = t.closest('.arow');
+  const a = row && alertsById.get(row.dataset.aid);
+  if (!a) return;
+  markSeen(a.id);
+  renderAlerts();
+  if (!cam(a.camera)) return;
+  flashTile(a.camera);
+  openFocus(a.camera);
+});
+$('ahandle').addEventListener('click', () => setAlertsOpen(true));
+$('aclose').addEventListener('click', () => setAlertsOpen(false));
+$('aseen').addEventListener('click', () => {
+  alertSeenUtc = Math.max(alertSeenUtc, ...alertsAll.map(a => a.utc));
+  localStorage.setItem('camwall.alerts.seenUtc', alertSeenUtc);
+  alertSeenIds.clear(); saveAlertSets();
+  renderAlerts();
+});
+$('asev').value = localStorage.getItem('camwall.alerts.sev') || 'all';
+if (!$('asev').value) $('asev').value = 'all';
+for (const id of ['asev', 'acam']) $(id).addEventListener('change', () => { saveAlertFilters(); renderAlerts(); });
+document.body.classList.toggle('aopen', localStorage.getItem('camwall.alerts.open') === '1');
+// Ages tick, thumbnails follow the pictures, and alerts older than 24 hours leave.
+setInterval(() => {
+  const before = alertsAll.length;
+  pruneAlerts();
+  if (alertsAll.length !== before) return renderAlerts();
+  if (!alertsOpen()) return;
+  for (const s of $('alist').querySelectorAll('.arel')) s.textContent = alertAge({ utc: +s.dataset.utc });
+}, 5000);
+setInterval(alertThumbs, 10000);
+
 Promise.all([loadMe(), detectCodecs().then(c => { detectedCodecs = c; showCodecs(); })]).then(() => { refresh(); restartFeed(); });
 </script>
 </body>

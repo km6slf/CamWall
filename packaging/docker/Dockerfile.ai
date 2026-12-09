@@ -1,0 +1,37 @@
+# CamWall AI container image, built from a CamWall AI release on GitHub (x64 or ARM64, picked automatically).
+#   docker build -t camwall-ai -f Dockerfile.ai https://github.com/km6slf/CamWall.git#main:packaging/docker
+#   docker run -d --name camwall-ai --network host -v camwall-ai-data:/var/lib/camwall-ai --restart unless-stopped camwall-ai
+#   Add for a MemryX MX3 (the host runs MemryX's driver and mxa_manager):  --device /dev/memx0
+#   Or for VA-API decoding on Intel/AMD:  --device /dev/dri --group-add <render GID> --group-add <video GID>
+#   Or on NVIDIA:  --gpus all (decoding only: the image's ONNX Runtime is the CPU build; the CUDA build needs CUDA 12
+#   and cuDNN 9 libraries, which this image doesn't include)
+# Another release:  --build-arg VERSION=1.0.0      From your own build (dist/ai-linux-*): use Dockerfile.ai.local
+# From source, no .NET needed on the host (e.g. before a release): use Dockerfile.ai.src
+# VERSION follows <InformationalVersion> in src/CamWall.Ai/CamWall.Ai.csproj.
+# With the MX3, the container talks to the host's mxa_manager: on Linux that is the socket folder /run/mxa_manager
+# (add -v /run/mxa_manager:/run/mxa_manager), or set CAMWALL_AI_MXA=127.0.0.1:10000 when the manager listens on TCP.
+FROM debian:trixie-slim
+ARG VERSION=1.0.0-dev
+ARG TARGETARCH
+RUN set -eu \
+ && apt-get update \
+ && va=$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver || true) \
+ && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 pciutils \
+      tzdata curl \
+ && arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
+ && curl -fsSL "https://github.com/km6slf/CamWall/releases/download/ai-v${VERSION}/camwall-ai-${VERSION}-linux-${arch}.tar.gz" | tar -xz -C /tmp \
+ && mv "/tmp/camwall-ai-${VERSION}-linux-${arch}/app" /opt/camwall-ai \
+ && rm -rf /tmp/camwall-ai-* \
+ && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --home-dir /var/lib/camwall-ai --shell /usr/sbin/nologin camwall-ai \
+ && mkdir -p /var/lib/camwall-ai && chown camwall-ai:camwall-ai /var/lib/camwall-ai
+# pciutils (lspci, with pci.ids): the Hardware page and log name GPUs by model, not "Intel GPU (device e211)".
+# The MemryX runtime (libmemx-accl) is not in Debian: mount it from the host, or extend this image with MemryX's
+# packages from https://developer.memryx.com. Without it CamWall AI uses ONNX Runtime on the CPU.
+ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-ai/.net \
+    CAMWALL_AI_HOME=/var/lib/camwall-ai \
+    NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
+USER camwall-ai
+VOLUME /var/lib/camwall-ai
+EXPOSE 8090
+ENTRYPOINT ["/opt/camwall-ai/CamWallAI"]

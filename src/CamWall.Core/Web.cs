@@ -37,6 +37,9 @@ namespace CamWall
         public string ContentType { get { return h.Request.ContentType; } }
         public Stream InputStream { get { return h.Request.Body; } }
         public IPAddress RemoteAddress { get { return h.Connection.RemoteIpAddress ?? IPAddress.None; } }
+        public string Header(string name) { Microsoft.Extensions.Primitives.StringValues v; return h.Request.Headers.TryGetValue(name, out v) ? v.ToString() : null; }
+        public string Host { get { return h.Request.Host.Value; } }
+        public bool IsLoopback { get { return IPAddress.IsLoopback(RemoteAddress); } }
         public string Cookie(string name) { string v; return h.Request.Cookies.TryGetValue(name, out v) ? v : null; }
 
         public NameValueCollection QueryString

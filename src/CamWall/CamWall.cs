@@ -40,13 +40,31 @@ namespace CamWall
         public string MeshName;          // mesh host name, for mesh cameras (Name may be renamed)
         public string DeviceUrl, MediaUrl, PtzUrl, PtzToken, GridSnap, HiSnap;
         public string GridMjpeg, HiMjpeg;           // live MJPEG for the wall / full screen (null = snapshots only)
+        public string GridRtsp, HiRtsp;             // RTSP for the wall / full screen when that stream has no snapshot or MJPEG (pictures via ffmpeg)
         public string WallStream, FocusStream;      // StreamInfo keys chosen for the wall / full screen
         public List<StreamInfo> Streams = new List<StreamInfo>();
+        public string Channel, ChannelName;         // one channel of a multi-channel device: its ONVIF video source token, "Channel 2"
+        public Dictionary<string, string> ChannelPtz;   // runtime (inspect): each video source's PTZ profile token
         public string Speed = "mesh";               // "mesh" (gentle snapshots), "fast" (snapshots back to back), "live" (MJPEG)
         public bool Ptz;
         public bool ClockSync = true;              // keep the camera's clock right (when automatic sync is on)
         public bool HideOsd;                        // the camera's date/time overlay was hidden from Settings
         public string OsdBackup;                    // the overlays CamWall removed, to put them back
+        public bool Record;                         // record with the NVR (shown only when an NVR is paired)
+        public string RecordStream = "Sub";         // which stream the NVR records: "Sub", "Main", "Both" or "SD" (SD card only)
+        public string RecordMainWhen = "always";    // when the NVR keeps the main stream: "always", "motion", "alerts" or "either"
+        public bool LiveViaNvr;                     // take live video from the NVR's relay instead of the camera
+        public bool RecordAudio;                    // the NVR records the camera's audio too (off by default: consent laws)
+        public bool Overlays = true;                // CamWall AI detection overlays allowed on this camera (admin switch)
+        public int OverlayDelayMs;                  // manual trim for the overlays' timing (+ later, - earlier), -2000..2000
+        public string VideoCodec = "";              // live video codec override: "" (use the global choice), auto, av1, hevc, h264, original
+        public int MainLimit = -1;                  // main streams CamWall may open at once on this camera's device (-1 default, 0 no limit)
+        // runtime: the latest event an add-on reported, for the wall badge (kept 24 hours, in memory only)
+        public string EventLabel, EventIcon, EventSeverity, EventId, EventText, EventFrom, EventUrl;
+        public DateTime EventUtc = DateTime.MinValue;
+        // runtime: the NVR's latest clock reading while it is clock keeper (POST /api/svc/clock)
+        public Dictionary<string, object> NvrClock;
+        public DateTime NvrClockUtc = DateTime.MinValue, NvrClockSyncedUtc = DateTime.MinValue;
         // runtime: camera clock (CamWall.Time.cs)
         public bool ClockKnown, ClockWaitingForHost, NtpByUs, NtpFailed;
         public long ClockOffsetMs;                  // camera UTC minus CamWall UTC
@@ -63,6 +81,11 @@ namespace CamWall
         public DateTime LastOk = DateTime.MinValue, LastSaved = DateTime.MinValue, FirstSeen = DateTime.MinValue;
         public DateTime FocusUntil = DateTime.MinValue, HdUntil = DateTime.MinValue;
         public string Error = "";
+        public string ProbeError;   // runtime (inspect): why the device's answer was incomplete (no media profiles); no fallback then
+        public DateTime MainRefusedUntil = DateTime.MinValue;   // runtime: the camera refused another main stream (hub limit)
+        public string MainRefusedWhy;
+        public volatile VideoSession MainLimitedSession;   // runtime: a view on the sub stream because of the device's main stream limit
+        public string MainLimitedNote;
         public int Failures;
         public bool LastWasHd;
         public volatile bool Removed;
@@ -94,7 +117,13 @@ namespace CamWall
         static string AppDir;
         public static readonly string Version = typeof(Server).Assembly.GetName().Version.ToString(3);
         public static bool ListenAll { get { return NetAccess != "local"; } }
-        public static int Port { get { return NetPort; } }
+        public static int Port { get { return RunPort; } }
+        // The port this run listens on: Settings > Network's port, or a free one near it when another program holds it
+        // (Ports.Choose); PortNote says why. PortHistory: the ports CamWall ran on, sent with introductions so add-ons
+        // move their address for CamWall only from one of those.
+        static int RunPort = 8088;
+        static string PortNote;
+        static List<int> PortHistory = new List<int>();
         public static void Stop() { Running = false; StopAllVideo(); }
         static volatile bool Running = true;
 
@@ -127,17 +156,40 @@ namespace CamWall
 
             Log("CamWall " + Version + " starting on " + System.Runtime.InteropServices.RuntimeInformation.OSDescription + ", data in " + homeDir);
             Secrets.Init(DataDir);
+            ChildProcesses.Init(DataDir, Log);
             LoadKey();
             LoadSettings();
             LoadState();
+            LoadPeers();
             InitVideo();
-            ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + NetPort + "/";
-            BrowserUrl = "http://localhost:" + NetPort + "/";
+            string pn;
+            RunPort = Ports.Choose(NetPort, "CamWall", IsCamWall, Log, out pn);
+            PortNote = pn;
+            PortHistory = Ports.Record(DataDir, RunPort);
+            ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + RunPort + "/";
+            BrowserUrl = "http://localhost:" + RunPort + "/";
             Log("web interface on " + ListenUrl.Replace("+", "<all addresses>") + " - open " + BrowserUrl);
             InitMdns();
             AutoApplyNetwork();
             InitTime();
             StartThread(DiscoveryLoop, "discovery");
+        }
+
+        static bool IsCamWall(int p) { string r = Ports.Probe(p, "/api/me"); return r != null && r.Contains("\"authRequired\""); }
+
+        // The web server couldn't bind RunPort: move to the next candidate. false when there is none.
+        public static bool NextPort()
+        {
+            string pn;
+            int p = Ports.Next(NetPort, RunPort, "CamWall", IsCamWall, Log, out pn);
+            if (p < 0) return false;
+            RunPort = p; PortNote = pn;
+            PortHistory = Ports.Record(DataDir, RunPort);
+            ListenUrl = (NetAccess == "local" ? "http://localhost:" : "http://+:") + RunPort + "/";
+            BrowserUrl = "http://localhost:" + RunPort + "/";
+            if (Responder != null) foreach (var sv in Responder.Services) sv.Port = RunPort;
+            Log("web interface on " + ListenUrl.Replace("+", "<all addresses>") + " - open " + BrowserUrl);
+            return true;
         }
 
         static string S(Dictionary<string, object> d, string k, string def) { object v; return d != null && d.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : def; }
@@ -282,26 +334,7 @@ namespace CamWall
 
         static ICredentials CredOf(string user, string pass) { return string.IsNullOrEmpty(user) ? null : new NetworkCredential(user, pass ?? ""); }
 
-        static string Wsse(string user, string pass, DateTime createdUtc)
-        {
-            var nonce = new byte[16];
-            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(nonce);
-            string created = createdUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
-            byte[] cb = Encoding.UTF8.GetBytes(created + pass);
-            var all = new byte[nonce.Length + cb.Length];
-            Buffer.BlockCopy(nonce, 0, all, 0, nonce.Length);
-            Buffer.BlockCopy(cb, 0, all, nonce.Length, cb.Length);
-            string digest;
-            using (var sha = SHA1.Create()) digest = Convert.ToBase64String(sha.ComputeHash(all));
-            return "<s:Header><Security s:mustUnderstand=\"1\" xmlns=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd\"><UsernameToken>" +
-                   "<Username>" + XmlEsc(user) + "</Username>" +
-                   "<Password Type=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest\">" + digest + "</Password>" +
-                   "<Nonce EncodingType=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary\">" + Convert.ToBase64String(nonce) + "</Nonce>" +
-                   "<Created xmlns=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd\">" + created + "</Created>" +
-                   "</UsernameToken></Security></s:Header>";
-        }
-
-        static string XmlEsc(string s) { return System.Security.SecurityElement.Escape(s ?? ""); }
+        static string XmlEsc(string s) { return Onvif.XmlEsc(s); }
 
         static HttpResult Soap(string url, string inner, string user, string pass, int timeoutMs)
         {
@@ -309,13 +342,12 @@ namespace CamWall
         }
 
         // createdUtc: the WS-Security timestamp, in the camera's time when its clock is known to be off (CamWall.Time.cs).
+        // The envelope and WS-Security header are CamWall.Core's (Onvif.Envelope); the transport is CamWall's Http().
         static HttpResult Soap(string url, string inner, string user, string pass, int timeoutMs, DateTime createdUtc)
         {
             bool auth = !string.IsNullOrEmpty(user);
-            string env = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\">" +
-                         (auth ? Wsse(user, pass ?? "", createdUtc) : "") + "<s:Body>" + inner + "</s:Body></s:Envelope>";
             return Http("POST", url, auth ? new NetworkCredential(user, pass ?? "") : null, timeoutMs,
-                        Encoding.UTF8.GetBytes(env), "application/soap+xml; charset=utf-8");
+                        Encoding.UTF8.GetBytes(Onvif.Envelope(inner, user, pass, createdUtc)), "application/soap+xml; charset=utf-8");
         }
 
         static string Rx(string text, string pattern)
@@ -402,6 +434,7 @@ namespace CamWall
                                     hosts.Add(new KeyValuePair<string, string>(Convert.ToString(hd["name"]), Convert.ToString(hd["ip"])));
                             NodeStatus = "ok (" + S(d, "node", "?") + ")" + (hosts.Count <= 1 ? " - node sees no other mesh hosts; is it linked to the mesh?" : "");
                             MeshHostCount = hosts.Count;
+                            if (!MeshNodeSeen) { MeshNodeSeen = true; SaveSettings(); }
                             break;
                         }
                         catch (Exception e) { if (firstError == null) firstError = nu + ": bad reply (" + e.Message + ")"; hosts = null; }
@@ -497,7 +530,8 @@ namespace CamWall
             authFailed = false; unreachable = false;
             if (creds == null || creds.Count == 0) creds = new List<Cred> { new Cred("", "") };
             bool ok = ProbeOnvif(c, creds, openPorts, info, log, ref authFailed, ref unreachable);
-            if (!ok && !unreachable && !authFailed) ok = ProbeHttp(c, creds, HttpBases(c.Ip, openPorts), log, ref authFailed);
+            // ProbeError: the device answered but its reply can't be trusted (no media profiles): no snapshot-only fallback
+            if (!ok && !unreachable && !authFailed && c.ProbeError == null) ok = ProbeHttp(c, creds, HttpBases(c.Ip, openPorts), log, ref authFailed);
             if (ok && openPorts != null) FindMjpeg(c, HttpBases(c.Ip, openPorts), log);   // inspect only: mesh links are too slow for live video
             if (ok)
             {
@@ -517,7 +551,7 @@ namespace CamWall
         {
             // Cameras often list the same video several times (with/without audio, per codec): keep one of each.
             foreach (var x in c.Streams)
-                if (x.Width == s.Width && x.Height == s.Height && x.Encoding == s.Encoding && x.Snapshot == s.Snapshot) return;
+                if (x.Width == s.Width && x.Height == s.Height && x.Encoding == s.Encoding && x.Snapshot == s.Snapshot && x.Source == s.Source) return;
             if (s.Key == null) s.Key = "s" + (c.Streams.Count + 1);
             c.Streams.Add(s);
         }
@@ -530,6 +564,8 @@ namespace CamWall
                 if (openPorts.Contains(p)) l.Add(HostPort(host, p, p == 443 || p == 8443));
             return l;
         }
+
+        const int ProfilesTimeoutMs = 60000;   // GetProfiles: hubs can be slow (other ONVIF calls keep short timeouts)
 
         static bool ProbeOnvif(Camera c, List<Cred> creds, List<int> openPorts, Dictionary<string, object> info, Action<string> log,
                                ref bool authFailed, ref bool unreachable)
@@ -568,14 +604,31 @@ namespace CamWall
             if (svc == null) { Note(log, "No ONVIF service found; trying common snapshot addresses instead."); return false; }
             Note(log, "ONVIF service found at " + svc);
 
-            HttpResult caps = null;
+            HttpResult caps = null, devInfo = null;
             foreach (var cr in creds)
             {
-                var r = Soap(svc, "<GetCapabilities xmlns=\"" + ns + "\"><Category>All</Category></GetCapabilities>", cr.User, cr.Pass, 25000,
-                             NowUtc.AddMilliseconds(c.ClockKnown ? c.ClockOffsetMs : 0));
-                if (r.Status == 200 && r.Text.Contains("XAddr")) { c.User = cr.User; c.Pass = cr.Pass; caps = r; Note(log, "Login " + Who(cr) + " accepted."); break; }
+                DateTime stamp = NowUtc.AddMilliseconds(c.ClockKnown ? c.ClockOffsetMs : 0);
+                var r = Soap(svc, "<GetCapabilities xmlns=\"" + ns + "\"><Category>All</Category></GetCapabilities>", cr.User, cr.Pass, 25000, stamp);
+                if (r.Status == 200 && r.Text.Contains("XAddr"))
+                {
+                    // Some devices (the Reolink hub) answer GetCapabilities without checking the login: the login counts
+                    // only once a call that needs it works too.
+                    var di = Soap(svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", cr.User, cr.Pass, 15000, NowUtc.AddMilliseconds(c.ClockKnown ? c.ClockOffsetMs : 0));
+                    if (NotAuthorized(di))
+                    {
+                        string why = SoapWhy(di);
+                        c.Error = "GetDeviceInformation: " + why;
+                        Note(log, "Login " + Who(cr) + " rejected: GetDeviceInformation answered " + why + " (the device answers GetCapabilities without checking the login).");
+                        continue;
+                    }
+                    if (di.Status == 0) { c.Error = "GetDeviceInformation: " + di.Error; Note(log, "The device stopped answering (" + di.Error + ")."); unreachable = true; return false; }
+                    c.User = cr.User; c.Pass = cr.Pass; caps = r;
+                    if (di.Status == 200) { devInfo = di; Note(log, "Login " + Who(cr) + " accepted."); }
+                    else Note(log, "Login " + Who(cr) + " accepted for GetCapabilities; GetDeviceInformation failed (" + SoapWhy(di) + "), so the login isn't confirmed yet.");
+                    break;
+                }
                 c.Error = "GetCapabilities: " + (r.Error ?? "HTTP " + r.Status);
-                Note(log, "Login " + Who(cr) + " rejected (" + (r.Error ?? "HTTP " + r.Status) + ").");
+                Note(log, "Login " + Who(cr) + " rejected (" + SoapWhy(r) + ").");
                 if (r.Status == 0) { unreachable = true; return false; }
             }
             if (caps == null) { authFailed = true; return false; }
@@ -588,7 +641,7 @@ namespace CamWall
 
             if (info != null)
             {
-                var di = SoapCam(c, svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", 15000);
+                var di = devInfo ?? SoapCam(c, svc, "<GetDeviceInformation xmlns=\"" + ns + "\"/>", 15000);
                 info["manufacturer"] = XmlText(di.Text, "Manufacturer");
                 info["model"] = XmlText(di.Text, "Model");
                 info["firmware"] = XmlText(di.Text, "FirmwareVersion");
@@ -603,18 +656,52 @@ namespace CamWall
             if (c.MediaUrl != null)
             {
                 const string mns = "http://www.onvif.org/ver10/media/wsdl";
-                var prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", 25000);
+                // Hubs can take long to list their streams while other programs read them (the Reolink Home Hub often
+                // over 25 s): a long wait, and one more try when there was no answer.
+                Note(log, "Waiting for the device to list its streams...");
+                var prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", ProfilesTimeoutMs);
+                if (prof.Status == 0)
+                {
+                    Note(log, "No list after " + (prof.TimedOut ? ProfilesTimeoutMs / 1000 + " s" : "a while") + " (" + (prof.Error ?? "no answer") + "); asking once more...");
+                    Log("camera " + c.Ip + ": ONVIF GetProfiles: " + (prof.Error ?? "no answer") + "; trying once more");
+                    prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", ProfilesTimeoutMs);
+                }
                 var ms = Regex.Matches(prof.Text, @"<(?:\w+:)?Profiles\b[^>]*\btoken=""([^""]+)""");
+                if (ms.Count == 0)
+                {
+                    // The device has a media service but listed no profiles: a refused login, a busy hub or a bad reply.
+                    // Never fall back to a snapshot-only camera here: that hides the video and the channels.
+                    string why = prof.Status == 200 && !prof.Text.Contains("Fault") ? "the reply listed no profiles" : SoapWhy(prof);
+                    c.Error = "GetProfiles: " + why;
+                    Note(log, "GetProfiles failed: " + why + ".");
+                    Log("camera " + c.Ip + ": ONVIF GetProfiles failed: " + why);
+                    if (NotAuthorized(prof)) { authFailed = true; return false; }
+                    if (prof.Status == 0 && prof.TimedOut)
+                    {
+                        c.ProbeError = "The device took too long to list its streams (over " + ProfilesTimeoutMs / 1000 + " s). Try again; hubs can be slow while other programs use them.";
+                        return false;
+                    }
+                    if (prof.Status == 0) { unreachable = true; return false; }
+                    c.ProbeError = "The device returned no media profiles: " + why + ". Try again in a moment; if it keeps happening, restart the device.";
+                    return false;
+                }
+                var ptzBySource = new Dictionary<string, string>();
+                var firstBySource = new Dictionary<string, string>();
                 for (int i = 0; i < ms.Count; i++)
                 {
                     string token = ms[i].Groups[1].Value;
                     int end = i + 1 < ms.Count ? ms[i + 1].Index : prof.Text.Length;
                     string seg = prof.Text.Substring(ms[i].Index, end - ms[i].Index);
                     if (c.PtzToken == null && seg.Contains("PTZConfiguration")) c.PtzToken = token;
+                    // the video source: one per physical camera (channel) of an NVR or hub
+                    string source = Onvif.VideoSourceToken(seg) ?? "";
+                    if (!firstBySource.ContainsKey(source)) firstBySource[source] = token;
+                    if (!ptzBySource.ContainsKey(source) && seg.Contains("PTZConfiguration")) ptzBySource[source] = token;
                     // the video encoder section holds the stream's real size and codec
                     string venc = Rx(seg, @"(<(?:\w+:)?VideoEncoderConfiguration\b.*?</(?:\w+:)?VideoEncoderConfiguration>)") ?? "";
                     if (venc.Length == 0) { Note(log, "Profile '" + token + "' has no video (audio only); skipped."); continue; }
-                    var si = new StreamInfo { Key = token, Name = XmlText(seg, "Name") ?? token, Encoding = NormEncoding(XmlText(venc, "Encoding")) };
+                    var si = new StreamInfo { Key = token, Name = XmlText(seg, "Name") ?? token, Encoding = NormEncoding(XmlText(venc, "Encoding")),
+                                              Source = source.Length > 0 ? source : null };
                     int.TryParse(Rx(venc, @"<(?:\w+:)?Width>(\d+)<") ?? "0", out si.Width);
                     int.TryParse(Rx(venc, @"<(?:\w+:)?Height>(\d+)<") ?? "0", out si.Height);
                     var pi = new Dictionary<string, object> { { "token", token } };
@@ -653,6 +740,8 @@ namespace CamWall
                     AddStream(c, si);
                 }
                 if (c.PtzToken == null && ms.Count > 0) c.PtzToken = ms[0].Groups[1].Value;
+                if (firstBySource.Count > 1) DropEmptyChannels(c, log);
+                if (firstBySource.Count > 1) PtzPerChannel(c, firstBySource, ptzBySource, log);
             }
             if (info != null) info["profiles"] = profiles;
             if (snaps.Count == 0)
@@ -665,6 +754,25 @@ namespace CamWall
             }
             ChooseSnaps(c, snaps);
             return true;
+        }
+
+        // Why a SOAP call failed, in plain words: the HTTP status (401 named as a wrong login) and the fault text.
+        static string SoapWhy(HttpResult r)
+        {
+            if (r.Status == 0) return r.Error ?? "no answer";
+            string fault = Rx(r.Text, @"<(?:\w+:)?Text[^>]*>([^<]+)<") ?? Rx(r.Text, @"<(?:\w+:)?Subcode>.*?<(?:\w+:)?Value>([^<]+)<");
+            if (fault != null) fault = WebUtility.HtmlDecode(fault);
+            string head = r.Status == 401 ? "HTTP 401: wrong user name or password" : r.Status == 200 ? "" : "HTTP " + r.Status;
+            if (fault == null) return head.Length > 0 ? head : "no reason given";
+            return head.Length > 0 ? head + " (" + fault + ")" : fault;
+        }
+
+        // An ONVIF reply that means "wrong login": HTTP 401/403, or a SOAP fault NotAuthorized / sender not authorized.
+        static bool NotAuthorized(HttpResult r)
+        {
+            if (r.Status == 401 || r.Status == 403) return true;
+            string t = r.Text ?? "";
+            return t.Contains("Fault") && Regex.IsMatch(t, @"NotAuthorized|not\s*authori[sz]ed|FailedAuthentication|Authority failure", RegexOptions.IgnoreCase);
         }
 
         // Snapshot with the camera's login; on 401 try the other saved logins (some cameras accept anything over ONVIF).
@@ -739,6 +847,7 @@ namespace CamWall
                 c.DeviceUrl = Rehost(c.DeviceUrl, ip); c.MediaUrl = Rehost(c.MediaUrl, ip); c.PtzUrl = Rehost(c.PtzUrl, ip);
                 c.GridSnap = Rehost(c.GridSnap, ip); c.HiSnap = Rehost(c.HiSnap, ip);
                 c.GridMjpeg = Rehost(c.GridMjpeg, ip); c.HiMjpeg = Rehost(c.HiMjpeg, ip);
+                c.GridRtsp = Rehost(c.GridRtsp, ip); c.HiRtsp = Rehost(c.HiRtsp, ip);
                 foreach (var s in c.Streams) { s.Snapshot = Rehost(s.Snapshot, ip); s.Mjpeg = Rehost(s.Mjpeg, ip); s.Rtsp = Rehost(s.Rtsp, ip); }
             }
             c.Wake.Set();
@@ -778,13 +887,22 @@ namespace CamWall
                     RunMjpeg(c, liveUrl, liveHd, u, p);
                     continue;
                 }
+                string rtspLive; bool rtspHd; int rtspFps;
+                if (WantedRtspPictures(c, out rtspLive, out rtspHd, out rtspFps))
+                {
+                    string u, p;
+                    lock (c.Lock) { u = c.User; p = c.Pass; }
+                    RunRtspPictures(c, rtspLive, rtspHd, rtspFps, u, p);   // CamWall.Rtsp.cs
+                    continue;
+                }
                 bool focus = c.FocusUntil > start;
                 bool watched = focus || c.JpegViewers > 0;
-                bool hd = c.HdUntil > start && (c.HiSnap != null || c.HiMjpeg != null);
-                string url, mjpeg, user, pass;
-                lock (c.Lock) { url = hd ? c.HiSnap : c.GridSnap; mjpeg = hd ? c.HiMjpeg : c.GridMjpeg; user = c.User; pass = c.Pass; }
+                bool hd = c.HdUntil > start && (c.HiSnap != null || c.HiMjpeg != null || c.HiRtsp != null);
+                string url, mjpeg, rtsp, user, pass;
+                lock (c.Lock) { url = hd ? c.HiSnap : c.GridSnap; mjpeg = hd ? c.HiMjpeg : c.GridMjpeg; rtsp = hd ? c.HiRtsp : c.GridRtsp; user = c.User; pass = c.Pass; }
                 HttpResult r = url != null ? Http("GET", url, CredOf(user, pass), hd ? 60000 : 30000, null, null)
                              : mjpeg != null ? MjpegSnapshot(mjpeg, user, pass, 15000)
+                             : rtsp != null ? RtspSnapshot(c, rtsp, user, pass, 20000)
                              : new HttpResult { Error = "no picture address" };
                 if (c.Removed) break;
                 if (r.Status == 200 && IsJpeg(r.Body)) NewFrame(c, r.Body, hd);
@@ -799,6 +917,7 @@ namespace CamWall
                 if (!watched) wait = GridMs;
                 else if (c.Speed == "mesh") wait = focus ? FocusMs : GridMs;
                 else wait = focus ? 0 : 500;   // fast (or live without a stream): as fast as the camera answers
+                if (url == null && mjpeg == null && rtsp != null && (!watched || c.Speed == "mesh")) wait = Math.Max(wait, watched ? FocusMs : RtspIdleMs);   // each picture opens the stream
                 if (c.Failures > 0) wait = Math.Min(30000, Math.Max(wait, 2000 << Math.Min(c.Failures - 1, 4)));
                 int elapsed = (int)(DateTime.UtcNow - start).TotalMilliseconds;
                 int sleep = focus && c.Failures == 0 ? Math.Max(c.Speed == "mesh" ? 50 : 30, wait - elapsed) : wait;
@@ -845,10 +964,13 @@ namespace CamWall
                             {"id",c.Id},{"name",c.Name},{"ip",c.Ip},{"user",c.User},{"pass",Secrets.Protect(c.Pass)},{"source",c.Source},
                             {"origin",c.Origin},{"meshName",c.MeshName},{"speed",c.Speed},
                             {"deviceUrl",c.DeviceUrl},{"mediaUrl",c.MediaUrl},{"ptzUrl",c.PtzUrl},{"ptzToken",c.PtzToken},
-                            {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},
-                            {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},
-                            {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup} });
+                            {"gridSnap",c.GridSnap},{"hiSnap",c.HiSnap},{"gridMjpeg",c.GridMjpeg},{"hiMjpeg",c.HiMjpeg},{"gridRtsp",c.GridRtsp},{"hiRtsp",c.HiRtsp},
+                            {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},{"channel",c.Channel},{"channelName",c.ChannelName},
+                            {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup},
+                            {"record",c.Record},{"recordStream",c.RecordStream},{"recordMainWhen",c.RecordMainWhen},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays},
+                            {"recordAudio",c.RecordAudio},{"mainLimit",c.MainLimit},{"overlayDelayMs",c.OverlayDelayMs} });
                     }
+            BumpCameras();   // the add-ons re-pull the list when this version changes
             lock (StateLock)
             {
                 try { WriteAtomic(Path.Combine(DataDir, "cameras.json"), Json.Serialize(list)); }
@@ -871,11 +993,17 @@ namespace CamWall
                         Source = S(d, "source", null), Origin = S(d, "origin", "mesh"),
                         DeviceUrl = S(d, "deviceUrl", null), MediaUrl = S(d, "mediaUrl", null), PtzUrl = S(d, "ptzUrl", null), PtzToken = S(d, "ptzToken", null),
                         GridSnap = S(d, "gridSnap", null), HiSnap = S(d, "hiSnap", null),
-                        GridMjpeg = S(d, "gridMjpeg", null), HiMjpeg = S(d, "hiMjpeg", null),
-                        WallStream = S(d, "wallStream", null), FocusStream = S(d, "focusStream", null) };
+                        GridMjpeg = S(d, "gridMjpeg", null), HiMjpeg = S(d, "hiMjpeg", null), GridRtsp = S(d, "gridRtsp", null), HiRtsp = S(d, "hiRtsp", null),
+                        WallStream = S(d, "wallStream", null), FocusStream = S(d, "focusStream", null),
+                        Channel = S(d, "channel", null), ChannelName = S(d, "channelName", null) };
                     c.MeshName = S(d, "meshName", c.Origin == "mesh" ? c.Name : null);
                     c.Speed = S(d, "speed", c.Origin == "mesh" ? "mesh" : "fast");
                     c.ClockSync = B(d, "clockSync", true); c.HideOsd = B(d, "hideOsd", false); c.OsdBackup = S(d, "osdBackup", null);
+                    c.Record = B(d, "record", false); c.RecordStream = S(d, "recordStream", "Sub"); c.RecordMainWhen = MainWhen(S(d, "recordMainWhen", "always"));
+                    c.LiveViaNvr = B(d, "liveViaNvr", false); c.VideoCodec = S(d, "videoCodec", ""); c.Overlays = B(d, "overlays", true);
+                    c.RecordAudio = B(d, "recordAudio", false);
+                    c.MainLimit = Math.Max(-1, Math.Min(16, I(d, "mainLimit", -1)));
+                    c.OverlayDelayMs = Math.Max(-2000, Math.Min(2000, I(d, "overlayDelayMs", 0)));
                     foreach (var sd in Items(d, "streams")) c.Streams.Add(StreamInfo.FromDict(sd));
                     if (c.Streams.Count > 0) AssignRoles(c.Streams); else StreamsFromUrls(c);
                     string pw = S(d, "pass", null);
@@ -883,9 +1011,12 @@ namespace CamWall
                     bool saved = B(d, "ptz", false);
                     // mesh cameras: re-apply the no-PTZ name rule in case it was changed
                     c.Ptz = saved && c.PtzAvailable && !(c.Origin == "mesh" && NoPtzPattern.Length > 0 && Regex.IsMatch(c.Name, NoPtzPattern));
-                    if (c.Id != null && (c.GridSnap != null || c.GridMjpeg != null)) AddCamera(c);
+                    if (c.Id != null && (c.GridSnap != null || c.GridMjpeg != null || c.GridRtsp != null)) AddCamera(c);
+                    string chw = c.Id != null ? ChannelWarning(c) : null;
+                    if (chw != null) Log("camera '" + c.Name + "': " + chw);
                 }
                 Log("restored " + list.Count + " camera(s) from " + f);
+                BumpCameras();   // an add-on that asked before the restore must see the list change
                 if (legacy) SaveState();   // re-save so camera passwords are encrypted on disk
             }
             catch (Exception e) { Log("could not load state: " + e.Message); }
@@ -952,6 +1083,9 @@ namespace CamWall
                 var q = ctx.Request.QueryString;
                 var remote = ctx.Request.RemoteAddress;
                 if (!ClientAllowed(remote)) { Denied(ctx, remote); return; }   // Settings > Network > allowed networks
+                // Service calls from paired add-ons authenticate by signature, not by a login session.
+                if (path.StartsWith("/api/svc/")) { if (HandleService(ctx, path.Substring(9))) return; }
+                if (path.StartsWith("/api/relay/")) { ServeRelay(ctx, path.Substring(11)); return; }   // token in the URL (CamWall.Relay.cs)
                 if (!AuthRequired() && !OpenWithoutAccounts(ctx) && path != "/favicon.ico")
                 {
                     Send(ctx, 403, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(
@@ -964,8 +1098,9 @@ namespace CamWall
                 if (path == "/api/login") { ApiLogin(ctx); return; }
                 if (path == "/api/logout") { ApiLogout(ctx); return; }
                 var user = CurrentUser(ctx);
-                if (path == "/api/me") { SendJson(ctx, 200, Me(user)); return; }
+                if (path == "/api/me") { var m = Me(user); m["meshViewer"] = IsMeshViewer(remote); SendJson(ctx, 200, m); return; }
                 if (path == "/api/time" && user != null) { SendJson(ctx, 200, TimeStatus()); return; }
+                if (path.StartsWith("/api/open/") && user != null) { OpenAddon(ctx, path.Substring(10), user); return; }
                 if (user == null)
                 {
                     if (path.StartsWith("/api/") || path.StartsWith("/snap/")) SendJson(ctx, 401, Err("login required"));
@@ -979,6 +1114,8 @@ namespace CamWall
                 {
                     if (IsAdmin(user)) SendPage(ctx, "settings.html"); else Redirect(ctx, "/");
                 }
+                else if (path == "/watch" || path == "/watch.html") WatchPage(ctx, user);
+                else if (path.StartsWith("/api/watch/")) HandleWatch(ctx, path.Substring(11), user);
                 else if (path.StartsWith("/api/admin/"))
                 {
                     if (!IsAdmin(user)) SendJson(ctx, 403, Err("Only admins can change settings."));
@@ -990,6 +1127,7 @@ namespace CamWall
                     // long-lived: give it its own thread so it doesn't tie up the request pool
                     ServeFeed(ctx);   // already on its own thread; returns when the browser leaves
                 }
+                else if (path == "/api/alerts") ApiAlerts(ctx);   // the wall's Alerts sidebar (CamWall.Alerts.cs)
                 else if (path == "/api/cameras")
                 {
                     var fc = Find(q["focus"]);
@@ -1050,6 +1188,7 @@ namespace CamWall
         static Dictionary<string, object> Status()
         {
             var now = DateTime.UtcNow;
+            bool aiUp = AiReachable;
             var cams = new List<Camera>();
             lock (CamsLock) cams.AddRange(Cams.Values);
             cams.Sort(delegate(Camera a, Camera b) { return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); });
@@ -1057,15 +1196,20 @@ namespace CamWall
             foreach (var c in cams)
                 lock (c.Lock)
                     list.Add(new Dictionary<string, object> {
-                        {"id",c.Id},{"name",c.Name},{"ip",c.Ip},{"ptz",c.Ptz},{"hasHd",c.HiSnap != null || c.HiMjpeg != null},{"hd",c.LastWasHd},
-                        {"speed",c.Speed},{"live",c.LiveActive},{"canLive",c.GridMjpeg != null || c.HiMjpeg != null},{"fps",Fps(c)},
+                        {"id",c.Id},{"name",c.Name},{"ip",c.Ip},{"ptz",c.Ptz},{"hasHd",c.HiSnap != null || c.HiMjpeg != null || c.HiRtsp != null},{"hd",c.LastWasHd},
+                        {"speed",c.Speed},{"live",c.LiveActive},{"canLive",c.GridMjpeg != null || c.HiMjpeg != null || c.GridRtsp != null || c.HiRtsp != null},{"fps",Fps(c)},
                         {"status",CamStatus(c)},{"seq",c.Jpeg == null ? 0 : c.Seq},{"error",c.Error},
                         {"ageSec", c.LastOk == DateTime.MinValue ? -1 : (int)(now - c.LastOk).TotalSeconds},
-                        {"newSec", c.FirstSeen == DateTime.MinValue ? -1 : (int)(now - c.FirstSeen).TotalSeconds} });
+                        {"newSec", c.FirstSeen == DateTime.MinValue ? -1 : (int)(now - c.FirstSeen).TotalSeconds},
+                        {"record", c.Record}, {"viaNvr", c.LiveViaNvr}, {"videoNote", VideoNote(c)}, {"overlay", c.Overlays && aiUp}, {"overlayDelayMs", c.OverlayDelayMs},
+                        {"event", c.EventUtc == DateTime.MinValue || (now - c.EventUtc).TotalHours >= 24 ? null : new Dictionary<string, object> {
+                            {"label", c.EventLabel}, {"icon", c.EventIcon}, {"severity", c.EventSeverity}, {"text", c.EventText},
+                            {"id", c.EventId}, {"from", c.EventFrom}, {"utc", (long)(c.EventUtc - DateTime.UnixEpoch).TotalMilliseconds},
+                            {"ageSec", (int)(now - c.EventUtc).TotalSeconds} }} });
             return new Dictionary<string, object> {
-                {"node", NodeStatus}, {"meshEnabled", MeshEnabled}, {"meshHosts", MeshHostCount},
+                {"node", NodeStatus}, {"meshEnabled", MeshEnabled}, {"meshNodeSeen", MeshNodeSeen}, {"meshHosts", MeshHostCount},
                 {"discoveryAgeSec", LastDiscovery == DateTime.MinValue ? -1 : (int)(now - LastDiscovery).TotalSeconds},
-                {"gridIntervalMs", GridMs}, {"cameras", list} };
+                {"gridIntervalMs", GridMs}, {"nvrPaired", NvrPaired}, {"aiPaired", AiPaired}, {"aiReachable", aiUp}, {"nowMs", (long)(NowUtc - DateTime.UnixEpoch).TotalMilliseconds}, {"cameras", list} };
         }
 
         static string CamStatus(Camera c) { return c.Failures == 0 && c.LastOk != DateTime.MinValue ? "live" : (c.Failures < 3 ? "unstable" : "offline"); }

@@ -1,0 +1,30 @@
+[Unit]
+Description=CamWall AI (detection, tracking and event profiles for CamWall)
+Documentation=https://github.com/km6slf/CamWall
+After=network-online.target mxa-manager.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=camwall-ai
+Group=camwall-ai
+ExecStart=/opt/camwall-ai/CamWallAI --home /var/lib/camwall-ai
+WorkingDirectory=/var/lib/camwall-ai
+StateDirectory=camwall-ai
+StateDirectoryMode=0750
+# single-file app: native parts (ONNX Runtime, SQLite) unpack here
+Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/camwall-ai/.net
+Restart=always
+RestartSec=3
+# stopping the service also stops every decoder ffmpeg it started
+KillMode=control-group
+TimeoutStopSec=20
+# MemryX MX3 (/dev/memx*) and GPU decoding (/dev/dri) work through the account's group membership (video, render
+# and the group of /dev/memx0), which the installer sets up
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "about": "CamWall camera templates: RTSP and snapshot paths by brand and model family, used by Settings > Find cameras (Add by URL, and Inspect when a camera has no ONVIF). Paths start with /. {ch} is the channel number (1 for a single camera), {ch2} the same as two digits (01). 'unsure' lists fields that are common for the brand but not confirmed by the maker's documentation: CamWall tests every address before using it. 'match' is a case-insensitive pattern for what the camera's web server, login realm, page title or RTSP server says about itself (used to guess the brand in scan results). Corrections welcome.",
+  "brands": [
+    {
+      "id": "hikvision", "brand": "Hikvision", "match": "hikvision|app-webs|dnvrs-webs|hikvision-webs|\\bDS-2CD",
+      "models": [
+        { "id": "hikvision-ip", "name": "IP cameras (DS-2CD..., most models)", "rtspPort": 554, "httpPort": 80,
+          "main": "/Streaming/Channels/{ch}01", "sub": "/Streaming/Channels/{ch}02",
+          "snapshot": "/ISAPI/Streaming/channels/{ch}01/picture",
+          "notes": "Channel 1 for a camera; on an NVR/DVR use the camera's channel number. Newer firmware may need RTSP authentication set to digest (the default)." }
+      ]
+    },
+    {
+      "id": "dahua", "brand": "Dahua / Amcrest / Lorex", "match": "dahua|amcrest|lorex|dh-ipc|\\bIPC-HDW|\\bIPC-HFW", "ports": [37777],
+      "models": [
+        { "id": "dahua-ip", "name": "Dahua and Amcrest IP cameras, Dahua-based Lorex", "rtspPort": 554, "httpPort": 80,
+          "main": "/cam/realmonitor?channel={ch}&subtype=0", "sub": "/cam/realmonitor?channel={ch}&subtype=1",
+          "snapshot": "/cgi-bin/snapshot.cgi?channel={ch}",
+          "notes": "Amcrest and most current Lorex cameras use Dahua firmware. Older Lorex (FLIR-era) models use other paths: try Inspect or ONVIF." }
+      ]
+    },
+    {
+      "id": "reolink", "brand": "Reolink", "match": "reolink", "ports": [9000],
+      "models": [
+        { "id": "reolink-h264", "name": "H.264 models", "rtspPort": 554, "httpPort": 80,
+          "main": "/h264Preview_{ch2}_main", "sub": "/h264Preview_{ch2}_sub",
+          "snapshot": "/cgi-bin/api.cgi?cmd=onvifSnapPic&channel={ch-1}", "unsure": ["snapshot"],
+          "notes": "Turn on RTSP in the camera (Settings > Network > Advanced > Server settings). Battery and Wi-Fi-only doorbell models have no RTSP." },
+        { "id": "reolink-h265", "name": "H.265 models (4K / 5MP+ main stream)", "rtspPort": 554, "httpPort": 80,
+          "main": "/h265Preview_{ch2}_main", "sub": "/h264Preview_{ch2}_sub",
+          "notes": "The main stream of 4K and some 5MP models is H.265 only; the sub-stream stays H.264." }
+      ]
+    },
+    {
+      "id": "axis", "brand": "Axis", "match": "\\baxis\\b|axis_",
+      "models": [
+        { "id": "axis-vapix", "name": "Network cameras (VAPIX)", "rtspPort": 554, "httpPort": 80,
+          "main": "/axis-media/media.amp", "sub": "/axis-media/media.amp?resolution=640x360",
+          "snapshot": "/axis-cgi/jpg/image.cgi",
+          "notes": "The sub-stream is the same stream scaled by the camera; pick a resolution the camera lists. Multi-sensor models add ?camera=N." }
+      ]
+    },
+    {
+      "id": "uniview", "brand": "Uniview (UNV)", "match": "uniview|\\bunv\\b",
+      "models": [
+        { "id": "uniview-ip", "name": "IP cameras", "rtspPort": 554, "httpPort": 80,
+          "main": "/media/video1", "sub": "/media/video2",
+          "notes": "video3 is the third stream where the camera has one." }
+      ]
+    },
+    {
+      "id": "hanwha", "brand": "Hanwha / Wisenet (Samsung)", "match": "hanwha|wisenet|samsung techwin|stw-cgi",
+      "models": [
+        { "id": "hanwha-wisenet", "name": "Wisenet X / Q / P series", "rtspPort": 554, "httpPort": 80,
+          "main": "/profile2/media.smp", "sub": "/profile3/media.smp", "unsure": ["main", "sub"],
+          "snapshot": "/stw-cgi/video.cgi?msubmenu=snapshot&action=view",
+          "notes": "Streams are numbered video profiles (profileN/media.smp); which number is H.264 main or sub depends on the camera's profile list. ONVIF (Inspect) finds them reliably." }
+      ]
+    },
+    {
+      "id": "foscam", "brand": "Foscam", "match": "foscam",
+      "models": [
+        { "id": "foscam-hd", "name": "HD models", "rtspPort": 88, "httpPort": 88,
+          "main": "/videoMain", "sub": "/videoSub",
+          "notes": "Older HD models serve RTSP and web on port 88; newer ones on 554 (change the port if 88 doesn't answer)." }
+      ]
+    },
+    {
+      "id": "tplink", "brand": "TP-Link Tapo / VIGI", "match": "tapo|\\bvigi\\b|tp-link",
+      "models": [
+        { "id": "tapo", "name": "Tapo cameras", "rtspPort": 554, "httpPort": 0,
+          "main": "/stream1", "sub": "/stream2",
+          "notes": "Create a camera account in the Tapo app (Camera settings > Advanced > Camera account) and use that login here, not your TP-Link ID. Battery models have no RTSP." },
+        { "id": "vigi", "name": "VIGI cameras", "rtspPort": 554, "httpPort": 80,
+          "main": "/stream1", "sub": "/stream2" }
+      ]
+    },
+    {
+      "id": "unifi", "brand": "Ubiquiti UniFi Protect", "match": "unifi|ubiquiti|ubnt",
+      "models": [
+        { "id": "unifi-protect", "name": "RTSP share from UniFi Protect", "rtspPort": 7447, "httpPort": 0,
+          "main": "/{token}", "sub": "/{token}",
+          "notes": "Turn on RTSP for each quality in UniFi Protect (camera > Settings > Advanced > RTSP) and paste the addresses it shows; each quality has its own token. Use the plain rtsp:// :7447 address; no login is needed." }
+      ]
+    },
+    {
+      "id": "annke", "brand": "Annke", "match": "annke",
+      "models": [
+        { "id": "annke-hik", "name": "Hikvision-based models (most)", "rtspPort": 554, "httpPort": 80,
+          "main": "/Streaming/Channels/{ch}01", "sub": "/Streaming/Channels/{ch}02",
+          "snapshot": "/ISAPI/Streaming/channels/{ch}01/picture", "unsure": ["main", "sub", "snapshot"],
+          "notes": "Most Annke IP cameras and NVRs run Hikvision firmware; a few are Dahua-based (use the Dahua template)." }
+      ]
+    },
+    {
+      "id": "swann", "brand": "Swann", "match": "swann",
+      "models": [
+        { "id": "swann-nvr", "name": "NVR / DVR channels", "rtspPort": 554, "httpPort": 80,
+          "main": "/ch{ch2}/0", "sub": "/ch{ch2}/1", "unsure": ["main", "sub"],
+          "notes": "Swann systems vary by model and firmware; Inspect (ONVIF) is more reliable where the recorder supports it." }
+      ]
+    },
+    {
+      "id": "wyze", "brand": "Wyze", "match": "wyze",
+      "models": [
+        { "id": "wyze-rtsp", "name": "Cam v2 / Pan with RTSP firmware", "rtspPort": 554, "httpPort": 0,
+          "main": "/live", "sub": "",
+          "notes": "Needs Wyze's RTSP firmware and RTSP turned on in the Wyze app (Advanced settings > RTSP), which sets the login. One stream only." }
+      ]
+    },
+    {
+      "id": "eufy", "brand": "Eufy", "match": "eufy",
+      "models": [
+        { "id": "eufy-rtsp", "name": "Indoor / floodlight models with RTSP", "rtspPort": 554, "httpPort": 0,
+          "main": "/live0", "sub": "", "unsure": ["main"],
+          "notes": "Turn on RTSP in the Eufy app (camera > Settings > Storage > NAS (RTSP)), which sets the login. Battery models have no RTSP." }
+      ]
+    },
+    {
+      "id": "bosch", "brand": "Bosch", "match": "bosch",
+      "models": [
+        { "id": "bosch-ip", "name": "IP cameras", "rtspPort": 554, "httpPort": 80,
+          "main": "/rtsp_tunnel?inst=1", "sub": "/rtsp_tunnel?inst=2",
+          "snapshot": "/snap.jpg",
+          "notes": "inst=1 and inst=2 are the camera's first and second encoder streams." }
+      ]
+    },
+    {
+      "id": "vivotek", "brand": "Vivotek", "match": "vivotek",
+      "models": [
+        { "id": "vivotek-ip", "name": "IP cameras", "rtspPort": 554, "httpPort": 80,
+          "main": "/live.sdp", "sub": "/live2.sdp",
+          "snapshot": "/cgi-bin/viewer/video.jpg",
+          "notes": "Stream names can be changed in the camera (Media > Video > Stream settings)." }
+      ]
+    },
+    {
+      "id": "mobotix", "brand": "Mobotix", "match": "mobotix",
+      "models": [
+        { "id": "mobotix-h264", "name": "MOVE and 7 series (H.264)", "rtspPort": 554, "httpPort": 80,
+          "main": "/mobotix.h264", "sub": "", "unsure": ["main"],
+          "snapshot": "/record/current.jpg",
+          "notes": "Older Mobotix cameras stream MxPEG, which CamWall can't play; their JPEG snapshot still works." }
+      ]
+    },
+    {
+      "id": "onvif", "brand": "Generic ONVIF", "match": "",
+      "models": [
+        { "id": "onvif", "name": "Any ONVIF camera", "rtspPort": 554, "httpPort": 80, "main": "", "sub": "",
+          "notes": "ONVIF cameras report their own stream addresses: use Inspect a camera instead, which finds them, PTZ and the camera clock." }
+      ]
+    },
+    {
+      "id": "generic", "brand": "Generic / other", "match": "",
+      "models": [
+        { "id": "generic-hisilicon", "name": "HiSilicon / XMEye-style budget cameras", "rtspPort": 554, "httpPort": 80,
+          "main": "/11", "sub": "/12", "unsure": ["main", "sub"],
+          "notes": "Many low-cost cameras use /11 and /12; others use /user=admin_password=..._channel=1_stream=0.sdp (enter it by hand)." },
+        { "id": "generic-live", "name": "Common simple paths (/live, /stream1, /h264)", "rtspPort": 554, "httpPort": 80,
+          "main": "/live", "sub": "", "unsure": ["main"],
+          "notes": "Try these or enter the full address from the camera's manual." },
+        { "id": "generic-stream1", "name": "/stream1 and /stream2", "rtspPort": 554, "httpPort": 80,
+          "main": "/stream1", "sub": "/stream2", "unsure": ["main", "sub"] },
+        { "id": "generic-h264", "name": "/h264", "rtspPort": 554, "httpPort": 80,
+          "main": "/h264", "sub": "", "unsure": ["main"] },
+        { "id": "generic-custom", "name": "Enter the addresses by hand", "rtspPort": 554, "httpPort": 80, "main": "", "sub": "" }
+      ]
+    }
+  ]
+}
