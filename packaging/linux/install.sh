@@ -33,12 +33,29 @@ fi
 # GPU video encoding (VA-API / NVENC) needs the device groups
 for g in video render; do getent group "$g" >/dev/null && usermod -aG "$g" camwall; done
 
+stamp=$(mktemp)
 systemctl daemon-reload
-systemctl enable --now camwall
+systemctl enable camwall
+systemctl restart camwall
 # The web port: Settings > Network (data/settings.json), else config.json, else 8088
 port=$(cat "/var/lib/camwall/data/settings.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"network":{[^}]*' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
 [ -n "$port" ] || port=$(cat "/var/lib/camwall/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
 port=${port:-8088}
-echo "CamWall is running: open http://localhost:$port/ on this computer to create the admin account."
-echo "If another program holds port $port, CamWall uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall' shows which."
+# the port it really runs on (another program may hold the configured one): data/ports.json, newest first, written at start
+ports=/var/lib/camwall/data/ports.json
+run=""
+i=0
+while [ $i -lt 10 ]; do
+  if [ -f "$ports" ] && [ "$ports" -nt "$stamp" ]; then run=$(tr -d ' \t\r\n' < "$ports" | grep -o '"ports":\[[0-9]*' | grep -o '[0-9]*$'); break; fi
+  i=$((i + 1)); sleep 1
+done
+rm -f "$stamp"
+if [ -n "$run" ] && [ "$run" != "$port" ]; then
+  echo "CamWall is running on port $run: port $port is taken (by another program or another CamWall). Open http://localhost:$run/ on this computer to create the admin account."
+elif [ -n "$run" ]; then
+  echo "CamWall is running on port $run. Open http://localhost:$run/ on this computer to create the admin account."
+else
+  echo "CamWall is set to port $port; if another program holds it, it uses the next free port 10 above ($((port + 10)), $((port + 20)), ...); 'journalctl -u camwall' shows which."
+  echo "Open http://localhost:$port/ (or that next port) on this computer to create the admin account."
+fi
 command -v ffmpeg >/dev/null || echo "Tip: install ffmpeg (e.g. 'apt install ffmpeg' or 'dnf install ffmpeg') for live video and snapshot stamps."

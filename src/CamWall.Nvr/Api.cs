@@ -351,17 +351,16 @@ namespace CamWall.Nvr
             sb.Append("#EXT-X-TARGETDURATION:" + (int)Math.Ceiling(maxDur) + "\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-INDEPENDENT-SEGMENTS\n");
             // Every segment file restarts its timestamps at 0. Consecutive segments of one recorder run with the same
             // init part play as one timeline: one EXT-X-MAP, no discontinuity, and their media parts are served with
-            // the run's own decode times (hls=1). A new run, another init, a gap, or a transcode (tc/low: each one
-            // its own encode) starts over with a discontinuity and its own MAP, which makes players reset decoders.
-            bool low = ctx.Request.QueryString["full"] != "1" && (ctx.Request.QueryString["low"] == "1" || IsMeshViewer(ctx));   // as Segment() decides
-            bool join = string.IsNullOrEmpty(ctx.Request.QueryString["tc"]) && !low;
+            // the run's own decode times (hls=1). A new run, another init or a gap starts over with a discontinuity
+            // and its own MAP, which makes players reset decoders. Transcodes (tc, low) of one run share an init too:
+            // the same encoder and settings for the whole run (TranscodedSegment), so they join the same way.
             string prevRun = null, prevHash = null; long prevEnd = 0;
             bool first = true;
             foreach (var r in list)
             {
                 long id = U.L(r, "id"), a = U.L(r, "start_utc"), b = U.L(r, "end_utc");
                 string run = U.S(r, "run_id"), hash = U.S(r, "init_hash");
-                bool timed = join && run != null && hash != null && r.ContainsKey("media_start") && r["media_start"] != null;
+                bool timed = run != null && hash != null && r.ContainsKey("media_start") && r["media_start"] != null;
                 bool cont = timed && !first && run == prevRun && hash == prevHash && Math.Abs(a - prevEnd) <= 1500;
                 if (!first && !cont) sb.Append("#EXT-X-DISCONTINUITY\n");
                 first = false;
@@ -401,9 +400,10 @@ namespace CamWall.Nvr
                 if (file == null) { S.WriteJson(ctx, 500, AddonServer.Err(err)); return; }
                 long ib; int fr; Mp4.Inspect(file, out ib, out fr, out mime);
             }
-            // HLS media part of a recorder run (see Playlist): on the run's timeline, not from 0
+            // HLS media part of a recorder run (see Playlist): on the run's timeline, not from 0 (a transcode starts at
+            // 0 like its segment)
             double shift = 0;
-            if (part == "media" && ctx.Request.QueryString["hls"] == "1" && file == FullPath(U.S(r, "path")) && r["media_start"] != null && U.S(r, "run_id") != null)
+            if (part == "media" && ctx.Request.QueryString["hls"] == "1" && r["media_start"] != null && U.S(r, "run_id") != null)
                 shift = Math.Max(0, U.D(r, "media_start"));
             ServeFile(ctx, file, part == "media" ? "video/iso.segment" : "video/mp4", part, mime, shift);
         }
@@ -477,10 +477,18 @@ namespace CamWall.Nvr
 
         // The reduced (mesh) tier's bit rate: meshKbpsAv1 (150) / meshKbpsH264 (300) at 360p, scaled by picture area
         // for another meshHeight, and never more than half of the segment's own rate, so it is always much smaller.
+        // The recording's rate is the run's first segment's, so every segment of a run gets the same settings (one init).
         int LowKbps(Dictionary<string, object> r, string codec)
         {
             double conf = codec == "h264" ? U.L(Cfg, "meshKbpsH264", 300) : U.L(Cfg, "meshKbpsAv1", 150) * (codec == "hevc" ? 1.4 : 1.0);
             conf *= Math.Pow(MeshHeight / 360.0, 2);
+            string run = U.S(r, "run_id");
+            if (run != null)
+            {
+                var f = Db.Row("SELECT start_utc, end_utc, bytes FROM segments WHERE camera_id=@p0 AND stream=@p1 AND run_id=@p2 ORDER BY start_utc LIMIT 1",
+                               U.S(r, "camera_id"), U.S(r, "stream"), run);
+                if (f != null) r = f;
+            }
             long ms = U.L(r, "end_utc") - U.L(r, "start_utc"), bytes = U.L(r, "bytes");
             if (ms > 0 && bytes > 0) conf = Math.Min(conf, Math.Max(40, bytes * 8.0 / ms * 0.5));   // bytes per ms * 8 = kbit/s
             return (int)Math.Max(40, Math.Round(conf));
@@ -499,14 +507,14 @@ namespace CamWall.Nvr
             long id = U.L(r, "id");
             string dir = Path.Combine(CacheDir, "tc");
             Directory.CreateDirectory(dir);
-            string key = id + "-" + codec + (low ? "-low" : "");
+            string key = id + "-" + codec + (low ? "-low" : "") + "-r";   // -r: run-stable settings (older cached files lack it)
             string outFile = Path.Combine(dir, key + ".mp4");
             object l;
             lock (tcLocks) { if (!tcLocks.TryGetValue(key, out l)) tcLocks[key] = l = new object(); }
             lock (l)
             {
                 if (File.Exists(outFile)) return outFile;
-                string enc = Encoders.BestFor(codec);
+                string enc = Encoders.BestFor(codec, true);
                 if (enc == null) { err = "no " + codec + " encoder"; return null; }
                 int cap = low ? LowKbps(r, codec) : EncoderPool.CapKbps(U.S(r, "stream"), (int)U.L(r, "width"), (int)U.L(r, "height"), "High", codec, 0);
                 tcSem.Wait();
@@ -514,7 +522,8 @@ namespace CamWall.Nvr
                 {
                     string tmp = outFile + ".tmp";
                     Func<bool, ProcResult> run = soft => Ff.Run(Ff.Ffmpeg, "-hide_banner -loglevel error -nostdin " + Encoders.InputArgs(enc, soft) + "-i " + Ff.Q(FullPath(U.S(r, "path"))) + " -map 0:v:0 -map 0:a? -c:a copy " +
-                                     EncoderPool.Filter(enc, "", low ? MeshHeight : 0) + Encoders.Args(enc, "Normal", cap) + " -flags +global_header -f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 60000);
+                                     EncoderPool.Filter(enc, "", low ? MeshHeight : 0) + Encoders.Args(enc, "Normal", cap) + " -flags +global_header -video_track_timescale 90000 " +
+                                     "-f mp4 -movflags +frag_keyframe+empty_moov+default_base_moof -y " + Ff.Q(tmp), 60000);
                     var res = run(false);
                     if (res.Exit != 0 && Encoders.InputArgs(enc).Contains("-hwaccel")) res = run(true);   // hardware decoding failed: software decoding
                     if (res.Exit != 0 || !File.Exists(tmp)) { err = "transcode failed: " + Ff.FirstError(res.Err, enc); try { File.Delete(tmp); } catch { } return null; }

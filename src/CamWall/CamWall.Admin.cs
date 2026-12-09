@@ -1,6 +1,7 @@
 // CamWall - Settings page API: users, camera logins, mesh options, adding/editing/removing cameras.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Text.RegularExpressions;
@@ -89,6 +90,11 @@ namespace CamWall
             foreach (var c in cams)
             {
                 double fps = Fps(c);
+                // main stream limit: shared by the cameras on one device (computed outside c.Lock: it reads the others)
+                string dev; bool multi;
+                int limitNow = MainLimitOf(c, out dev, out multi);
+                var others = new List<object>();
+                foreach (var x in DeviceCameras(dev)) if (x != c) others.Add(x.Name);
                 lock (c.Lock)
                 {
                     var streams = new List<object>();
@@ -103,7 +109,8 @@ namespace CamWall
                         { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
                         { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays }, { "overlayDelayMs", c.OverlayDelayMs },
                         { "relays", RelaysFor(c.Id).Count }, { "snapshotOnly", SnapshotOnly(c) },
-                        { "channel", c.Channel }, { "channelName", c.ChannelName }, { "channelWarning", ChannelWarning(c) } });
+                        { "channel", c.Channel }, { "channelName", c.ChannelName }, { "channelWarning", ChannelWarning(c) },
+                        { "mainLimit", c.MainLimit }, { "mainLimitNow", limitNow }, { "mainLimitDefault", multi ? 1 : 0 }, { "deviceCameras", others } });
                 }
             }
             return new Dictionary<string, object> {
@@ -454,6 +461,12 @@ namespace CamWall
             if (bad != null) return bad;
             object pv; bool newPass = b.TryGetValue("password", out pv) && pv != null && Convert.ToString(pv).Length > 0;
             if (B(b, "record", false) && !c.Record && SnapshotOnly(c)) return SnapshotOnlyNote;
+            // "Main streams CamWall may open at once": "" = default, 0 = no limit
+            string ml = S(b, "mainLimit", null);
+            int n = -3;
+            if (ml != null && ml.Trim().Length == 0) n = -1;
+            else if (ml != null && (!int.TryParse(ml.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out n) || n < 0 || n > 16))
+                return "Main streams CamWall may open at once: a number from 0 (no limit) to 16, or empty for the default.";
             lock (c.Lock)
             {
                 c.Name = name;
@@ -485,6 +498,17 @@ namespace CamWall
                 string vc = S(b, "videoCodec", c.VideoCodec ?? "");
                 c.VideoCodec = vc == "auto" || vc == "av1" || vc == "hevc" || vc == "h264" || vc == "original" ? vc : "";
                 c.Failures = Math.Min(c.Failures, 1);
+            }
+            // the main stream limit is the device's: saved on each of its cameras
+            if (n >= -1)
+            {
+                bool changed = false;
+                var same = DeviceCameras(MainDeviceKey(c));
+                if (!same.Contains(c)) same.Add(c);
+                foreach (var x in same) lock (x.Lock) { if (x.MainLimit != n) changed = true; x.MainLimit = n; }
+                if (changed)
+                    Log("camera '" + c.Name + "': main streams CamWall may open at once on its device: " + (n < 0 ? "default" : n == 0 ? "no limit" : n.ToString(CultureInfo.InvariantCulture)) +
+                        (same.Count > 1 ? " (saved on its " + same.Count + " cameras)" : ""));
             }
             c.Wake.Set();
             SaveState();

@@ -58,6 +58,7 @@ namespace CamWall
         public bool Overlays = true;                // CamWall AI detection overlays allowed on this camera (admin switch)
         public int OverlayDelayMs;                  // manual trim for the overlays' timing (+ later, - earlier), -2000..2000
         public string VideoCodec = "";              // live video codec override: "" (use the global choice), auto, av1, hevc, h264, original
+        public int MainLimit = -1;                  // main streams CamWall may open at once on this camera's device (-1 default, 0 no limit)
         // runtime: the latest event an add-on reported, for the wall badge (kept 24 hours, in memory only)
         public string EventLabel, EventIcon, EventSeverity, EventId, EventText, EventFrom, EventUrl;
         public DateTime EventUtc = DateTime.MinValue;
@@ -83,6 +84,8 @@ namespace CamWall
         public string ProbeError;   // runtime (inspect): why the device's answer was incomplete (no media profiles); no fallback then
         public DateTime MainRefusedUntil = DateTime.MinValue;   // runtime: the camera refused another main stream (hub limit)
         public string MainRefusedWhy;
+        public volatile VideoSession MainLimitedSession;   // runtime: a view on the sub stream because of the device's main stream limit
+        public string MainLimitedNote;
         public int Failures;
         public bool LastWasHd;
         public volatile bool Removed;
@@ -562,6 +565,8 @@ namespace CamWall
             return l;
         }
 
+        const int ProfilesTimeoutMs = 60000;   // GetProfiles: hubs can be slow (other ONVIF calls keep short timeouts)
+
         static bool ProbeOnvif(Camera c, List<Cred> creds, List<int> openPorts, Dictionary<string, object> info, Action<string> log,
                                ref bool authFailed, ref bool unreachable)
         {
@@ -651,7 +656,16 @@ namespace CamWall
             if (c.MediaUrl != null)
             {
                 const string mns = "http://www.onvif.org/ver10/media/wsdl";
-                var prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", 25000);
+                // Hubs can take long to list their streams while other programs read them (the Reolink Home Hub often
+                // over 25 s): a long wait, and one more try when there was no answer.
+                Note(log, "Waiting for the device to list its streams...");
+                var prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", ProfilesTimeoutMs);
+                if (prof.Status == 0)
+                {
+                    Note(log, "No list after " + (prof.TimedOut ? ProfilesTimeoutMs / 1000 + " s" : "a while") + " (" + (prof.Error ?? "no answer") + "); asking once more...");
+                    Log("camera " + c.Ip + ": ONVIF GetProfiles: " + (prof.Error ?? "no answer") + "; trying once more");
+                    prof = SoapCam(c, c.MediaUrl, "<GetProfiles xmlns=\"" + mns + "\"/>", ProfilesTimeoutMs);
+                }
                 var ms = Regex.Matches(prof.Text, @"<(?:\w+:)?Profiles\b[^>]*\btoken=""([^""]+)""");
                 if (ms.Count == 0)
                 {
@@ -662,6 +676,11 @@ namespace CamWall
                     Note(log, "GetProfiles failed: " + why + ".");
                     Log("camera " + c.Ip + ": ONVIF GetProfiles failed: " + why);
                     if (NotAuthorized(prof)) { authFailed = true; return false; }
+                    if (prof.Status == 0 && prof.TimedOut)
+                    {
+                        c.ProbeError = "The device took too long to list its streams (over " + ProfilesTimeoutMs / 1000 + " s). Try again; hubs can be slow while other programs use them.";
+                        return false;
+                    }
                     if (prof.Status == 0) { unreachable = true; return false; }
                     c.ProbeError = "The device returned no media profiles: " + why + ". Try again in a moment; if it keeps happening, restart the device.";
                     return false;
@@ -721,6 +740,7 @@ namespace CamWall
                     AddStream(c, si);
                 }
                 if (c.PtzToken == null && ms.Count > 0) c.PtzToken = ms[0].Groups[1].Value;
+                if (firstBySource.Count > 1) DropEmptyChannels(c, log);
                 if (firstBySource.Count > 1) PtzPerChannel(c, firstBySource, ptzBySource, log);
             }
             if (info != null) info["profiles"] = profiles;
@@ -948,7 +968,7 @@ namespace CamWall
                             {"wallStream",c.WallStream},{"focusStream",c.FocusStream},{"streams",streams},{"ptz",c.Ptz},{"channel",c.Channel},{"channelName",c.ChannelName},
                             {"clockSync",c.ClockSync},{"hideOsd",c.HideOsd},{"osdBackup",c.OsdBackup},
                             {"record",c.Record},{"recordStream",c.RecordStream},{"recordMainWhen",c.RecordMainWhen},{"liveViaNvr",c.LiveViaNvr},{"videoCodec",c.VideoCodec},{"overlays",c.Overlays},
-                            {"recordAudio",c.RecordAudio},{"overlayDelayMs",c.OverlayDelayMs} });
+                            {"recordAudio",c.RecordAudio},{"mainLimit",c.MainLimit},{"overlayDelayMs",c.OverlayDelayMs} });
                     }
             BumpCameras();   // the add-ons re-pull the list when this version changes
             lock (StateLock)
@@ -982,6 +1002,7 @@ namespace CamWall
                     c.Record = B(d, "record", false); c.RecordStream = S(d, "recordStream", "Sub"); c.RecordMainWhen = MainWhen(S(d, "recordMainWhen", "always"));
                     c.LiveViaNvr = B(d, "liveViaNvr", false); c.VideoCodec = S(d, "videoCodec", ""); c.Overlays = B(d, "overlays", true);
                     c.RecordAudio = B(d, "recordAudio", false);
+                    c.MainLimit = Math.Max(-1, Math.Min(16, I(d, "mainLimit", -1)));
                     c.OverlayDelayMs = Math.Max(-2000, Math.Min(2000, I(d, "overlayDelayMs", 0)));
                     foreach (var sd in Items(d, "streams")) c.Streams.Add(StreamInfo.FromDict(sd));
                     if (c.Streams.Count > 0) AssignRoles(c.Streams); else StreamsFromUrls(c);

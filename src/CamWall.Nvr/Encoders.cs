@@ -93,13 +93,19 @@ namespace CamWall.Nvr
         {
             string codec = CodecOf(enc), fam = FamilyOf(enc);
             int qi = quality == "Low" ? 0 : quality == "High" ? 2 : 1;
-            string cap = " -maxrate " + capKbps + "k -bufsize " + (capKbps * 2) + "k";
+            // The cap is a peak over one second (buffer = 1 s of the cap): with a 2 s buffer VBR encoders (av1_vaapi
+            // on Intel, QSV) ran 10-20% over the cap on a busy picture. NVENC, QSV, VA-API, AMF and x264 all take
+            // -maxrate/-bufsize as their HRD (VBV) limit; SVT-AV1 has its own (mbr, below).
+            string cap = " -maxrate " + capKbps + "k -bufsize " + capKbps + "k";
             string gop = " -force_key_frames \"expr:gte(t,n_forced*" + gopSec + ")\" -g " + (gopSec * 60);
             switch (fam)
             {
                 case "nvenc":
+                    // NVENC's VBR ends up about 15-20 kbit/s over -maxrate (measured with av1_nvenc at 60-300 kbit/s):
+                    // asked for that much less, at most 15% less
                     int cq = codec == "av1" ? new[] { 44, 38, 32 }[qi] : codec == "hevc" ? new[] { 34, 30, 26 }[qi] : new[] { 32, 28, 24 }[qi];
-                    return "-c:v " + enc + " -preset p5 -rc vbr -cq " + cq + " -b:v 0" + cap + " -bf 0 -forced-idr 1" + gop;
+                    int nv = capKbps - (int)Math.Min(capKbps * 0.15, 30);
+                    return "-c:v " + enc + " -preset p5 -rc vbr -cq " + cq + " -b:v 0 -maxrate " + nv + "k -bufsize " + nv + "k -bf 0 -forced-idr 1" + gop;
                 case "qsv":
                     // av1_qsv has no QVBR on current drivers: capped VBR, the quality setting is folded into the cap
                     return "-c:v " + enc + " -preset medium -b:v " + (capKbps * 7 / 10) + "k" + cap + " -bf 0" + (codec != "av1" ? " -forced_idr 1" : "") + gop;
@@ -363,11 +369,14 @@ namespace CamWall.Nvr
             }
         }
 
-        public string BestFor(string codec)
+        // stable: always the same encoder for this codec (the first working one), not the least busy: segments of one
+        // playback timeline must share one init (same encoder, same settings).
+        public string BestFor(string codec, bool stable = false)
         {
             lock (gate)
             {
-                var hw = All.Where(x => x.Ok && x.Codec == codec && x.Hardware).OrderBy(x => Used(x.Family) / (double)Limit(x.Family)).FirstOrDefault();
+                var hw = stable ? All.FirstOrDefault(x => x.Ok && x.Codec == codec && x.Hardware)
+                                : All.Where(x => x.Ok && x.Codec == codec && x.Hardware).OrderBy(x => Used(x.Family) / (double)Limit(x.Family)).FirstOrDefault();
                 if (hw != null) return hw.Name;
                 if (codec == "av1") { var s = All.FirstOrDefault(x => x.Ok && x.Name == "libsvtav1"); if (s != null) return s.Name; }
                 return codec == "h264" ? "libx264" : null;

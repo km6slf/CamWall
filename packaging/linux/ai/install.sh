@@ -39,10 +39,26 @@ for g in video render; do getent group "$g" >/dev/null && usermod -aG "$g" camwa
 for d in /dev/memx*; do [ -e "$d" ] && usermod -aG "$(stat -c %G "$d")" camwall-ai || true; done
 firewall open
 
+stamp=$(mktemp)
 systemctl daemon-reload
-systemctl enable --now camwall-ai
+systemctl enable camwall-ai
+systemctl restart camwall-ai
 port=$(cat "/var/lib/camwall-ai/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
 port=${port:-8090}
-echo "CamWall AI is running on port $port. Pair it from CamWall: Settings > Add-ons."
-echo "If another program holds port $port, CamWall AI uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall-ai' shows which."
+# the port it really runs on (another program may hold the configured one): data/ports.json, newest first, written at start
+ports=/var/lib/camwall-ai/data/ports.json
+run=""
+i=0
+while [ $i -lt 10 ]; do
+  if [ -f "$ports" ] && [ "$ports" -nt "$stamp" ]; then run=$(tr -d ' \t\r\n' < "$ports" | grep -o '"ports":\[[0-9]*' | grep -o '[0-9]*$'); break; fi
+  i=$((i + 1)); sleep 1
+done
+rm -f "$stamp"
+if [ -n "$run" ] && [ "$run" != "$port" ]; then
+  echo "CamWall AI is running on port $run: port $port is taken (by another program or another CamWall AI). Pair it from CamWall: Settings > Add-ons."
+elif [ -n "$run" ]; then
+  echo "CamWall AI is running on port $run. Pair it from CamWall: Settings > Add-ons."
+else
+  echo "CamWall AI is set to port $port; if another program holds it, it uses the next free port 10 above ($((port + 10)), $((port + 20)), ...); 'journalctl -u camwall-ai' shows which."
+fi
 command -v ffmpeg >/dev/null || echo "Install ffmpeg 6 or later (e.g. 'apt install ffmpeg'): CamWall AI needs it to decode video."

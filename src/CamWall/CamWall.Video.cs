@@ -26,6 +26,11 @@
 //    already-encoded variant the browser decodes is passed through untouched; otherwise the relay is transcoded.
 //  * Main stream limits: some hubs and NVRs (Reolink: "503 Exceed the number of main streams") refuse another main
 //    stream. Then full screen falls back to the sub stream for 10 minutes, and says so in the log and the view.
+//    Others (the Reolink Home Hub) accept every main stream and then stall all of them, other programs' too. So
+//    CamWall opens at most "Main streams CamWall may open at once" main streams per device (cameras sharing an
+//    ONVIF address, i.e. the channels of one hub or NVR): default 1 for a multi-channel device, no limit for a
+//    single camera. Views past the limit take the sub stream (NVR relay or camera) and say so. A main stream that
+//    stalls (no data for 15 s) on a multi-channel device counts as a refusal: the sub stream for 10 minutes.
 //  * Hardware sessions are spread over the encoder families present (NVIDIA, Intel, AMD...), each up to
 //    "maxHardwareEncodes" (default 8, the consumer NVIDIA limit).
 using System;
@@ -45,6 +50,9 @@ namespace CamWall
         public string HwDecode = "";          // hardware decoder this session uses ("" = software decoding)
         public string SrcRole;                // the source stream's role (Main / Sub)
         public bool FromCamera;               // reads the camera's own RTSP (not a relay)
+        public string Device;                 // the camera's device (MainDeviceKey): main stream reads are counted per device
+        public DateTime LastData = DateTime.UtcNow;   // when the last fragment came
+        public volatile bool Stalled;         // stopped by the janitor: no data for StallSec
         public Process Proc;
         public byte[] Init;
         public readonly List<byte[]> Frags = new List<byte[]>();
@@ -697,15 +705,85 @@ namespace CamWall
         static readonly System.Text.RegularExpressions.Regex MainLimitRx = new System.Text.RegularExpressions.Regex(
             @"number of main streams|use small streams|(DESCRIBE|SETUP|PLAY)[^|]*?\b(453|503)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         const int MainLimitMinutes = 10;
+        // ffmpeg's words for a read that got no data in time (-timeout)
+        static readonly System.Text.RegularExpressions.Regex StallRx = new System.Text.RegularExpressions.Regex(
+            @"timed out|timeout", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
         // The camera refused another main stream lately: full screen uses the sub stream meanwhile.
         static bool MainRefused(Camera c) { lock (c.Lock) return c.MainRefusedUntil > DateTime.UtcNow; }
 
+        const int StallSec = 15;   // a camera main stream with no data this long counts as stalled (ffmpeg's -timeout too)
+
+        // The physical device a camera belongs to: its ONVIF address (host:port), else its main RTSP address, else its
+        // host. Channels of one hub or NVR share it.
+        static string MainDeviceKey(Camera c)
+        {
+            string u = c.DeviceUrl;
+            if (u == null)
+                lock (c.Lock)
+                    foreach (var s in c.Streams)
+                        if (s.Rtsp != null && !s.Relay) { u = s.Rtsp; if (SameRole(s.Role, "Main")) break; }
+            Uri uri;
+            if (u != null && Uri.TryCreate(u, UriKind.Absolute, out uri)) return (uri.Host + ":" + uri.Port).ToLowerInvariant();
+            return (c.Ip ?? c.Id ?? "").ToLowerInvariant();
+        }
+
+        // The cameras on one device.
+        static List<Camera> DeviceCameras(string key)
+        {
+            var all = new List<Camera>();
+            lock (CamsLock) all.AddRange(Cams.Values);
+            var l = new List<Camera>();
+            foreach (var x in all) if (!x.Removed && MainDeviceKey(x) == key) l.Add(x);
+            return l;
+        }
+
+        // A channel of a hub or NVR: it has a channel token, or another camera shares its device.
+        static bool MultiChannel(Camera c, List<Camera> same)
+        {
+            if (c.Channel != null) return true;
+            foreach (var x in same) if (x != c && x.Id != c.Id) return true;
+            return false;
+        }
+
+        // Main streams CamWall may open at once on this camera's device (0 = no limit). The setting is stored on each
+        // camera and saved on all channels of the device together (Settings), so they agree; this camera's own value
+        // wins if they don't. Default: 1 for a multi-channel device, no limit for a single camera.
+        static int MainLimitOf(Camera c, out string key, out bool multi)
+        {
+            key = MainDeviceKey(c);
+            var same = DeviceCameras(key);
+            multi = MultiChannel(c, same);
+            if (c.MainLimit >= 0) return c.MainLimit;
+            foreach (var x in same) if (x.MainLimit >= 0) return x.MainLimit;
+            return multi ? 1 : 0;
+        }
+
+        // CamWall's own main stream reads on a device: live sessions and relays reading the camera's main RTSP.
+        // Caller holds VideoLock.
+        static int MainReadsOn(string key)
+        {
+            int n = 0;
+            foreach (var s in Sessions.Values) if (!s.Dead && s.FromCamera && !SameRole(s.SrcRole, "Sub") && s.Device == key) n++;
+            return n;
+        }
+
         // For the wall and full screen: why the view shows another stream than chosen (null when it doesn't).
         static string VideoNote(Camera c)
         {
+            var ls = c.MainLimitedSession;
+            if (ls != null && !ls.Dead && ls.Subscribers > 0) return c.MainLimitedNote;
             lock (c.Lock)
-                return c.MainRefusedUntil > DateTime.UtcNow ? "Full screen shows the sub stream: the camera refused another main stream (" + c.MainRefusedWhy + ")." : null;
+                return c.MainRefusedUntil <= DateTime.UtcNow ? null
+                     : (c.MainRefusedWhy ?? "").StartsWith("no data") ? "Full screen shows the sub stream: a main stream of this device stopped sending (" + c.MainRefusedWhy + ")."
+                     : "Full screen shows the sub stream: the camera refused another main stream (" + c.MainRefusedWhy + ").";
+        }
+
+        // A smaller stream of the camera to use instead of cam (its sub stream), or null.
+        static StreamInfo SubInstead(Camera c, StreamInfo cam)
+        {
+            var sub = VideoSourceStream(c, false);
+            return sub != null && sub != cam && sub.Pixels < cam.Pixels ? sub : null;
         }
 
         // quality: "wall" | "full" (+ "-low" for the mesh tier). codecs: what the browser decodes in hardware, best first.
@@ -713,15 +791,41 @@ namespace CamWall
         {
             if (!VideoReady() || codecs.Count == 0 || c.Speed != "live") return null;
             var cam = VideoSourceStream(c, full);
-            bool low = quality.EndsWith("-low"), wall = quality.StartsWith("wall");
-            string pref = !string.IsNullOrEmpty(c.VideoCodec) ? NormLiveCodec(c.VideoCodec) : LiveCodec;
-            string role = cam != null ? cam.Role : (wall ? "Sub" : "Main");
+            string role = cam != null ? cam.Role : (quality.StartsWith("wall") ? "Sub" : "Main");
             // The camera refused another main stream (hub limit): the sub stream instead, for now.
             if (MainRefused(c) && cam != null && !SameRole(role, "Sub"))
             {
-                var sub = VideoSourceStream(c, false);
-                if (sub != null && sub != cam && sub.Pixels < cam.Pixels) { cam = sub; role = sub.Role ?? "Sub"; }
+                var sub = SubInstead(c, cam);
+                if (sub != null) { cam = sub; role = sub.Role ?? "Sub"; }
             }
+            string dev; bool multi;
+            int limit = MainLimitOf(c, out dev, out multi);
+            bool limited;
+            var v = AcquireFrom(c, quality, codecs, cam, role, limit, dev, out limited);
+            if (v != null || !limited) { if (v != null && c.MainLimitedSession != null && c.MainLimitedSession.Dead) c.MainLimitedSession = null; return v; }
+            // Past the device's main stream limit: the sub stream (from the NVR or the camera), and say why.
+            var alt = SubInstead(c, cam);
+            int inUse;
+            lock (VideoLock) inUse = MainReadsOn(dev);
+            Log("video: " + c.Name + " " + quality + ": main stream limit for this " + (multi ? "hub" : "camera") + " (" + limit + ") reached, " +
+                inUse + " in use; " + (alt != null ? "using the sub stream" : "no sub stream, pictures instead"));
+            if (alt == null) return null;
+            v = AcquireFrom(c, quality, codecs, alt, alt.Role ?? "Sub", 0, dev, out limited);
+            if (v != null)
+            {
+                c.MainLimitedNote = (quality.StartsWith("wall") ? "The wall" : "Full screen") + " shows the sub stream (main stream limit for this " +
+                                    (multi ? "hub" : "camera") + ": " + inUse + " in use).";
+                c.MainLimitedSession = v;
+            }
+            return v;
+        }
+
+        // One try at a view's video from this camera stream. limited: the device's main stream limit stopped a new read.
+        static VideoSession AcquireFrom(Camera c, string quality, List<string> codecs, StreamInfo cam, string role, int limit, string dev, out bool limited)
+        {
+            limited = false;
+            bool low = quality.EndsWith("-low"), wall = quality.StartsWith("wall");
+            string pref = !string.IsNullOrEmpty(c.VideoCodec) ? NormLiveCodec(c.VideoCodec) : LiveCodec;
 
             // The NVR's relays, for the stream this view wants (the camera's stream already crossed the radio once,
             // to the NVR). "Live video through the NVR" takes any stream the NVR has, the wanted one first.
@@ -756,7 +860,7 @@ namespace CamWall
                     if (rs == null || rs.Mjpeg != null || NormCodec(rs.Encoding) != codec) continue;
                     bool fits = !low && !wall ? true : rs.Width > 0 ? rs.Width <= (low ? 640 : 960) : (wall && !low && SameRole(rs.Role, "Sub"));
                     if (!fits) continue;
-                    var s = GetOrStartVideo(c, rs, quality, codec, "copy");
+                    var s = GetOrStartVideo(c, rs, quality, codec, "copy", 0, dev, out limited);
                     if (s != null) return s;
                 }
                 if (input == null) continue;
@@ -764,27 +868,40 @@ namespace CamWall
                 bool srcMatches = (input.Rtsp != null || input.HttpVideo != null) &&
                                   ((codec == "h264" && input.Encoding == "H.264") || (codec == "hevc" && input.Encoding == "H.265"));
                 bool copy = srcMatches && !low && (pref == "original" || (!wall && !HasEncoder(codec)));
-                var v = GetOrStartVideo(c, input, quality, codec, copy ? "copy" : null);
+                var v = GetOrStartVideo(c, input, quality, codec, copy ? "copy" : null, limit, dev, out limited);
                 if (v != null) return v;
+                if (limited) return null;
             }
             return null;
         }
 
+        // Relays (CamWall.Relay.cs): counted against the device's main stream limit, never stopped by it.
         static VideoSession GetOrStartVideo(Camera c, StreamInfo src, string quality, string codec, string enc)
         {
+            bool limited;
+            return GetOrStartVideo(c, src, quality, codec, enc, 0, MainDeviceKey(c), out limited);
+        }
+
+        // limit > 0: a new read of the camera's own main stream starts only while the device has fewer than limit.
+        static VideoSession GetOrStartVideo(Camera c, StreamInfo src, string quality, string codec, string enc, int limit, string dev, out bool limited)
+        {
+            limited = false;
             string url = src.Rtsp ?? src.HttpVideo ?? src.Mjpeg;
             url = System.Text.RegularExpressions.Regex.Replace(url, @"([?&])t=[^&]*", "$1t=");   // relay tokens rotate: share the session anyway
+            bool mainRead = !src.Relay && src.Rtsp != null && !SameRole(src.Role, "Sub");
             lock (VideoLock)
             {
                 string key = c.Id + "|" + quality + "|" + codec + "|" + (enc == "copy" ? "copy|" : "") + url;
                 VideoSession s;
                 if (Sessions.TryGetValue(key, out s) && !s.Dead) { s.Subscribers++; s.IdleSince = DateTime.MinValue; return s; }
+                if (limit > 0 && mainRead && MainReadsOn(dev) >= limit) { limited = true; return null; }
                 DateTime retry;
                 if (SessionRetry.TryGetValue(key, out retry) && retry > DateTime.UtcNow) return null;
                 string e = enc ?? PickEncoder(codec);
                 if (e == null) return null;
                 s = StartSession(c, src, key, quality, codec, e);
                 if (s == null) { SessionRetry[key] = DateTime.UtcNow.AddSeconds(30); return null; }
+                s.Device = dev;
                 s.Subscribers = 1;
                 Sessions[key] = s;
                 return s;
@@ -954,6 +1071,7 @@ namespace CamWall
                             s.Frags.Add(frag); s.FragUtc0.Add(utc0);
                             if (s.Frags.Count > 4) { s.Frags.RemoveAt(0); s.FragUtc0.RemoveAt(0); s.FragBase++; }
                             s.Bytes += frag.Length;
+                            s.LastData = DateTime.UtcNow;
                         }
                         lock (FrameSignal) { FrameCounter++; Monitor.PulseAll(FrameSignal); }
                     }
@@ -972,21 +1090,36 @@ namespace CamWall
                     s.Error = why;
                     Log("video: " + c.Name + " " + CodecLabel(s.Codec) + " stopped: " + why);
                     // a hub that allows only so many main streams: the sub stream for a while, and say so
-                    bool limit = s.Init == null && s.FromCamera && !SameRole(s.SrcRole, "Sub") && MainLimitRx.IsMatch(why);
+                    bool mainFromCam = s.FromCamera && !SameRole(s.SrcRole, "Sub");
+                    bool limit = s.Init == null && mainFromCam && MainLimitRx.IsMatch(why);
+                    string reason = why;
                     if (limit)
                     {
-                        string reason = why;
                         foreach (var l in why.Split(new[] { " | " }, StringSplitOptions.None)) if (MainLimitRx.IsMatch(l)) { reason = l; break; }
                         reason = System.Text.RegularExpressions.Regex.Replace(reason, @"^\[[^\]]*\]\s*", "");
                         if (reason.Length > 140) reason = reason.Substring(0, 140) + "...";
-                        lock (c.Lock) { c.MainRefusedUntil = DateTime.UtcNow.AddMinutes(MainLimitMinutes); c.MainRefusedWhy = reason; }
-                        Log("video: " + c.Name + ": the camera refused another " + (s.SrcRole ?? "main") + " stream (" + reason + "); live views use the sub stream for the next " +
-                            MainLimitMinutes + " minutes");
+                    }
+                    // a hub that takes the stream and then stops sending (the Reolink Home Hub with too many main streams):
+                    // the same, for the channels of a hub or NVR
+                    else if (mainFromCam && (s.Stalled || StallRx.IsMatch(why)))
+                    {
+                        var same = DeviceCameras(s.Device ?? MainDeviceKey(c));
+                        if (MultiChannel(c, same)) { limit = true; reason = "no data for " + StallSec + " s"; }
+                    }
+                    if (limit)
+                    {
+                        // the limit is the device's: every channel of it takes its sub stream meanwhile
+                        var until = DateTime.UtcNow.AddMinutes(MainLimitMinutes);
+                        foreach (var x in DeviceCameras(s.Device ?? MainDeviceKey(c)))
+                            lock (x.Lock) { x.MainRefusedUntil = until; x.MainRefusedWhy = reason; }
+                        lock (c.Lock) { c.MainRefusedUntil = until; c.MainRefusedWhy = reason; }
+                        Log("video: " + c.Name + ": the camera " + (s.Stalled || reason.StartsWith("no data") ? "stopped sending its " : "refused another ") + (s.SrcRole ?? "main") +
+                            " stream (" + reason + "); live views of this device use the sub stream for the next " + MainLimitMinutes + " minutes");
                     }
                     lock (VideoLock)
                     {
                         SessionRetry[s.Key] = DateTime.UtcNow.AddSeconds(30);
-                        if (limit) { }   // the camera said no: not the decoder's fault
+                        if (limit || s.Stalled) { }   // the camera said no or stopped sending: not the decoder's fault
                         else if (s.Init == null && s.HwDecode.Length > 0)
                         {
                             // no picture with hardware decoding: the next try decodes in software, at once
@@ -1068,7 +1201,13 @@ namespace CamWall
                     {
                         var s = Sessions[k];
                         if (s.Dead) { if (s.Subscribers == 0) Sessions.Remove(k); continue; }
-                        if (s.Subscribers == 0 && s.IdleSince != DateTime.MinValue && (DateTime.UtcNow - s.IdleSince).TotalSeconds > 15) { Sessions.Remove(k); stop.Add(s); }
+                        if (s.Subscribers == 0 && s.IdleSince != DateTime.MinValue && (DateTime.UtcNow - s.IdleSince).TotalSeconds > 15) { Sessions.Remove(k); stop.Add(s); continue; }
+                        // a camera main stream that stopped sending: end it (ReadFragments decides what that means)
+                        if (s.FromCamera && !SameRole(s.SrcRole, "Sub") && (DateTime.UtcNow - s.LastData).TotalSeconds > StallSec + 5 && !s.Stalled)
+                        {
+                            s.Stalled = true;
+                            try { if (!s.Proc.HasExited) s.Proc.Kill(); } catch { }
+                        }
                     }
                 }
                 foreach (var s in stop)
