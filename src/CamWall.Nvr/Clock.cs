@@ -167,6 +167,7 @@ namespace CamWall.Nvr
             if (last == null) return;
             var copy = new Dictionary<string, object>(last);
             copy["camera"] = id;
+            copy["readOn"] = leader;   // CamWall's Clock column says which channel the device's clock was read on
             readings.Add(copy);
             if (U.S(last, "error") == null)
                 Db.Exec("INSERT INTO clock_offsets(camera_id,measured_utc,offset_ms,method,interval_id,keeper,synced,tz) VALUES(@p0,@p1,@p2,@p3,(SELECT COALESCE(MAX(interval_id),1) FROM clock_offsets WHERE camera_id=@p0),'nvr',0,@p4)",
@@ -179,7 +180,7 @@ namespace CamWall.Nvr
             return (inner, login) => Onvif.Soap(url, inner, login ? user : null, pass, DateTime.UtcNow.AddMilliseconds(cameraOffsetMs), 20000);
         }
 
-        // CamWall's POST /api/svc/clock reading: {camera, offsetMs, method, tz?, measuredUtc?, syncedUtc?, error?}
+        // CamWall's POST /api/svc/clock reading: {camera, offsetMs, method, tz?, measuredUtc?, syncedUtc?, error?, readOn?}
         static Dictionary<string, object> Reading(string cam, long at, long off, string method, string tz, long syncedUtc, string error)
         {
             var d = new Dictionary<string, object> { { "camera", cam }, { "offsetMs", off }, { "method", method }, { "measuredUtc", at } };

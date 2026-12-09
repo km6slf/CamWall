@@ -546,7 +546,7 @@ namespace CamWall
             c.ClockDue = false;
             if (!r.Ok)
             {
-                lock (c.Lock) { c.ClockNote = r.Error; c.ClockMethod = null; }
+                lock (c.Lock) { c.ClockNote = r.Error; c.ClockMethod = null; c.ClockReadOn = null; }
                 return c.Name + ": can't read the clock (" + r.Error + ")";
             }
             bool wasKnown; long prev; DateTime lastSync;
@@ -554,13 +554,13 @@ namespace CamWall
             {
                 wasKnown = c.ClockKnown; prev = c.ClockOffsetMs; lastSync = c.ClockSyncedUtc;
                 c.ClockKnown = true; c.ClockOffsetMs = r.OffsetMs; c.ClockMethod = r.Method; c.ClockTz = r.Tz; c.ClockMode = r.Mode;
-                c.ClockNote = "";
+                c.ClockNote = ""; c.ClockReadOn = null;
             }
             // A jump CamWall didn't cause: power loss, battery reset, someone set it by hand, or the camera's own NTP.
             bool step = wasKnown && Math.Abs(r.OffsetMs - prev) > SyncThresholdMs && (DateTime.UtcNow - lastSync).TotalMinutes > 1;
             ClockLog(c, step ? "step" : "measure", r.OffsetMs, r.Method, r.Tz,
                      step ? new Dictionary<string, object> { { "previousOffsetMs", prev } } : new Dictionary<string, object> { { "rttMs", r.RttMs } });
-            if (step) Log("camera " + c.Name + ": clock jumped by " + Span(r.OffsetMs - prev) + " (now " + Describe(r.OffsetMs) + ")");
+            if (step) Log("camera " + c.Name + ": clock jumped by " + Span(r.OffsetMs - prev) + " (now " + Describe(r.OffsetMs, r.Method) + ")");
 
             // A camera CamWall pointed at its time server that still drifted off: that didn't work, set it directly from now on.
             if (Math.Abs(r.OffsetMs) > SyncThresholdMs && c.NtpByUs && !c.NtpFailed && r.Mode == "NTP")
@@ -568,7 +568,7 @@ namespace CamWall
                 c.NtpFailed = true;
                 Log("camera " + c.Name + ": didn't follow CamWall's time server; setting its clock directly instead");
             }
-            string summary = c.Name + ": " + Describe(r.OffsetMs) + " (" + r.Method + ")";
+            string summary = c.Name + ": " + Describe(r.OffsetMs, r.Method) + " (" + r.Method + ")";
             c.ClockWaitingForHost = false;
             if (!sync || Math.Abs(r.OffsetMs) <= SyncThresholdMs) return summary;
             if (!HostTimeTrusted)
@@ -628,10 +628,14 @@ namespace CamWall
             return why == null ? "Camera clocks: set automatically when more than 2 s off." : "Camera clocks not set: " + why + ".";
         }
 
-        static string Describe(long offsetMs)
+        static string Describe(long offsetMs) { return Describe(offsetMs, null); }
+
+        // ONVIF (GetSystemDateAndTime) reports whole seconds, so its readings are only good to about half a second: "about".
+        static string Describe(long offsetMs, string method)
         {
-            if (Math.Abs(offsetMs) <= SyncThresholdMs) return "on time (" + (offsetMs >= 0 ? "+" : "-") + Span(offsetMs) + ")";
-            return Span(offsetMs) + (offsetMs < 0 ? " behind" : " ahead");
+            string about = method != null && method.StartsWith("onvif", StringComparison.Ordinal) ? "about " : "";
+            if (Math.Abs(offsetMs) <= SyncThresholdMs) return "on time (" + about + (offsetMs >= 0 ? "+" : "-") + Span(offsetMs) + ")";
+            return about + Span(offsetMs) + (offsetMs < 0 ? " behind" : " ahead");
         }
 
         static ClockReading ReadClock(Camera c, Action<string> log)
@@ -706,8 +710,8 @@ namespace CamWall
             {
                 lock (c.Lock) c.ClockNote = "couldn't set the clock: " + error;
                 ClockLog(c, "sync-failed", before.OffsetMs, before.Method, before.Tz, new Dictionary<string, object> { { "error", error } });
-                Log("camera " + c.Name + ": couldn't set the clock (" + Describe(before.OffsetMs) + "): " + error);
-                return c.Name + ": " + Describe(before.OffsetMs) + "; couldn't set the clock: " + error;
+                Log("camera " + c.Name + ": couldn't set the clock (" + Describe(before.OffsetMs, before.Method) + "): " + error);
+                return c.Name + ": " + Describe(before.OffsetMs, before.Method) + "; couldn't set the clock: " + error;
             }
             Thread.Sleep(1500);
             var after = ReadClock(c, null);
@@ -716,11 +720,11 @@ namespace CamWall
             {
                 c.ClockSyncedUtc = now;
                 if (after.Ok) { c.ClockOffsetMs = after.OffsetMs; c.ClockMode = after.Mode; c.ClockKnown = true; }
-                c.ClockNote = after.Ok && Math.Abs(after.OffsetMs) > SyncThresholdMs ? "set, but it still reads " + Describe(after.OffsetMs) : "";
+                c.ClockNote = after.Ok && Math.Abs(after.OffsetMs) > SyncThresholdMs ? "set, but it still reads " + Describe(after.OffsetMs, after.Method) : "";
             }
             ClockLog(c, "sync", after.Ok ? after.OffsetMs : 0, before.Method, before.Tz, new Dictionary<string, object> {
                 { "previousOffsetMs", before.OffsetMs }, { "how", how }, { "verified", after.Ok } });
-            string res = c.Name + ": was " + Describe(before.OffsetMs) + ", set via " + how + (after.Ok ? "; now " + Describe(after.OffsetMs) : "");
+            string res = c.Name + ": was " + Describe(before.OffsetMs, before.Method) + ", set via " + how + (after.Ok ? "; now " + Describe(after.OffsetMs, after.Method) : "");
             Log("camera " + res);
             return res;
         }
@@ -1042,31 +1046,55 @@ namespace CamWall
             var now = DateTime.UtcNow;
             if (NvrIsClockKeeper) return NvrClockInfo(c);
             return new Dictionary<string, object> {
-                { "known", c.ClockKnown }, { "offsetMs", c.ClockOffsetMs }, { "text", c.ClockKnown ? Describe(c.ClockOffsetMs) : null },
-                { "method", c.ClockMethod }, { "tz", c.ClockTz }, { "mode", c.ClockMode }, { "note", c.ClockNote },
+                { "known", c.ClockKnown }, { "offsetMs", c.ClockOffsetMs }, { "text", c.ClockKnown ? Describe(c.ClockOffsetMs, c.ClockMethod) : null },
+                { "method", c.ClockMethod }, { "tz", c.ClockTz }, { "mode", c.ClockMode }, { "note", c.ClockNote }, { "readOn", c.ClockReadOn },
                 { "checkedSec", c.ClockCheckedUtc == DateTime.MinValue ? -1 : (int)(now - c.ClockCheckedUtc).TotalSeconds },
                 { "syncedSec", c.ClockSyncedUtc == DateTime.MinValue ? -1 : (int)(now - c.ClockSyncedUtc).TotalSeconds },
                 { "sync", c.ClockSync }, { "hideOsd", c.HideOsd }, { "ntp", c.NtpByUs && !c.NtpFailed }, { "busy", c.ClockBusy }, { "keeper", "camwall" } };
         }
 
         // The Clock column while the NVR is clock keeper: its latest reading for the camera (offset against the NVR's clock).
+        // Channels of one hub or NVR share one clock: a channel the NVR doesn't read (it reads only recorded cameras) shows
+        // the device's reading, taken on another channel. Call outside c.Lock: it reads the other channels.
         static Dictionary<string, object> NvrClockInfo(Camera c)
         {
             var now = DateTime.UtcNow;
             Dictionary<string, object> r; DateTime at, synced;
             lock (c.Lock) { r = c.NvrClock; at = c.NvrClockUtc; synced = c.NvrClockSyncedUtc; }
-            bool known = r != null && S(r, "error", null) == null && r.ContainsKey("offsetMs");
+            string readOn = r == null ? null : S(r, "readOn", null);   // the NVR's own copy of a sibling's reading
+            if (readOn != null) { var leader = Find(readOn); readOn = leader != null ? leader.Name : null; }
+            if (!NvrReadingKnown(r) && c.DeviceUrl != null)
+            {
+                // the freshest good reading of another channel of the same device
+                Dictionary<string, object> best = null; DateTime bestAt = DateTime.MinValue, bestSynced = DateTime.MinValue; string bestOn = null;
+                foreach (var x in DeviceCameras(MainDeviceKey(c)))
+                {
+                    if (x == c || x.DeviceUrl == null) continue;
+                    Dictionary<string, object> xr; DateTime xat, xsynced;
+                    lock (x.Lock) { xr = x.NvrClock; xat = x.NvrClockUtc; xsynced = x.NvrClockSyncedUtc; }
+                    if (!NvrReadingKnown(xr) || xat <= bestAt) continue;
+                    best = xr; bestAt = xat; bestSynced = xsynced;
+                    string on = S(xr, "readOn", null);   // itself a copy: name the channel it was read on
+                    var leader = on == null ? null : Find(on);
+                    bestOn = leader != null ? leader.Name : x.Name;
+                }
+                if (best != null) { r = best; at = bestAt; synced = bestSynced; readOn = bestOn; }
+            }
+            bool known = NvrReadingKnown(r);
             long off = 0;
             if (known) try { off = Convert.ToInt64(r["offsetMs"], CultureInfo.InvariantCulture); } catch { known = false; }
             string err = r == null ? "no reading from the NVR yet" : S(r, "error", null);
+            string method = r == null ? null : S(r, "method", null);
             return new Dictionary<string, object> {
-                { "known", known }, { "offsetMs", off }, { "text", known ? Describe(off) : null },
-                { "method", r == null ? null : S(r, "method", null) }, { "tz", r == null ? null : S(r, "tz", null) }, { "mode", null },
-                { "note", known ? "measured by the NVR" : err },
+                { "known", known }, { "offsetMs", off }, { "text", known ? Describe(off, method) : null },
+                { "method", method }, { "tz", r == null ? null : S(r, "tz", null) }, { "mode", null }, { "readOn", known ? readOn : null },
+                { "note", known ? "measured by the NVR" + (readOn != null ? " on " + readOn + " (the same device, one clock)" : "") : err },
                 { "checkedSec", at == DateTime.MinValue ? -1 : (int)(now - at).TotalSeconds },
                 { "syncedSec", synced == DateTime.MinValue ? -1 : (int)(now - synced).TotalSeconds },
                 { "sync", c.ClockSync }, { "hideOsd", c.HideOsd }, { "ntp", false }, { "busy", false }, { "keeper", "nvr" } };
         }
+
+        static bool NvrReadingKnown(Dictionary<string, object> r) { return r != null && S(r, "error", null) == null && r.ContainsKey("offsetMs"); }
 
         // For every logged-in page: the wall and Settings show a banner to admins while the time is unverified.
         static Dictionary<string, object> TimeStatus()
@@ -1214,7 +1242,7 @@ namespace CamWall
             try { cam = Convert.ToInt64(b["cameraMs"], CultureInfo.InvariantCulture); dev = Convert.ToInt64(b["deviceMs"], CultureInfo.InvariantCulture); }
             catch { return "Enter the date and time the camera shows."; }
             long off = cam - dev;   // both from the operator's device, so its own clock error cancels out
-            lock (c.Lock) { c.ClockKnown = true; c.ClockOffsetMs = off; c.ClockMethod = "manual"; c.ClockCheckedUtc = DateTime.UtcNow; c.ClockNote = "entered by hand"; }
+            lock (c.Lock) { c.ClockKnown = true; c.ClockOffsetMs = off; c.ClockMethod = "manual"; c.ClockCheckedUtc = DateTime.UtcNow; c.ClockNote = "entered by hand"; c.ClockReadOn = null; }
             ClockLog(c, "manual", off, "manual", null, null);
             Log("camera " + c.Name + ": clock entered by hand, " + Describe(off));
             return null;
