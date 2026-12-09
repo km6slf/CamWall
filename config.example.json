@@ -19,6 +19,7 @@
   "clockAutoSync": true,
   "timeServer": false,
   "internetTimeCheck": false,
+  "launchAddons": true,
   "timeCheckServers": ["pool.ntp.org", "time.cloudflare.com"],
   "openAccessWithoutAccounts": false
 }

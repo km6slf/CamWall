@@ -48,6 +48,7 @@ namespace CamWall
                     case "network-apply": error = StartNetworkApply(b, out data); break;
                     case "restart": error = AdminRestart(); break;
                     case "time": error = AdminTimeSettings(b, out data); break;
+                    case "addon-launch": error = AdminAddonLaunch(b); data = AddonLaunchInfo(); break;   // CamWall.Launch.cs
                     case "time-confirm": error = AdminTimeConfirm(b, me); break;
                     case "clock-check": error = StartClockJob(b, false, out data); break;
                     case "clock-sync": error = StartClockJob(b, true, out data); break;
@@ -123,13 +124,13 @@ namespace CamWall
                 { "mdns", new Dictionary<string, object> { { "status", MdnsStatus }, { "url", "http://" + MdnsFqdn + (RunPort == 80 ? "" : ":" + RunPort) + "/" } } },
                 { "version", Version }, { "platform", PlatformName }, { "time", TimeStatus() }, { "clockAutoSync", ClockAutoSync },
                 { "addons", PeerList() }, { "nvrPaired", NvrPaired }, { "aiPaired", AiPaired }, { "clockKeeper", NvrIsClockKeeper ? "nvr" : "camwall" },
-                { "clockKeeperNote", ClockKeeperNote() }, { "allPerms", new List<string>(AllPerms) }, { "videoCodec", LiveCodec } };
+                { "clockKeeperNote", ClockKeeperNote() }, { "addonLaunch", AddonLaunchInfo() }, { "allPerms", new List<string>(AllPerms) }, { "videoCodec", LiveCodec } };
         }
 
         static Dictionary<string, object> AdminAddons()
         {
             return new Dictionary<string, object> { { "ok", true }, { "addons", PeerList() }, { "myId", MyPeerId }, { "name", InstanceName() },
-                                                    { "clockKeeperNote", ClockKeeperNote() } };
+                                                    { "clockKeeperNote", ClockKeeperNote() }, { "addonLaunch", AddonLaunchInfo() } };
         }
 
         // ------------------------------------------------------------ users

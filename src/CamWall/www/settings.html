@@ -371,6 +371,16 @@
       <button class="btn" type="button" id="reintroduce" title="Check every add-on now and tell each about the others">Check and re-introduce</button>
     </div>
     <div class="card">
+      <h2>Start add-ons with CamWall</h2>
+      <p class="muted">When CamWall starts, it starts CamWall NVR and CamWall AI if they are installed on <b>this computer</b> and not running yet:
+        an add-on installed as a service is started as that service, a copy next to CamWall's own folder as a program. Add-ons on other computers
+        are never started from here, and starting an add-on doesn't pair it.</p>
+      <label class="check"><input type="checkbox" id="launchAddons"> Start the add-ons installed on this computer when CamWall starts</label>
+      <button class="btn small" type="button" id="launchNow" title="Look for add-ons on this computer now and start any that aren't running">Check now</button>
+      <ul class="muted" id="launchReport" style="font-size:12px;margin:8px 0 0;padding-left:18px"></ul>
+      <div class="msg" id="launchMsg"></div>
+    </div>
+    <div class="card">
       <h2>Pair an add-on</h2>
       <p class="muted">CamWall looks for add-ons on this computer and on the local network whenever this tab opens. An add-on on <b>this computer</b>
         pairs with one click. For one on <b>another computer</b>, open its page there and click <b>Pair</b>: it shows an 8-character code for
@@ -1382,8 +1392,19 @@ document.addEventListener('click', async e => {
   await load();
   if (m) { m.className = bad.length ? 'msg err' : 'msg ok'; m.textContent = 'The NVR records ' + ok + ' more camera' + (ok === 1 ? '' : 's') + '.' + (bad.length ? ' Not changed: ' + bad.join('; ') : ''); }
 });
+function renderLaunch() {
+  const l = S.addonLaunch || {};
+  $('launchAddons').checked = !!l.enabled;
+  $('launchNow').disabled = !l.enabled || l.running;
+  $('launchReport').innerHTML = l.running ? '<li>Checking...</li>' : (l.report || []).map(r => '<li><b>' + esc(r.product) + '</b>: ' + esc(r.result) +
+    (r.found ? ' <span title="What CamWall found">(' + esc(r.found) + ')</span>' : '') + '</li>').join('');
+}
+$('launchAddons').addEventListener('change', e => act('launchMsg', () => api('addon-launch', { enabled: e.target.checked }),
+  e.target.checked ? 'On. Checking for add-ons on this computer now.' : 'Off. CamWall no longer starts the add-ons.'));
+$('launchNow').addEventListener('click', () => act('launchMsg', () => api('addon-launch', { check: true }), 'Checking; the result shows here in a few seconds.'));
 function renderAddons() {
   const list = S.addons || [];
+  renderLaunch();
   if ($('fwCard').style.display === 'none') loadFaceWatch();
   $('keeperNote').textContent = S.clockKeeperNote || '';
   $('addonRows').innerHTML = list.map(a => {

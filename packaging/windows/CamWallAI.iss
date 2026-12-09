@@ -41,6 +41,7 @@ Name: "ffmpeg"; Description: "Install ffmpeg with winget (needed to decode camer
 ; a file still in use at uninstall (the service slow to release its models) is deleted at the next restart
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion uninsrestartdelete
 Source: "Install-Ffmpeg.ps1"; DestDir: "{app}\tools\windows"; Flags: ignoreversion uninsrestartdelete
+Source: "Grant-ServiceStart.ps1"; DestDir: "{app}\tools\windows"; Flags: ignoreversion uninsrestartdelete
 
 [Dirs]
 Name: "{commonappdata}\CamWallAI"
@@ -66,6 +67,8 @@ Filename: "{sys}\sc.exe"; Parameters: "create CamWallAi binPath= ""\""{app}\CamW
 Filename: "{sys}\sc.exe"; Parameters: "description CamWallAi ""Detection, tracking and event profiles for CamWall. Open http://localhost:8090/"""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure CamWallAi reset= 86400 actions= restart/2000/restart/5000/restart/30000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failureflag CamWallAi 1"; Flags: runhidden
+; CamWall starts the add-ons on its computer when it starts: let its service account (NT SERVICE\CamWall) start this one.
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Grant-ServiceStart.ps1"" -Service CamWallAi"; Flags: runhidden waituntilterminated
 ; Data folder: only the service, SYSTEM and Administrators (it holds the account copy and encrypted camera logins).
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\CamWallAI"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""NT SERVICE\CamWallAi:(OI)(CI)M"""; Flags: runhidden
 ; Firewall: TCP for CamWallAI.exe (any port, so a changed web port keeps working) on private and domain networks,

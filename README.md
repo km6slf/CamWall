@@ -136,6 +136,11 @@ CamWall 2.2 pairs with two optional add-ons. Each is a separate install, on the 
 CamWall stays the hub for cameras and accounts. Pair the add-ons in **Settings > Add-ons**. See
 [Add-ons](docs/addons.md) for pairing, permissions, relays and what crosses a radio link.
 
+Starting CamWall also starts the add-ons installed on the same computer that aren't running yet (their service, or a
+portable copy unpacked next to CamWall's folder), from the first start, before they are paired. Add-ons on other
+computers are left alone. Turn it off in **Settings > Add-ons**; see
+[Starting the add-ons with CamWall](docs/addons.md#starting-the-add-ons-with-camwall).
+
 ## Building from source
 
 To build CamWall and its add-ons yourself, for example to test changes, use `main` (or another branch). There
@@ -177,6 +182,9 @@ dotnet run -c Release --project src/CamWall.Ai  -- --home ./devhome-ai      # ht
 
 The built programs are `CamWall`, `CamWallNVR` and `CamWallAI` (`.exe` on Windows), in
 `src/CamWall/bin/Release/net10.0/`, `src/CamWall.Nvr/bin/Release/net10.0/` and `src/CamWall.Ai/bin/Release/net10.0/`.
+CamWall doesn't look for the add-ons in those build folders, so start them yourself as above, or name them in the
+dev home's `config.json` (`"addonPrograms"`, see [Add-ons](docs/addons.md#starting-the-add-ons-with-camwall)) and
+CamWall starts them with their own `--home`. `CamWall --selftest` runs the tests of those start rules.
 The models are copied there when CamWall AI is built, so if you fetch them after a build and start `CamWallAI`
 directly, build CamWall AI again first (`dotnet build -c Release src/CamWall.Ai`). `dotnet run` builds anyway.
 
