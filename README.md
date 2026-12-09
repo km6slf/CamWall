@@ -1,5 +1,7 @@
 # CamWall
 
+![CamWall showing eight live cameras: Caltrans traffic cameras and simulated test feeds, streaming AV1 at about 100–140 kbit/s per tile](docs/images/camera-wall.png)
+
 **A web camera wall with PTZ control for IP cameras on home networks and AREDN meshes.**
 
 CamWall runs on one computer and shows all your IP cameras on a web page that any browser (PC, Mac, phone,
