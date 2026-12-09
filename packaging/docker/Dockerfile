@@ -1,13 +1,13 @@
 # CamWall container image, built from a CamWall release on GitHub (x64 or ARM64, picked automatically).
 #   docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker
 #   docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
-# Another release:  --build-arg VERSION=2.2.0      From your own build (dist/linux-*): use Dockerfile.local
+# Another release:  --build-arg VERSION=2.2.1      From your own build (dist/linux-*): use Dockerfile.local
 # From source, no .NET needed on the host (e.g. before a release): use Dockerfile.src
 # VERSION follows <Version> in src/CamWall/CamWall.csproj.
 # GPU encoding: Intel/AMD add --device /dev/dri --group-add <render GID> --group-add <video GID>; NVIDIA add --gpus all
 # (with the NVIDIA container toolkit). Debian trixie: older Mesa can't start current AMD (and some Intel) GPUs.
 FROM debian:trixie-slim
-ARG VERSION=2.2.0
+ARG VERSION=2.2.1
 ARG TARGETARCH
 RUN set -eu \
  && apt-get update \

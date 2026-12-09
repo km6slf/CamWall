@@ -48,14 +48,14 @@ is self-contained: no .NET or other runtime to install first (ffmpeg, for video,
 
 | File | For | What it is |
 |---|---|---|
-| `CamWall-2.2.0-windows-x64-setup.exe` | Windows 10 (1809+) / 11, 64-bit | **Installer.** Runs CamWall as a Windows service, sets up the firewall rule and network helper, adds Start menu shortcuts, and can install ffmpeg. Recommended for Windows. |
-| `CamWall-2.2.0-windows-x64-portable.zip` | Windows 10 / 11, 64-bit | **Portable copy**, no installation: unzip anywhere (even a USB stick) and run `CamWall.cmd`. Runs while you're logged in. |
-| `camwall_2.2.0_amd64.deb` | Debian 11+, Ubuntu 20.04+, Linux Mint (x64 PCs) | **Debian package**: installs the `camwall` service, account and firewall helper. |
-| `camwall_2.2.0_arm64.deb` | Raspberry Pi OS 64-bit (Pi 4/5), Ubuntu/Debian on ARM64 | The same for ARM64 boards. |
-| `camwall-2.2.0-linux-x64.tar.gz` | Other x64 Linux with systemd (Fedora, RHEL/Alma/Rocky, Arch...) | **Tarball** with `install.sh`, which does what the .deb does. |
-| `camwall-2.2.0-linux-arm64.tar.gz` | Other ARM64 Linux with systemd | The same for ARM64. |
-| `camwall-2.2.0-macos-arm64.tar.gz` | macOS 14+ on Apple silicon (M1 and later) | **Tarball** with `install.sh` (background service via launchd). Not yet tested on a Mac. |
-| `camwall-2.2.0-macos-x64.tar.gz` | macOS 14+ on Intel Macs | The same for Intel Macs. Not yet tested on a Mac. |
+| `CamWall-2.2.1-windows-x64-setup.exe` | Windows 10 (1809+) / 11, 64-bit | **Installer.** Runs CamWall as a Windows service, sets up the firewall rule and network helper, adds Start menu shortcuts, and can install ffmpeg. Recommended for Windows. |
+| `CamWall-2.2.1-windows-x64-portable.zip` | Windows 10 / 11, 64-bit | **Portable copy**, no installation: unzip anywhere (even a USB stick) and run `CamWall.cmd`. Runs while you're logged in. |
+| `camwall_2.2.1_amd64.deb` | Debian 11+, Ubuntu 20.04+, Linux Mint (x64 PCs) | **Debian package**: installs the `camwall` service, account and firewall helper. |
+| `camwall_2.2.1_arm64.deb` | Raspberry Pi OS 64-bit (Pi 4/5), Ubuntu/Debian on ARM64 | The same for ARM64 boards. |
+| `camwall-2.2.1-linux-x64.tar.gz` | Other x64 Linux with systemd (Fedora, RHEL/Alma/Rocky, Arch...) | **Tarball** with `install.sh`, which does what the .deb does. |
+| `camwall-2.2.1-linux-arm64.tar.gz` | Other ARM64 Linux with systemd | The same for ARM64. |
+| `camwall-2.2.1-macos-arm64.tar.gz` | macOS 14+ on Apple silicon (M1 and later) | **Tarball** with `install.sh` (background service via launchd). Not yet tested on a Mac. |
+| `camwall-2.2.1-macos-x64.tar.gz` | macOS 14+ on Intel Macs | The same for Intel Macs. Not yet tested on a Mac. |
 | `SHA256SUMS.txt` | all | Checksums to verify the downloads (`sha256sum -c SHA256SUMS.txt`, or `Get-FileHash` on Windows). |
 
 The add-ons have their own files in the same release, named the same way (`CamWallNVR-...`, `camwall-nvr_...`,
@@ -68,11 +68,11 @@ isn't supported.)
 
 | System | Install |
 |---|---|
-| **Windows** | Run `CamWall-2.2.0-windows-x64-setup.exe` ([details](docs/install-windows.md)) |
+| **Windows** | Run `CamWall-2.2.1-windows-x64-setup.exe` ([details](docs/install-windows.md)) |
 | **Windows, no install** | Unzip the portable zip, run `CamWall.cmd` |
-| **Debian / Ubuntu / Raspberry Pi OS** | `sudo apt install ./camwall_2.2.0_amd64.deb` (or `_arm64.deb`) ([details](docs/install-linux.md)) |
-| **Other Linux** | `tar xzf camwall-2.2.0-linux-x64.tar.gz && cd camwall-2.2.0-linux-x64 && sudo ./install.sh` |
-| **macOS** | `tar xzf camwall-2.2.0-macos-arm64.tar.gz && cd camwall-2.2.0-macos-arm64 && sudo ./install.sh` ([details](docs/install-macos.md)) |
+| **Debian / Ubuntu / Raspberry Pi OS** | `sudo apt install ./camwall_2.2.1_amd64.deb` (or `_arm64.deb`) ([details](docs/install-linux.md)) |
+| **Other Linux** | `tar xzf camwall-2.2.1-linux-x64.tar.gz && cd camwall-2.2.1-linux-x64 && sudo ./install.sh` |
+| **macOS** | `tar xzf camwall-2.2.1-macos-arm64.tar.gz && cd camwall-2.2.1-macos-arm64 && sudo ./install.sh` ([details](docs/install-macos.md)) |
 | **Docker** | see [Docker](#docker) below |
 
 Then open **http://localhost:8088/** on that computer, create the admin account (Settings > Users), and add

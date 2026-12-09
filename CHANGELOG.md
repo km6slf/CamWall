@@ -1,14 +1,19 @@
 # Changelog
 
-## 2.2.0
+## 2.2.1
 
-Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
+CamWall 2.2.1, CamWall NVR 0.1.1 and CamWall AI 0.1.1 (the add-ons' only change: their Windows installers let CamWall
+start their services).
 
 - **CamWall starts the add-ons on its computer**: when CamWall starts, it starts CamWall NVR and CamWall AI if they
   are installed on the same computer and not running yet (their service, or a copy next to CamWall's folder), from
   the first start, paired or not. Add-ons on other computers are left alone, and nothing is ever started twice.
   Turn it off in Settings > Add-ons > Start add-ons with CamWall (`"launchAddons"`). `CamWall --selftest` tests the
   rules. See [Starting the add-ons with CamWall](docs/addons.md#starting-the-add-ons-with-camwall).
+
+## 2.2.0
+
+Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
 ### Fixes from the B60 short re-test
 

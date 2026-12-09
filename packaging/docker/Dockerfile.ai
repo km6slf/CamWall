@@ -5,15 +5,15 @@
 #   Or for VA-API decoding on Intel/AMD:  --device /dev/dri --group-add <render GID> --group-add <video GID>
 #   Or on NVIDIA:  --gpus all (decoding only: the image's ONNX Runtime is the CPU build; the CUDA build needs CUDA 12
 #   and cuDNN 9 libraries, which this image doesn't include)
-# Another release:  --build-arg RELEASE=2.2.0 --build-arg VERSION=0.1.0      From your own build (dist/ai-linux-*): use Dockerfile.ai.local
+# Another release:  --build-arg RELEASE=2.2.1 --build-arg VERSION=0.1.1      From your own build (dist/ai-linux-*): use Dockerfile.ai.local
 # From source, no .NET needed on the host (e.g. before a release): use Dockerfile.ai.src
 # RELEASE is the CamWall release that carries it (v<RELEASE> on GitHub); VERSION follows <InformationalVersion> in
 # src/CamWall.Ai/CamWall.Ai.csproj.
 # With the MX3, the container talks to the host's mxa_manager: on Linux that is the socket folder /run/mxa_manager
 # (add -v /run/mxa_manager:/run/mxa_manager), or set CAMWALL_AI_MXA=127.0.0.1:10000 when the manager listens on TCP.
 FROM debian:trixie-slim
-ARG RELEASE=2.2.0
-ARG VERSION=0.1.0
+ARG RELEASE=2.2.1
+ARG VERSION=0.1.1
 ARG TARGETARCH
 RUN set -eu \
  && apt-get update \

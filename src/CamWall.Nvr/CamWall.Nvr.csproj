@@ -9,7 +9,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>CamWallNVR</AssemblyName>
     <RootNamespace>CamWall.Nvr</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Product>CamWall NVR</Product>
     <Description>Network video recorder for CamWall: recording, playback, deployments</Description>
     <Copyright>Licensed under the GNU GPL v3</Copyright>
