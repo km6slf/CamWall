@@ -41,6 +41,24 @@ source** each media profile belongs to, and treats each channel as its own camer
 - **PTZ** and presets use the channel's own PTZ profile; channels without PTZ have no PTZ controls. Some hubs
   (the Reolink Home Hub, for one) report PTZ on every channel, doorbells included: set **Pan/tilt controls** to
   **hide** on that camera's Edit page (Settings > Cameras) to take the controls away.
+- **Empty channels**: a hub lists a slot with no camera as profiles without a picture size (the Reolink hub: JPEG
+  with no resolution) whose snapshot doesn't work. Inspect leaves such a channel out ("has no camera" in the
+  inspect log), so the channel numbers match the cameras.
+- **Slow hubs**: listing the streams (ONVIF `GetProfiles`) can take a hub more than 25 s while other programs read
+  it. Inspect waits up to 60 s ("Waiting for the device to list its streams..."), asks once more if there was no
+  answer, and otherwise says "The device took too long to list its streams (over 60 s)": try again.
+- **Main streams at once**: some hubs refuse another main stream (`503`), others (the Reolink Home Hub) accept
+  every one and then stall all streams, other programs' (Frigate, an NVR) included. So CamWall opens at most
+  **Main streams CamWall may open at once** main streams per device (camera's Edit page, under **Live video
+  codec**). The default is **1** for a multi-channel device (a camera with a channel, or cameras sharing one ONVIF
+  address or host:port) and **no limit** (0) for a single camera. It is one setting for the whole device: it is
+  stored on each camera, and saving it on one channel saves it on all channels of that device. Empty means the
+  default; 0 means no limit. Only CamWall's own main-stream reads count: full-screen views reading the camera and
+  CamWall's relays of Main to add-ons (which are counted, never refused). Views from the NVR's relay don't count,
+  and the wall and CamWall AI use the sub-stream. A full-screen view past the limit shows the sub-stream (from the
+  NVR's relay or the camera) with the note "main stream limit for this hub: 1 in use" under the picture. A main
+  stream of a multi-channel device that stops sending (no data for 15 s) counts like a `503`: that device's views
+  use the sub-stream for 10 minutes.
 - **Re-check streams** on a channel's camera takes only that channel's streams again.
 - **Clock**: the channels share the device's clock, so CamWall (and the NVR, when it keeps the clocks) reads and
   sets it once per device and gives every channel the same reading. The device's clock is kept right if any of

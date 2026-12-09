@@ -254,7 +254,13 @@ From the relays it may use, CamWall picks the source in this order:
 
 Some hubs and NVRs allow only a few main streams at a time (a Reolink hub answers `503 Exceed the number of main
 streams`). When the camera refuses the main stream like that, full screen shows the sub stream for the next 10
-minutes; the log says so, and so does the line under the full-screen picture (and the tile's tooltip).
+minutes, on every channel of that device; the log says so, and so does the line under the full-screen picture
+(and the tile's tooltip). Other hubs (the Reolink Home Hub) accept every main stream and then stall all of them, so
+on a multi-channel device a main stream that sends nothing for 15 s counts the same way. CamWall also opens at most
+**Main streams CamWall may open at once** main streams per device (1 by default for a hub or NVR, no limit for a
+single camera; camera's Edit page); a full-screen view past it shows the sub stream with the note "main stream
+limit for this hub: 1 in use". CamWall's relays of Main to add-ons count toward that number but are never refused;
+see [Cameras: NVRs and hubs with channels](cameras.md#nvrs-and-hubs-with-channels).
 
 **From CamWall.** Add-ons that want CamWall's camera connection instead of their own call
 `GET <camwall>/api/svc/relays`. The answer has the same shape, with variant `source` only:

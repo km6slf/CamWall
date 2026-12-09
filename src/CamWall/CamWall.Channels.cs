@@ -31,6 +31,27 @@ namespace CamWall
             if (sources.Count > 1) Note(log, "This device has " + sources.Count + " channels (separate cameras); each can be added as its own camera.");
         }
 
+        // An empty slot of a hub or NVR (no camera on that channel): its profiles have no video size (the Reolink hub
+        // lists them as JPEG without a resolution) and no working snapshot. Such channels are left out.
+        static void DropEmptyChannels(Camera c, Action<string> log)
+        {
+            var sources = SourcesOf(c.Streams);
+            var empty = new List<string>();
+            foreach (var src in sources)
+            {
+                bool picture = false;
+                foreach (var s in c.Streams)
+                    if (s.Source == src && ((s.Width > 0 && s.Height > 0 && s.Encoding != null) || s.Snapshot != null || s.Mjpeg != null)) picture = true;
+                if (!picture) empty.Add(src);
+            }
+            if (empty.Count == 0 || empty.Count == sources.Count) return;   // keep everything rather than nothing
+            foreach (var src in empty)
+            {
+                c.Streams.RemoveAll(s => s.Source == src);
+                Note(log, "Video source '" + src + "' has no camera (no video size and no working snapshot); left out.");
+            }
+        }
+
         static string ChannelPtzToken(Camera dev, string source)
         {
             string t;
@@ -180,7 +201,7 @@ namespace CamWall
                 var n = ChannelCamera(dev, src, Trunc(c.Name, 55) + " ch" + ChannelIndex(sources, src));
                 lock (c.Lock)
                 {
-                    n.Speed = c.Speed; n.ClockSync = c.ClockSync; n.VideoCodec = c.VideoCodec; n.Overlays = c.Overlays;
+                    n.Speed = c.Speed; n.ClockSync = c.ClockSync; n.VideoCodec = c.VideoCodec; n.Overlays = c.Overlays; n.MainLimit = c.MainLimit;
                     n.RecordStream = c.RecordStream; n.RecordMainWhen = c.RecordMainWhen;
                 }
                 ChooseDefaultStreams(n);

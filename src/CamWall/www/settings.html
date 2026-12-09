@@ -532,9 +532,15 @@ function renderCameras() {
         '<label class="check"><input type="checkbox" name="recordAudio"' + (c.recordAudio ? ' checked' : '') + '> Record audio</label>' +
         '<div class="muted" style="width:100%;font-size:12px">' + esc(AUDIO_NOTICE) + '</div>' +
         '</div></details>' : '') +
-      '<details style="width:100%"><summary class="muted" style="cursor:pointer">Live video codec' + (c.videoCodec ? ': ' + esc(CODECS[c.videoCodec] || c.videoCodec) : '') + '</summary>' +
+      '<details style="width:100%"><summary class="muted" style="cursor:pointer">Live video codec' + (c.videoCodec ? ': ' + esc(CODECS[c.videoCodec] || c.videoCodec) : '') +
+        (c.mainLimitNow ? '; main streams at once: ' + c.mainLimitNow : '') + '</summary>' +
         '<div class="form" style="margin-top:8px"><label>For this camera <select name="videoCodec"><option value="">Same as all cameras (' + esc(CODECS[S.videoCodec] || 'Auto') + ')</option>' +
         Object.keys(CODECS).map(k => '<option value="' + k + '"' + (c.videoCodec === k ? ' selected' : '') + '>' + esc(CODECS[k]) + '</option>').join('') + '</select></label>' +
+        '<label title="Some hubs and NVRs stall every stream, other programs\' too, when too many main streams are open. Full-screen views past this number show the sub stream.">Main streams CamWall may open at once ' +
+          '<input name="mainLimit" type="number" min="0" max="16" step="1" style="width:70px" value="' + (c.mainLimit >= 0 ? c.mainLimit : '') + '" placeholder="' + (c.mainLimitDefault || 0) + '"></label>' +
+        '<div class="muted" style="width:100%;font-size:12px">' + esc('Now: ' + (c.mainLimitNow ? c.mainLimitNow : 'no limit') + (c.mainLimit >= 0 ? '' : ' (default)') +
+          (c.deviceCameras && c.deviceCameras.length ? '. One setting for the whole device, saved on all its cameras (also ' + c.deviceCameras.join(', ') + ')' : '') +
+          '. Empty: the default, 1 for a channel of a hub or NVR, no limit for a single camera; 0: no limit. Views past it show the sub stream.') + '</div>' +
         (S.aiPaired ? '<label class="check"><input type="checkbox" name="overlays"' + (c.overlays ? ' checked' : '') + '> Allow CamWall AI overlays on this camera</label>' +
           '<label title="Overlays are timed from the picture\'s own time and should line up without this. If boxes trail moving people, try -100 to -300; if they lead, a positive value.">Overlay timing trim (ms) ' +
           '<input name="overlayDelayMs" type="number" min="-2000" max="2000" step="50" style="width:90px" value="' + (c.overlayDelayMs || 0) + '"></label>' : '') +
@@ -625,6 +631,7 @@ $('camRows').addEventListener('submit', async e => {
   body.clockSync = f.elements.clockSync.checked;
   if (f.elements.record) { body.record = f.elements.record.checked; body.recordStream = v('recordStream'); body.recordMainWhen = v('recordMainWhen'); body.liveViaNvr = f.elements.liveViaNvr.checked; body.recordAudio = f.elements.recordAudio.checked; }
   body.videoCodec = v('videoCodec');
+  body.mainLimit = v('mainLimit');
   if (f.elements.overlays) body.overlays = f.elements.overlays.checked;
   if (f.elements.overlayDelayMs) body.overlayDelayMs = Math.round(+f.elements.overlayDelayMs.value || 0);
   const cam = S.cameras.find(x => x.id === f.dataset.save), hide = f.elements.hideOsd.checked;

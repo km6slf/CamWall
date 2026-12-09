@@ -13,6 +13,7 @@ if [ "$1" = "configure" ]; then
   started=""
   if [ -z "$2" ] || [ -e /var/lib/camwall/.removed ]; then first=1; fi
   rm -f /var/lib/camwall/.removed
+  stamp=$(mktemp)
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     if [ -n "$first" ]; then
@@ -30,12 +31,24 @@ if [ "$1" = "configure" ]; then
   port=$(cat "/var/lib/camwall/data/settings.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"network":{[^}]*' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
   [ -n "$port" ] || port=$(cat "/var/lib/camwall/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
   port=${port:-8088}
-  if [ -n "$started" ]; then
-    echo "CamWall is running: open http://localhost:$port/ on this computer to create the admin account."
+  # the port it really runs on (another program may hold the configured one): data/ports.json, newest first,
+  # written at start
+  ports=/var/lib/camwall/data/ports.json
+  run=""
+  i=0
+  while [ -n "$started" ] && [ $i -lt 10 ]; do
+    if [ -f "$ports" ] && [ "$ports" -nt "$stamp" ]; then run=$(tr -d ' \t\r\n' < "$ports" | grep -o '"ports":\[[0-9]*' | grep -o '[0-9]*$'); break; fi
+    i=$((i + 1)); sleep 1
+  done
+  rm -f "$stamp"
+  if [ -n "$run" ] && [ "$run" != "$port" ]; then
+    echo "CamWall is running on port $run: port $port is taken (by another program or another CamWall). Open http://localhost:$run/ on this computer to create the admin account."
+  elif [ -n "$run" ]; then
+    echo "CamWall is running on port $run. Open http://localhost:$run/ on this computer to create the admin account."
   else
-    echo "Once started, CamWall uses port $port: open http://localhost:$port/ on this computer to create the admin account."
+    echo "CamWall is set to port $port; if another program holds it, it uses the next free port 10 above ($((port + 10)), $((port + 20)), ...); 'journalctl -u camwall' shows which."
+    echo "Open http://localhost:$port/ (or that next port) on this computer to create the admin account."
   fi
-  echo "If another program holds port $port, CamWall uses the next free port 10 above it ($((port + 10)), $((port + 20))...); 'journalctl -u camwall' shows which."
   command -v ffmpeg >/dev/null || echo "Tip: 'sudo apt install ffmpeg' enables live video and snapshot stamps."
 fi
 exit 0
