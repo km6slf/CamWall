@@ -4,3 +4,8 @@ camwall ALL=(root) NOPASSWD: /usr/lib/camwall/network-helper status, /usr/lib/ca
 # CamWall starts the add-ons installed on the same computer when it starts (CamWall 2.2): it may start (only start)
 # the CamWall NVR and CamWall AI units. Both paths: /bin is /usr/bin on most current distributions, but not all.
 camwall ALL=(root) NOPASSWD: /usr/bin/systemctl start camwall-nvr.service, /usr/bin/systemctl start camwall-ai.service, /bin/systemctl start camwall-nvr.service, /bin/systemctl start camwall-ai.service
+# Settings > Add-ons "Start when this computer starts": it may turn starting at boot on or off (enable or
+# disable, which neither starts nor stops anything) for its own unit and the add-on units. Exact commands only.
+camwall ALL=(root) NOPASSWD: /usr/bin/systemctl enable camwall.service, /usr/bin/systemctl disable camwall.service, /bin/systemctl enable camwall.service, /bin/systemctl disable camwall.service
+camwall ALL=(root) NOPASSWD: /usr/bin/systemctl enable camwall-nvr.service, /usr/bin/systemctl disable camwall-nvr.service, /bin/systemctl enable camwall-nvr.service, /bin/systemctl disable camwall-nvr.service
+camwall ALL=(root) NOPASSWD: /usr/bin/systemctl enable camwall-ai.service, /usr/bin/systemctl disable camwall-ai.service, /bin/systemctl enable camwall-ai.service, /bin/systemctl disable camwall-ai.service

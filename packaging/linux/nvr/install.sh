@@ -43,8 +43,10 @@ firewall open
 
 stamp=$(mktemp)
 systemctl daemon-reload
-systemctl enable camwall-nvr
+# started now, but not enabled: starting with the computer is off by default (CamWall starts it when CamWall starts;
+# running this again keeps an enabled unit enabled)
 systemctl restart camwall-nvr
+systemctl is-enabled --quiet camwall-nvr 2>/dev/null || echo "CamWall NVR doesn't start when this computer starts (CamWall starts it when CamWall starts). To have it start at boot: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall-nvr'."
 port=$(cat "/var/lib/camwall-nvr/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
 port=${port:-8089}
 # the port it really runs on (another program may hold the configured one): data/ports.json, newest first, written at start

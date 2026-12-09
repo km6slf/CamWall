@@ -36,6 +36,7 @@ CloseApplications=no
 
 [Tasks]
 Name: "ffmpeg"; Description: "Install ffmpeg with winget (required for recording; skip if you already have ffmpeg 5.1 or later)"
+Name: "bootstart"; Description: "Start CamWall NVR when Windows starts (CamWall can also start it, and change this in Settings > Add-ons)"; Flags: unchecked
 
 [Files]
 ; a file still in use at uninstall (a service slow to stop) is deleted at the next restart
@@ -61,10 +62,14 @@ Name: "{group}\Uninstall CamWall NVR"; Filename: "{uninstallexe}"
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Install-Ffmpeg.ps1"" -Winget"; StatusMsg: "Installing ffmpeg..."; Flags: runhidden waituntilterminated; Tasks: ffmpeg
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Install-Ffmpeg.ps1"""; StatusMsg: "Checking for ffmpeg..."; Flags: runhidden waituntilterminated; Tasks: not ffmpeg
 Filename: "{sys}\cmd.exe"; Parameters: "/c if not exist ""{commonappdata}\CamWallNVR\config.json"" copy ""{app}\config.example.json"" ""{commonappdata}\CamWallNVR\config.json"""; Flags: runhidden
-Filename: "{sys}\sc.exe"; Parameters: "create CamWallNVR binPath= ""\""{app}\CamWallNVR.exe\"" --home \""{commonappdata}\CamWallNVR\"""" start= delayed-auto obj= ""NT SERVICE\CamWallNvr"" DisplayName= ""CamWall NVR"""; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "create CamWallNVR binPath= ""\""{app}\CamWallNVR.exe\"" --home \""{commonappdata}\CamWallNVR\"""" start= demand obj= ""NT SERVICE\CamWallNvr"" DisplayName= ""CamWall NVR"""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description CamWallNVR ""Records CamWall cameras and plays them back. Open http://localhost:8089/"""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure CamWallNVR reset= 86400 actions= restart/2000/restart/5000/restart/30000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failureflag CamWallNVR 1"; Flags: runhidden
+; Start with Windows: off unless the box is checked (Manual from "sc create" above). An upgrade keeps the service's
+; setting unless the box is changed (Common.iss).
+Filename: "{sys}\sc.exe"; Parameters: "config CamWallNVR start= delayed-auto"; Flags: runhidden; Tasks: bootstart
+Filename: "{sys}\sc.exe"; Parameters: "config CamWallNVR start= demand"; Flags: runhidden; Tasks: not bootstart; Check: BootTurnedOff
 ; CamWall starts the add-ons on its computer when it starts: let its service account (NT SERVICE\CamWall) start this one.
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Grant-ServiceStart.ps1"" -Service CamWallNVR"; Flags: runhidden waituntilterminated
 ; Data and recordings: only the service, SYSTEM and Administrators (pairing secrets, account copy, footage).
@@ -89,6 +94,8 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Type: files; Name: "{app}\CamWall NVR.url"
 
 [Code]
+const
+  BootServiceName = 'CamWallNVR';
 #include "Common.iss"
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

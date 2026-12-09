@@ -36,6 +36,7 @@ CloseApplications=no
 
 [Tasks]
 Name: "ffmpeg"; Description: "Install ffmpeg with winget (needed to decode camera video; skip if you already have ffmpeg)"; Flags: unchecked
+Name: "bootstart"; Description: "Start CamWall AI when Windows starts (CamWall can also start it, and change this in Settings > Add-ons)"; Flags: unchecked
 
 [Files]
 ; a file still in use at uninstall (the service slow to release its models) is deleted at the next restart
@@ -63,10 +64,14 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 ; Default settings file (only if none exists: an upgrade keeps yours).
 Filename: "{sys}\cmd.exe"; Parameters: "/c if not exist ""{commonappdata}\CamWallAI\config.json"" copy ""{app}\config.example.json"" ""{commonappdata}\CamWallAI\config.json"""; Flags: runhidden
 ; The service, under its own virtual account (no password, no rights beyond what is granted here).
-Filename: "{sys}\sc.exe"; Parameters: "create CamWallAi binPath= ""\""{app}\CamWallAI.exe\"""" start= delayed-auto obj= ""NT SERVICE\CamWallAi"" DisplayName= ""CamWall AI"""; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "create CamWallAi binPath= ""\""{app}\CamWallAI.exe\"""" start= demand obj= ""NT SERVICE\CamWallAi"" DisplayName= ""CamWall AI"""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description CamWallAi ""Detection, tracking and event profiles for CamWall. Open http://localhost:8090/"""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure CamWallAi reset= 86400 actions= restart/2000/restart/5000/restart/30000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failureflag CamWallAi 1"; Flags: runhidden
+; Start with Windows: off unless the box is checked (Manual from "sc create" above). An upgrade keeps the service's
+; setting unless the box is changed (Common.iss).
+Filename: "{sys}\sc.exe"; Parameters: "config CamWallAi start= delayed-auto"; Flags: runhidden; Tasks: bootstart
+Filename: "{sys}\sc.exe"; Parameters: "config CamWallAi start= demand"; Flags: runhidden; Tasks: not bootstart; Check: BootTurnedOff
 ; CamWall starts the add-ons on its computer when it starts: let its service account (NT SERVICE\CamWall) start this one.
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Grant-ServiceStart.ps1"" -Service CamWallAi"; Flags: runhidden waituntilterminated
 ; Data folder: only the service, SYSTEM and Administrators (it holds the account copy and encrypted camera logins).
@@ -95,6 +100,8 @@ Type: filesandordirs; Name: "{app}\packaging"
 Type: files; Name: "{app}\CamWall AI.url"
 
 [Code]
+const
+  BootServiceName = 'CamWallAi';
 #include "Common.iss"
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

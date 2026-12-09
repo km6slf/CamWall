@@ -7,24 +7,28 @@ if [ "$1" = "configure" ]; then
   # GPU video encoding (VA-API / NVENC) needs the device groups
   for g in video render; do getent group "$g" >/dev/null && adduser --quiet camwall "$g" || true; done
   visudo -cf /etc/sudoers.d/camwall >/dev/null 2>&1 || echo "warning: /etc/sudoers.d/camwall was rejected by visudo; CamWall can't update the firewall itself"
-  # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
-  # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
+  # Starting with the computer is off by default: the unit is not enabled. Settings > Add-ons "Start when
+  # this computer starts" or 'sudo systemctl enable camwall' turns it on. A first install (or one after a remove, see
+  # prerm) starts it now without enabling it. An upgrade keeps the admin's choice: enabled stays enabled (nothing here
+  # enables or disables it), and it is started again if it is enabled or was running before the upgrade (prerm stopped
+  # it and noted that in /run).
   first=""
   started=""
+  wasrunning=""
   if [ -z "$2" ] || [ -e /var/lib/camwall/.removed ]; then first=1; fi
   rm -f /var/lib/camwall/.removed
+  [ -e /run/camwall.upgrade-running ] && wasrunning=1
+  rm -f /run/camwall.upgrade-running
   stamp=$(mktemp)
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    if [ -n "$first" ]; then
-      systemctl enable camwall >/dev/null
-      systemctl restart camwall
-      started=1
-    elif systemctl is-enabled --quiet camwall 2>/dev/null; then
-      systemctl restart camwall
-      started=1
+    if [ -n "$first" ] || [ -n "$wasrunning" ] || systemctl is-enabled --quiet camwall 2>/dev/null; then
+      if systemctl restart camwall; then started=1; else echo "camwall could not be started ('systemctl status camwall' says why)."; fi
     else
-      echo "camwall is disabled, so it was left stopped ('sudo systemctl enable --now camwall' starts it)."
+      echo "camwall was not running before the upgrade, so it was left stopped ('sudo systemctl start camwall' starts it)."
+    fi
+    if ! systemctl is-enabled --quiet camwall 2>/dev/null; then
+      echo "CamWall doesn't start when this computer starts. To have it start: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall'."
     fi
   fi
   # The web port: Settings > Network (data/settings.json), else config.json, else 8088

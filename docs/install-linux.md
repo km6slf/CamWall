@@ -10,7 +10,8 @@ sudo apt install ./camwall_<version>_amd64.deb      # or _arm64.deb on a Raspber
 sudo apt install ffmpeg                              # recommended: live video and snapshot stamps
 ```
 
-CamWall starts right away as the systemd service `camwall` and on every boot.
+CamWall starts right away as the systemd service `camwall`. It doesn't start at boot unless you turn that on; see
+[Starting at boot](#starting-at-boot).
 
 **Create the admin account.** On a desktop, open http://localhost:8088/ and use Settings > Users. On a computer
 without a screen (Raspberry Pi, mini PC, server):
@@ -67,6 +68,29 @@ sudo systemctl restart camwall
 Settings live in `/var/lib/camwall/config.json` (startup defaults) and `/var/lib/camwall/data/settings.json`
 (written by the Settings page). Uninstall with `sudo apt remove camwall` (keeps data) or `sudo apt purge camwall`
 (removes data and the `camwall` account).
+
+## Starting at boot
+
+By default CamWall and its add-ons don't start when the computer starts: the packages and `install.sh` start the
+service once, at install, without enabling it. To have it start at boot:
+
+- in CamWall, **Settings > Add-ons > Start when this computer starts**: one box each for CamWall and for the add-on
+  units installed on this computer (`camwall-nvr`, `camwall-ai`); the page shows the current setting. The CamWall
+  package's sudoers file lets the `camwall` account run exactly `systemctl enable` and `systemctl disable` for
+  `camwall.service`, `camwall-nvr.service` and `camwall-ai.service`, nothing more; or
+- by hand:
+
+```sh
+sudo systemctl enable camwall          # start at boot (camwall-nvr, camwall-ai likewise)
+sudo systemctl disable camwall         # don't
+```
+
+Neither starts nor stops the service. An upgrade keeps your choice: an enabled unit stays enabled, and the service
+is started again after the upgrade if it is enabled or was running before it. A masked unit (`systemctl mask`) is
+left alone. With CamWall starting at boot and **Start add-ons with CamWall** on, the add-ons on this computer start
+too, even when their own units aren't enabled.
+
+In a container, the container's restart policy decides (`--restart unless-stopped`); the settings box says so.
 
 ## Upgrading from a CamWall 2.2 development build
 

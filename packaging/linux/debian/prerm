@@ -1,10 +1,12 @@
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then
+  # an upgrade: postinst starts it again if it was running (whether or not it starts with the computer)
+  if [ "$1" = "upgrade" ] && systemctl is-active --quiet camwall 2>/dev/null; then touch /run/camwall.upgrade-running || true; fi
   systemctl stop camwall >/dev/null 2>&1 || true
   if [ "$1" = "remove" ]; then
     systemctl disable camwall >/dev/null 2>&1 || true
-    # the next install counts as a first install again (postinst enables the service)
+    # the next install counts as a first install again (postinst starts the service)
     [ -d /var/lib/camwall ] && touch /var/lib/camwall/.removed || true
     /usr/lib/camwall/network-helper remove >/dev/null 2>&1 || true
   fi

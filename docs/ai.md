@@ -17,6 +17,12 @@ You manage cameras and users in CamWall. The AI gets the camera list and a copy 
 | macOS | `camwall-ai-<v>-macos-<arch>.tar.gz`, then `sudo ./install.sh` | launchd daemon, hidden user `_camwallai` |
 | Docker | `packaging/docker/docker-compose.ai.yml` | container `camwall-ai`, host networking |
 
+The installers start CamWall AI right away but don't set it to start with the computer (Windows: startup type Manual,
+unless you tick **Start CamWall AI when Windows starts**; Linux: the unit isn't enabled). CamWall starts it when
+CamWall starts ([Starting the add-ons with CamWall](addons.md#starting-the-add-ons-with-camwall)), and **Settings >
+Add-ons > Start when this computer starts** in CamWall turns starting at boot on or off. On a Mac the launchd daemon
+still starts with the Mac.
+
 After installing, open `http://localhost:8090/` on the AI computer. It shows a pairing code. In CamWall, open
 **Settings > Add-ons**, find CamWall AI (or type its address) and enter the code. Without a screen (Docker, a
 server), `CamWallAI --pair-code` prints the code ([Add-ons](addons.md#pairing)). New cameras are analysed with

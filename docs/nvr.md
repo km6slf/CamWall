@@ -17,6 +17,12 @@ You manage cameras and users in CamWall. The NVR gets the camera list and a copy
 | macOS | `camwall-nvr-<v>-macos-<arch>.tar.gz`, then `sudo ./install.sh` | launchd daemon, hidden user `_camwallnvr` |
 | Docker | `packaging/docker/docker-compose.nvr.yml` | container `camwall-nvr`, host networking |
 
+The installers start the NVR right away but don't set it to start with the computer (Windows: startup type Manual,
+unless you tick **Start CamWall NVR when Windows starts**; Linux: the unit isn't enabled). CamWall starts it when
+CamWall starts ([Starting the add-ons with CamWall](addons.md#starting-the-add-ons-with-camwall)), and **Settings >
+Add-ons > Start when this computer starts** in CamWall turns starting at boot on or off. On a Mac the launchd daemon
+still starts with the Mac.
+
 After installing, open `http://localhost:8089/` on the NVR computer. It shows a pairing code. In CamWall, open
 **Settings > Add-ons**, find the NVR (or type its address) and enter the code. Without a screen (Docker, a server),
 `CamWallNVR --pair-code` prints the code ([Add-ons](addons.md#pairing)). Then turn on **Record with NVR**

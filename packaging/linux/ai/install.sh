@@ -41,8 +41,10 @@ firewall open
 
 stamp=$(mktemp)
 systemctl daemon-reload
-systemctl enable camwall-ai
+# started now, but not enabled: starting with the computer is off by default (CamWall starts it when CamWall starts;
+# running this again keeps an enabled unit enabled)
 systemctl restart camwall-ai
+systemctl is-enabled --quiet camwall-ai 2>/dev/null || echo "CamWall AI doesn't start when this computer starts (CamWall starts it when CamWall starts). To have it start at boot: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall-ai'."
 port=$(cat "/var/lib/camwall-ai/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
 port=${port:-8090}
 # the port it really runs on (another program may hold the configured one): data/ports.json, newest first, written at start

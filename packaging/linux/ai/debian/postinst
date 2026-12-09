@@ -8,24 +8,28 @@ if [ "$1" = "configure" ]; then
   for g in video render; do getent group "$g" >/dev/null && adduser --quiet camwall-ai "$g" || true; done
   for d in /dev/memx*; do [ -e "$d" ] && adduser --quiet camwall-ai "$(stat -c %G "$d")" || true; done
   if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow 8090/tcp comment "CamWall AI" >/dev/null || true; fi
-  # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
-  # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
+  # Starting with the computer is off by default: the unit is not enabled. CamWall starts it when CamWall starts
+  # (Settings > Add-ons), and "Start when this computer starts" there or 'sudo systemctl enable camwall-ai' makes it
+  # start at boot. A first install (or one after a remove, see prerm) starts it now without enabling it. An upgrade
+  # keeps the admin's choice: enabled stays enabled, and it is started again if it is enabled or was running before the
+  # upgrade (prerm stopped it and noted that in /run).
   first=""
   started=""
+  wasrunning=""
   if [ -z "$2" ] || [ -e /var/lib/camwall-ai/.removed ]; then first=1; fi
   rm -f /var/lib/camwall-ai/.removed
+  [ -e /run/camwall-ai.upgrade-running ] && wasrunning=1
+  rm -f /run/camwall-ai.upgrade-running
   stamp=$(mktemp)
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    if [ -n "$first" ]; then
-      systemctl enable camwall-ai >/dev/null
-      systemctl restart camwall-ai
-      started=1
-    elif systemctl is-enabled --quiet camwall-ai 2>/dev/null; then
-      systemctl restart camwall-ai
-      started=1
+    if [ -n "$first" ] || [ -n "$wasrunning" ] || systemctl is-enabled --quiet camwall-ai 2>/dev/null; then
+      if systemctl restart camwall-ai; then started=1; else echo "camwall-ai could not be started ('systemctl status camwall-ai' says why)."; fi
     else
-      echo "camwall-ai is disabled, so it was left stopped ('sudo systemctl enable --now camwall-ai' starts it)."
+      echo "camwall-ai was not running before the upgrade, so it was left stopped ('sudo systemctl start camwall-ai' starts it)."
+    fi
+    if ! systemctl is-enabled --quiet camwall-ai 2>/dev/null; then
+      echo "CamWall AI doesn't start when this computer starts (CamWall starts it when CamWall starts). To have it start at boot: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall-ai'."
     fi
   fi
   port=$(cat "/var/lib/camwall-ai/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
