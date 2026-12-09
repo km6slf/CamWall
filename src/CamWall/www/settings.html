@@ -381,6 +381,14 @@
       <div class="msg" id="launchMsg"></div>
     </div>
     <div class="card">
+      <h2>Start when this computer starts</h2>
+      <p class="muted">CamWall and its add-ons don't start with the computer unless you turn it on here (or when installing). With CamWall on and
+        <b>Start add-ons with CamWall</b> on, the add-ons on this computer start too, even when they are off here.</p>
+      <div id="bootList"></div>
+      <p class="muted" id="bootWhy" style="display:none"></p>
+      <div class="msg" id="bootMsg"></div>
+    </div>
+    <div class="card">
       <h2>Pair an add-on</h2>
       <p class="muted">CamWall looks for add-ons on this computer and on the local network whenever this tab opens. An add-on on <b>this computer</b>
         pairs with one click. For one on <b>another computer</b>, open its page there and click <b>Pair</b>: it shows an 8-character code for
@@ -1392,16 +1400,61 @@ document.addEventListener('click', async e => {
   await load();
   if (m) { m.className = bad.length ? 'msg err' : 'msg ok'; m.textContent = 'The NVR records ' + ok + ' more camera' + (ok === 1 ? '' : 's') + '.' + (bad.length ? ' Not changed: ' + bad.join('; ') : ''); }
 });
+// The report fills in while a check runs (each add-on "checking..." until known); while it runs the page asks again
+// every 2 s, so it never shows an earlier check's result as this one's.
+let launchPoll = null;
 function renderLaunch() {
   const l = S.addonLaunch || {};
   $('launchAddons').checked = !!l.enabled;
   $('launchNow').disabled = !l.enabled || l.running;
-  $('launchReport').innerHTML = l.running ? '<li>Checking...</li>' : (l.report || []).map(r => '<li><b>' + esc(r.product) + '</b>: ' + esc(r.result) +
-    (r.found ? ' <span title="What CamWall found">(' + esc(r.found) + ')</span>' : '') + '</li>').join('');
+  $('launchReport').innerHTML = (l.report || []).map(r => '<li><b>' + esc(r.product) + '</b>: ' + esc(r.result) +
+    (r.found ? ' <span title="What CamWall found">(' + esc(r.found) + ')</span>' : '') + '</li>').join('') ||
+    (l.running ? '<li>Checking...</li>' : '');
+  renderBoot(l.bootStart);
+  if (l.running && !launchPoll) launchPoll = setTimeout(pollLaunch, 2000);
 }
-$('launchAddons').addEventListener('change', e => act('launchMsg', () => api('addon-launch', { enabled: e.target.checked }),
-  e.target.checked ? 'On. Checking for add-ons on this computer now.' : 'Off. CamWall no longer starts the add-ons.'));
-$('launchNow').addEventListener('click', () => act('launchMsg', () => api('addon-launch', { check: true }), 'Checking; the result shows here in a few seconds.'));
+async function pollLaunch() {
+  try { const j = await api('addons'); S.addonLaunch = j.addonLaunch; } catch (e) { }
+  launchPoll = null;
+  renderLaunch();
+}
+async function launchAction(body, okText) {
+  say('launchMsg', '');
+  try {
+    $('launchNow').disabled = true;
+    $('launchReport').innerHTML = body.enabled === false ? '' : '<li>Checking...</li>';
+    const j = await api('addon-launch', body);
+    if (j.data) S.addonLaunch = j.data;
+    renderLaunch();
+    say('launchMsg', okText, true);
+  } catch (e) { say('launchMsg', e.message); await load(); }
+}
+$('launchAddons').addEventListener('change', e => launchAction({ enabled: e.target.checked },
+  e.target.checked ? 'On. Add-ons on this computer were checked just now; the list shows what happened.' : 'Off. CamWall no longer starts the add-ons.'));
+$('launchNow').addEventListener('click', () => launchAction({ check: true }, 'Checked just now; the list shows what happened.'));
+
+function renderBoot(b) {
+  b = b || {};
+  const why = $('bootWhy');
+  why.style.display = b.available ? 'none' : '';
+  why.textContent = b.available ? '' : (b.why || '');
+  $('bootList').innerHTML = !b.available ? '' : (b.services || []).map(s =>
+    '<label class="check" title="' + esc(s.service) + '"><input type="checkbox" data-boot="' + esc(s.kind) + '"' + (s.on ? ' checked' : '') + (s.canChange ? '' : ' disabled') + '> ' +
+    'Start ' + esc(s.product) + ' when this computer starts' + (s.note ? ' <span class="muted" style="font-size:12px">(' + esc(s.note) + ')</span>' : '') + '</label>').join('');
+}
+$('bootList').addEventListener('change', async e => {
+  const k = e.target.dataset.boot;
+  if (!k) return;
+  const on = e.target.checked, name = { camwall: 'CamWall', nvr: 'CamWall NVR', ai: 'CamWall AI' }[k] || k;
+  document.querySelectorAll('[data-boot]').forEach(x => x.disabled = true);
+  say('bootMsg', 'Changing...', true);
+  try {
+    const j = await api('boot-start', { kind: k, enabled: on });
+    if (S.addonLaunch && j.data) S.addonLaunch.bootStart = j.data;
+    say('bootMsg', name + (on ? ' now starts when this computer starts.' : ' no longer starts when this computer starts (it keeps running until it is stopped).'), true);
+  } catch (err) { say('bootMsg', err.message); e.target.checked = !on; }
+  renderBoot(S.addonLaunch && S.addonLaunch.bootStart);
+});
 function renderAddons() {
   const list = S.addons || [];
   renderLaunch();

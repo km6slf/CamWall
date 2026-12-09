@@ -10,6 +10,8 @@ installer changes.
    - **Install ffmpeg with winget**: tick it unless ffmpeg is already installed. Needed for live video and
      for name/time stamps on saved snapshots. See [ffmpeg](#ffmpeg) below.
    - **Desktop shortcut**.
+   - **Start CamWall when Windows starts**: off unless you tick it. You can change it later in CamWall
+     (**Settings > Add-ons > Start when this computer starts**). See [Starting with Windows](#starting-with-windows).
 3. When it finishes, the browser opens **http://localhost:8088/settings#users**. Create the **admin** account.
    Until you do, only this computer can open CamWall.
 4. Add cameras: **Settings > Find cameras** (inspect an address, scan your network, or add an RTSP, snapshot or MJPEG URL, with make and model templates;
@@ -17,8 +19,38 @@ installer changes.
    On an AREDN mesh, turn on **Settings > Network > AREDN mesh discovery** and see the
    [AREDN guide](aredn.md).
 
-CamWall now runs as the Windows service **CamWall** (it starts with Windows, before anyone logs in). The
-**CamWall** shortcut opens the wall in your browser.
+CamWall now runs as the Windows service **CamWall**. The installer starts it right away; whether it also starts
+with Windows (before anyone logs in) is your choice, see below. The **CamWall** shortcut opens the wall in your
+browser.
+
+### Starting with Windows
+
+By default CamWall and its add-ons don't start when Windows starts: their services are installed with the startup
+type **Manual** and started once at the end of the install. To have them start with Windows:
+
+- tick **Start CamWall when Windows starts** in the installer (the CamWall NVR and CamWall AI installers have the
+  same box for their own service), or
+- in CamWall, **Settings > Add-ons > Start when this computer starts**: one box each for CamWall and for the add-on
+  services installed on this computer. The page shows the current setting.
+
+On, the service's startup type is **Automatic (Delayed Start)**; off, **Manual**. A service set to **Disabled** (in
+Services, `services.msc`) is left alone and shown as such. An upgrade keeps the setting: running the installer again
+shows the box ticked or not as the service is set now, and changing the box changes it (a silent install, `/SILENT`,
+leaves it as it is). With CamWall starting with Windows and **Start add-ons with CamWall** on, the add-ons on this
+computer start too, even if they don't start with Windows themselves.
+
+CamWall's service account (`NT SERVICE\CamWall`) has no right to change a service. The settings box asks the
+**CamWall Startup Helper** scheduled task, which the installer adds: it runs as SYSTEM, reads one request from
+CamWall's data folder and can only switch the services CamWall, CamWallNVR and CamWallAi between Automatic (delayed)
+and Manual. An administrator can do the same by hand:
+
+```bat
+sc config CamWall start= delayed-auto      & rem start with Windows
+sc config CamWall start= demand            & rem don't (CamWallNVR, CamWallAi likewise)
+```
+
+The portable copy isn't a service, so it starts when you start it; the settings box explains that instead of
+showing a switch.
 
 ### Letting other devices connect
 

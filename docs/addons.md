@@ -117,12 +117,17 @@ add-ons also refuse to run twice on one data folder.
 
 **How it is started:**
 
-- **A service** is started as that service (`sc start` on Windows, `systemctl start` on Linux). A **disabled**
-  service is left alone: someone turned it off. The installers give CamWall's service just the right to start the
+- **A service** is started as that service (`sc start` on Windows, `systemctl start` on Linux). The add-on services
+  don't start with the computer by default, so a Windows service with the startup type **Manual** and a systemd unit
+  that isn't enabled are started like any other. Only a service turned off on purpose is left alone, and the report
+  says how to undo it: on Windows the startup type **Disabled**, on Linux a **masked** unit
+  (`sudo systemctl unmask camwall-nvr.service`). The installers give CamWall's service just the right to start the
   add-on services: on Windows the NVR and AI installers let `NT SERVICE\CamWall` query and start their service
   (nothing else); on Linux the CamWall package's `/etc/sudoers.d/camwall` lets the `camwall` account run
-  `systemctl start camwall-nvr.service` and `camwall-ai.service` only. A CamWall started by hand by a user who isn't an
-  administrator can't start services: the log says so. The add-on services start with the computer anyway.
+  `systemctl start camwall-nvr.service` and `camwall-ai.service`. A CamWall started by hand by a user who isn't an
+  administrator can't start services: the log says so. So with CamWall set to start with the computer and this
+  option on, the add-ons start too; to have them start at boot on their own as well, see
+  [Starting with the computer](#starting-with-the-computer).
 - **macOS:** launchd keeps the add-on daemons running (`RunAtLoad`, `KeepAlive`), and only root can start one, so
   CamWall doesn't; if one isn't running, the log gives the command, for example
   `sudo launchctl bootstrap system /Library/LaunchDaemons/org.camwall.nvr.plist`.
@@ -138,10 +143,38 @@ and with none of that kind on this one, a copy installed here is left alone too 
 
 **Turning it off:** clear **Start the add-ons installed on this computer when CamWall starts** in **Settings >
 Add-ons**, or set `"launchAddons": false` in `config.json` (the Settings switch, once used, takes precedence; it is
-kept in `data/settings.json`). **Check now** runs the check again without restarting CamWall.
+kept in `data/settings.json`). **Check now** runs the check again without restarting CamWall. Turning the option on
+and **Check now** wait for the check (up to about 20 seconds) and show its result; while an add-on is still starting
+the list shows "starting it..." for that add-on and fills in by itself when it is done. It never shows an earlier
+check's result as the new one.
 
 In Docker, CamWall sees only its own container, so it never starts anything there: start the add-on containers with
-their compose files.
+their compose files. The report says "CamWall runs in a container, and add-ons are not started from inside a
+container", or "already running (it answers on port 8089)" when the add-on already answers on its usual port on this
+computer (an add-on on the host, with host networking), rather than "not installed". The same "already running"
+applies outside containers to an add-on CamWall can't find but that answers on its usual port (8089, 8090) or at the
+port of a paired copy on this computer.
+
+## Starting with the computer
+
+By default neither CamWall nor the add-ons start when the computer starts (Windows: startup type Manual; Linux: the
+units aren't enabled); the installers start them once, right after installing. **Settings > Add-ons > Start when
+this computer starts** shows, for CamWall and each add-on service on this computer, whether it starts with the
+computer, and turns that on or off (it neither starts nor stops anything):
+
+- **Windows:** on is **Automatic (Delayed Start)**, off is **Manual**; a service set to **Disabled** is shown and
+  left alone. The change is made by the **CamWall Startup Helper** scheduled task (installed by CamWall's installer,
+  runs as SYSTEM, can only switch the services CamWall, CamWallNVR and CamWallAi between those two), because
+  CamWall's own service account has no right to change a service. The installers have the same choice as a box,
+  unchecked by default: **Start CamWall when Windows starts** (and **Start CamWall NVR / AI when Windows starts**).
+- **Linux:** on is `systemctl enable`, off `systemctl disable`, run through `sudo` with the exact commands
+  `/etc/sudoers.d/camwall` allows. A masked unit is shown and left alone. By hand:
+  `sudo systemctl enable camwall camwall-nvr camwall-ai`.
+- **Not offered** (the box explains why): a portable copy or CamWall started by hand (not a service: it starts when
+  you start it), a container (its restart policy decides), and macOS (the launchd daemons start with the Mac; see
+  [Installing on macOS](install-macos.md)).
+
+Upgrades keep the setting on Windows and Linux.
 
 ## Web ports
 

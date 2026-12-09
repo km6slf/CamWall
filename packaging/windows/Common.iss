@@ -46,3 +46,33 @@ begin
      ((MyAppId = AiAppId) or not ProductInstalled(AiAppId)) then
     DelTree(ExpandConstant('{commonpf}\CamWall ffmpeg'), True, True, True);
 end;
+
+// Start with Windows: the service is created with start= demand (Manual) and the "bootstart" task,
+// unchecked by default, makes it Automatic (delayed start). BootServiceName is set by the including script. On an
+// upgrade the checkbox shows the service's current setting (also when it was changed in CamWall's Settings), and
+// unchecking it there turns start with Windows off; a silent upgrade, which shows no checkbox, keeps it as it is.
+var
+  BootTaskShown: Boolean;
+
+function BootServiceStart(): Cardinal;
+begin
+  if not RegQueryDWordValue(HKLM, 'SYSTEM\CurrentControlSet\Services\' + BootServiceName, 'Start', Result) then Result := 0;
+end;
+
+<event('CurPageChanged')>
+procedure BootStartPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectTasks) and not BootTaskShown then
+  begin
+    BootTaskShown := True;
+    // 2 = Automatic; 3 = Manual, 4 = Disabled; 0: not installed yet (the default, unchecked, stays)
+    if BootServiceStart() = 2 then WizardSelectTasks('bootstart')
+    else if BootServiceStart() <> 0 then WizardSelectTasks('!bootstart');
+  end;
+end;
+
+// [Run] Check: the checkbox was shown and unchecked for a service that starts with Windows now
+function BootTurnedOff(): Boolean;
+begin
+  Result := BootTaskShown and (BootServiceStart() = 2);
+end;

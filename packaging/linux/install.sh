@@ -35,8 +35,10 @@ for g in video render; do getent group "$g" >/dev/null && usermod -aG "$g" camwa
 
 stamp=$(mktemp)
 systemctl daemon-reload
-systemctl enable camwall
+# started now, but not enabled: starting with the computer is off by default (running this again keeps an enabled unit
+# enabled)
 systemctl restart camwall
+systemctl is-enabled --quiet camwall 2>/dev/null || echo "CamWall doesn't start when this computer starts. To have it start: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall'."
 # The web port: Settings > Network (data/settings.json), else config.json, else 8088
 port=$(cat "/var/lib/camwall/data/settings.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"network":{[^}]*' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)
 [ -n "$port" ] || port=$(cat "/var/lib/camwall/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)

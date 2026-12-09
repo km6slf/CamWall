@@ -17,7 +17,10 @@ namespace CamWall
         static bool LaunchAddonsSaved;   // set in Settings > Add-ons (kept in settings.json); else config.json decides
         static readonly object LaunchLock = new object();
         static List<Dictionary<string, object>> LaunchReport = new List<Dictionary<string, object>>();
-        static int LaunchRunning;
+        // Checks asked for and done (under LaunchLock): a check asked for while one runs makes that one go round again,
+        // so every request gets a check that started after it.
+        static int LaunchAsked, LaunchDone;
+        static bool LaunchBusy;
 
         static void LoadLaunchSetting(Dictionary<string, object> settings)
         {
@@ -31,7 +34,10 @@ namespace CamWall
             if (LaunchAddonsSaved) d["launchAddons"] = LaunchAddons;
         }
 
-        // Settings > Add-ons: { enabled } saves the switch; turning it on (or { check: true }) runs the check now.
+        // Settings > Add-ons: { enabled } saves the switch; turning it on (or { check: true }) runs the check now. The
+        // reply carries that check's result: it waits up to 20 s for it, and when an add-on is still starting after
+        // that the reply says "running" with what is known so far (the page asks again until it is done). It never
+        // carries an earlier check's result as if it were this one's.
         static string AdminAddonLaunch(Dictionary<string, object> b)
         {
             if (b.ContainsKey("enabled"))
@@ -43,21 +49,47 @@ namespace CamWall
                     SaveSettings();
                     Log("add-ons: starting add-ons with CamWall turned " + (on ? "on" : "off") + " in Settings");
                 }
+                // turned off: the list says nothing rather than what an earlier check found
+                if (!on) lock (LaunchLock) if (!LaunchBusy) LaunchReport = new List<Dictionary<string, object>>();
             }
-            if (LaunchAddons && (B(b, "check", false) || B(b, "enabled", false))) StartThread(delegate { RunAddonLaunch(0); }, "addon-launch");
+            if (LaunchAddons && (B(b, "check", false) || B(b, "enabled", false)))
+            {
+                int ticket = AskAddonLaunch();
+                var until = DateTime.UtcNow.AddSeconds(20);
+                while (DateTime.UtcNow < until)
+                {
+                    lock (LaunchLock) if (LaunchDone >= ticket) break;
+                    Thread.Sleep(250);
+                }
+            }
             return null;
         }
 
         static Dictionary<string, object> AddonLaunchInfo()
         {
+            var boot = BootStartInfo();   // CamWall.Boot.cs (runs sc.exe / systemctl: outside the lock)
             lock (LaunchLock)
-                return new Dictionary<string, object> { { "enabled", LaunchAddons }, { "running", LaunchRunning > 0 }, { "report", new List<Dictionary<string, object>>(LaunchReport) } };
+            {
+                var report = new List<Dictionary<string, object>>();
+                foreach (var r in LaunchReport) report.Add(new Dictionary<string, object>(r));
+                return new Dictionary<string, object> { { "enabled", LaunchAddons }, { "running", LaunchBusy || LaunchDone < LaunchAsked }, { "report", report },
+                                                        { "bootStart", boot } };
+            }
         }
 
         static void InitAddonLaunch()
         {
             // after the web server is up and the add-ons' own installers or scripts had a moment to start them
-            StartThread(delegate { RunAddonLaunch(5000); }, "addon-launch");
+            StartThread(delegate { Thread.Sleep(5000); if (Running) AskAddonLaunch(); }, "addon-launch");
+        }
+
+        // Ask for a check; returns its ticket (done when LaunchDone >= ticket).
+        static int AskAddonLaunch()
+        {
+            int ticket;
+            lock (LaunchLock) ticket = ++LaunchAsked;
+            StartThread(RunAddonLaunch, "addon-launch");
+            return ticket;
         }
 
         static bool HubIsService()
@@ -71,53 +103,93 @@ namespace CamWall
             catch { return false; }
         }
 
-        static void RunAddonLaunch(int delayMs)
+        static Dictionary<string, object> ReportLine(string kind, string action, string found, string result)
         {
-            if (Interlocked.Increment(ref LaunchRunning) > 1) { Interlocked.Decrement(ref LaunchRunning); return; }
+            return new Dictionary<string, object> { { "kind", kind }, { "product", AddonLaunch.Product(kind) }, { "found", found ?? "" },
+                                                    { "action", action }, { "result", result }, { "at", DateTime.UtcNow.ToString("o") } };
+        }
+
+        // the report fills in as the check goes: every add-on "checking..." first, then each line as it is known
+        static void SetReportLine(int index, Dictionary<string, object> line)
+        {
+            lock (LaunchLock)
+            {
+                var l = new List<Dictionary<string, object>>(LaunchReport);
+                if (index < l.Count) l[index] = line; else l.Add(line);
+                LaunchReport = l;
+            }
+        }
+
+        static void RunAddonLaunch()
+        {
+            lock (LaunchLock)
+            {
+                if (LaunchBusy) return;   // the check that runs goes round again for this request
+                LaunchBusy = true;
+            }
             try
             {
-                if (delayMs > 0) Thread.Sleep(delayMs);
-                if (!Running) return;
-                var os = new LaunchOs();
-                bool asService = HubIsService();
-                object ap; Cfg.TryGetValue("addonPrograms", out ap);
-                var report = new List<Dictionary<string, object>>();
-                foreach (var kind in AddonLaunch.Kinds)
+                while (true)
                 {
-                    string product = AddonLaunch.Product(kind);
-                    try
+                    int ticket;
+                    lock (LaunchLock)
                     {
-                        string elsewhere; List<int> localPorts;
-                        PairedWhere(kind, out elsewhere, out localPorts);
-                        var f = AddonLaunch.Gather(kind, LaunchAddons, ap as Dictionary<string, object>, AppDir, asService, elsewhere, localPorts, os);
-                        var d = AddonLaunch.Decide(f);
-                        string result, found = f.Install == null ? "" : f.Install.Describe();
-                        if (d.Action == LaunchAction.Skip)
-                        {
-                            result = "not started: " + d.Reason;
-                            Log("add-ons: " + product + ": " + result);
-                        }
-                        else
-                        {
-                            Log("add-ons: starting " + product + " (" + d.Reason + ")");
-                            string err = AddonLaunch.Start(d, f.Install, os);
-                            if (err != null) { result = "could not start it: " + err; Log("add-ons: " + product + ": " + result); }
-                            else result = WaitForAddon(kind, product, f, os);
-                        }
-                        report.Add(new Dictionary<string, object> { { "kind", kind }, { "product", product }, { "found", found },
-                                                                    { "action", d.Action == LaunchAction.Skip ? "skipped" : "started" }, { "result", result },
-                                                                    { "at", DateTime.UtcNow.ToString("o") } });
+                        ticket = LaunchAsked;
+                        var pending = new List<Dictionary<string, object>>();
+                        foreach (var kind in AddonLaunch.Kinds) pending.Add(ReportLine(kind, "checking", "", "checking..."));
+                        LaunchReport = pending;
                     }
-                    catch (Exception e)
+                    if (Running) CheckAddonsOnce();
+                    lock (LaunchLock)
                     {
-                        Log("add-ons: " + product + ": check failed: " + e.Message);
-                        report.Add(new Dictionary<string, object> { { "kind", kind }, { "product", product }, { "found", "" }, { "action", "error" },
-                                                                    { "result", "check failed: " + e.Message }, { "at", DateTime.UtcNow.ToString("o") } });
+                        LaunchDone = ticket;
+                        if (LaunchAsked == ticket || !Running) { LaunchBusy = false; LaunchDone = LaunchAsked; return; }
                     }
                 }
-                lock (LaunchLock) LaunchReport = report;
             }
-            finally { Interlocked.Decrement(ref LaunchRunning); }
+            catch (Exception e)
+            {
+                Log("add-ons: check failed: " + e.Message);
+                lock (LaunchLock) { LaunchBusy = false; LaunchDone = LaunchAsked; }
+            }
+        }
+
+        static void CheckAddonsOnce()
+        {
+            var os = new LaunchOs();
+            bool asService = HubIsService();
+            object ap; Cfg.TryGetValue("addonPrograms", out ap);
+            for (int k = 0; k < AddonLaunch.Kinds.Length; k++)
+            {
+                string kind = AddonLaunch.Kinds[k];
+                string product = AddonLaunch.Product(kind);
+                try
+                {
+                    string elsewhere; List<int> localPorts;
+                    PairedWhere(kind, out elsewhere, out localPorts);
+                    var f = AddonLaunch.Gather(kind, LaunchAddons, ap as Dictionary<string, object>, AppDir, asService, elsewhere, localPorts, os);
+                    var d = AddonLaunch.Decide(f);
+                    string result, found = f.Install == null ? "" : f.Install.Describe();
+                    if (d.Action == LaunchAction.Skip)
+                    {
+                        result = "not started: " + d.Reason;
+                        Log("add-ons: " + product + ": " + result);
+                        SetReportLine(k, ReportLine(kind, "skipped", found, result));
+                        continue;
+                    }
+                    Log("add-ons: starting " + product + " (" + d.Reason + ")");
+                    SetReportLine(k, ReportLine(kind, "starting", found, "starting it (" + d.Reason + ")..."));
+                    string err = AddonLaunch.Start(d, f.Install, os);
+                    if (err != null) { result = "could not start it: " + err; Log("add-ons: " + product + ": " + result); }
+                    else result = WaitForAddon(kind, product, f, os);
+                    SetReportLine(k, ReportLine(kind, "started", found, result));
+                }
+                catch (Exception e)
+                {
+                    Log("add-ons: " + product + ": check failed: " + e.Message);
+                    SetReportLine(k, ReportLine(kind, "error", "", "check failed: " + e.Message));
+                }
+            }
         }
 
         // After a start: wait up to 60 s for it to run (a process with its name, or an answer on one of its ports).
@@ -127,7 +199,9 @@ namespace CamWall
             PairedWhere(kind, out elsewhere, out localPorts);
             var ports = AddonLaunch.PortsToProbe(kind, localPorts, f.Install.Home);
             int pid = 0;
-            for (int i = 0; i < 30 && Running; i++)
+            // by the clock: on Windows each port where nothing listens takes the whole probe timeout
+            var until = DateTime.UtcNow.AddSeconds(60);
+            while (DateTime.UtcNow < until && Running)
             {
                 Thread.Sleep(2000);
                 int port = AddonLaunch.AnsweringPort(kind, ports, os);

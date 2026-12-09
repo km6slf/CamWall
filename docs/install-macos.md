@@ -22,6 +22,19 @@ The installer gives the program an ad-hoc signature, which Apple silicon require
 CamWall then runs in the background (launchd, as the hidden `_camwall` account) and starts with the Mac.
 Open http://localhost:8088/ and create the admin account in Settings > Users.
 
+On Windows and Linux CamWall no longer starts with the computer unless you turn that on; on a Mac it still does
+(launchd starts the daemons in `/Library/LaunchDaemons` at boot), and **Settings > Add-ons > Start when this
+computer starts** only explains this. To have CamWall (or an add-on: `org.camwall.nvr`, `org.camwall.ai`) not start
+with the Mac, and to undo that:
+
+```sh
+sudo launchctl disable system/org.camwall.camwall    # not at boot (it keeps running until stopped or restarted)
+sudo launchctl enable system/org.camwall.camwall     # at boot again; start it now with:
+sudo launchctl bootstrap system /Library/LaunchDaemons/org.camwall.camwall.plist
+```
+
+A disabled daemon can't be started (not even by CamWall's "Start add-ons with CamWall") until it is enabled again.
+
 From a terminal (e.g. over SSH):
 
 ```sh

@@ -49,6 +49,7 @@ namespace CamWall
                     case "restart": error = AdminRestart(); break;
                     case "time": error = AdminTimeSettings(b, out data); break;
                     case "addon-launch": error = AdminAddonLaunch(b); data = AddonLaunchInfo(); break;   // CamWall.Launch.cs
+                    case "boot-start": error = AdminBootStart(b, out data); break;   // CamWall.Boot.cs
                     case "time-confirm": error = AdminTimeConfirm(b, me); break;
                     case "clock-check": error = StartClockJob(b, false, out data); break;
                     case "clock-sync": error = StartClockJob(b, true, out data); break;

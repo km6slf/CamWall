@@ -16,9 +16,15 @@
 // container with host networking included), while the add-on answers /api/status on 127.0.0.1 at one of its ports,
 // or while its service is running or starting. The add-ons also refuse to run twice on one data folder.
 //
+// CamWall in a container (/.dockerenv, /run/.containerenv) can't see or start the add-ons on the host: when none is
+// found inside the container it says so (or that the add-on already answers on its port), not "not installed".
+//
 // How it is started:
-//   a service      the service is started (sc.exe start / sudo -n systemctl start). A disabled service is left alone:
-//                  someone turned it off. launchd daemons need root, so CamWall only says how to start one.
+//   a service      the service is started (sc.exe start / sudo -n systemctl start). Services don't start with the
+//                  computer by default, so a Manual (demand) Windows service and a systemd unit that
+//                  isn't enabled are started like any other. Only a service turned off on purpose is left alone: a
+//                  Windows service set to Disabled, a masked systemd unit. launchd daemons need root, so CamWall only
+//                  says how to start one.
 //   a program      started detached, as if started by hand: its own folder as the working folder, "--home <dir>"
 //                  only when configured. On Windows it gets its own minimized console window (close it to stop the
 //                  add-on); on Linux and macOS it runs in its own session (setsid, else nohup), output discarded
@@ -47,7 +53,7 @@ namespace CamWall
         public string Program;          // the program file, when known
         public string Home;             // --home to pass to a program (null: the add-on chooses, as when started by hand)
         public string State = "";       // services: "running", "starting", "stopping", "stopped" or "" (unknown)
-        public bool Disabled;           // services: disabled (Windows start type, systemd unit file state, masked)
+        public bool Disabled;           // services: turned off on purpose (Windows start type Disabled, systemd unit masked)
         public string Source = "";      // how it was found ("config.json addonPrograms", "next to CamWall"...)
 
         public string Describe()
@@ -72,6 +78,7 @@ namespace CamWall
         public int AnswersOnPort;        // it answers /api/status on 127.0.0.1 at this port, else 0
         public bool HubIsService;        // CamWall runs as a Windows service, systemd unit or launchd daemon
         public string PairedElsewhere;   // the host of a paired add-on of this kind on another computer, when none is paired here
+        public bool InContainer;         // CamWall runs in a container (Docker, Podman)
     }
 
     public enum LaunchAction { Skip, StartService, StartProgram }
@@ -96,6 +103,7 @@ namespace CamWall
         // body of http://127.0.0.1:<port><path>, or null when nothing answers
         public Func<int, string, string> Probe = Ports.Probe;
         public bool IsRoot = !OperatingSystem.IsWindows() && Environment.UserName == "root";
+        public bool InContainer = HostClock.InContainer();
 
         public bool Windows { get { return Platform == "windows"; } }
 
@@ -159,7 +167,13 @@ namespace CamWall
         {
             string product = Product(f.Kind);
             if (!f.Enabled) return Skip("starting add-ons with CamWall is turned off (Settings > Add-ons)");
-            if (f.Install == null) return Skip("not installed on this computer");
+            if (f.Install == null)
+            {
+                if (f.AnswersOnPort > 0) return Skip("already running (it answers on port " + f.AnswersOnPort + ")");
+                if (f.InContainer)
+                    return Skip("CamWall runs in a container, and add-ons are not started from inside a container; start them on the host (their service or program) or in their own containers");
+                return Skip("not installed on this computer");
+            }
             if (f.PairedElsewhere != null)
                 return Skip("CamWall is paired with the " + product + " at " + f.PairedElsewhere + ", on another computer, so the copy here (" + f.Install.Describe() + ") is left alone");
             if (f.RunningPid > 0) return Skip("already running (process " + f.RunningPid + ")");
@@ -171,7 +185,10 @@ namespace CamWall
                 case AddonInstallType.Systemd:
                     if (i.State == "running" || i.State == "starting") return Skip("its " + i.Describe() + " is already " + i.State);
                     if (i.State == "stopping") return Skip("its " + i.Describe() + " is stopping; it is left alone");
-                    if (i.Disabled) return Skip("its " + i.Describe() + " is disabled, so it was turned off on purpose; enable it to have it start");
+                    if (i.Disabled)
+                        return Skip(i.Type == AddonInstallType.WindowsService
+                            ? "its " + i.Describe() + " is set to Disabled, so it was turned off on purpose; set its startup type to Manual or Automatic (Services, services.msc) to have it start"
+                            : "its " + i.Describe() + " is masked, so it was turned off on purpose; run 'sudo systemctl unmask " + i.Service + "' to have it start");
                     return new LaunchDecision(LaunchAction.StartService, "its " + i.Describe() + " is " + (i.State.Length > 0 ? i.State : "not running"));
                 case AddonInstallType.Launchd:
                     return Skip("its " + i.Describe() + " is not running, and only root can start it: " + LaunchdHint(i.Service));
@@ -269,7 +286,8 @@ namespace CamWall
             var u = new AddonInstall { Kind = kind, Type = AddonInstallType.Systemd, Service = name, Source = "service" };
             u.State = SystemdState(Get(props, "ActiveState"));
             string ufs = Get(props, "UnitFileState");
-            u.Disabled = load == "masked" || ufs == "disabled" || ufs == "masked" || ufs == "masked-runtime";
+            // not enabled (doesn't start at boot) is the default and is started; only a masked unit is off on purpose
+            u.Disabled = load == "masked" || ufs == "masked" || ufs == "masked-runtime";
             var m = Regex.Match(Get(props, "ExecStart"), @"path=([^ ;]+)");
             if (m.Success) u.Program = m.Groups[1].Value;
             return u;
@@ -398,10 +416,23 @@ namespace CamWall
         public static LaunchFacts Gather(string kind, bool enabled, Dictionary<string, object> configured, string hubAppDir, bool hubIsService,
                                          string pairedElsewhere, IEnumerable<int> extraPorts, LaunchOs os)
         {
-            var f = new LaunchFacts { Kind = kind, Enabled = enabled, HubIsService = hubIsService, PairedElsewhere = pairedElsewhere };
+            var f = new LaunchFacts { Kind = kind, Enabled = enabled, HubIsService = hubIsService, PairedElsewhere = pairedElsewhere, InContainer = os.InContainer };
             if (!enabled) return f;
             f.Install = Find(kind, configured, hubAppDir, os);
-            if (f.Install == null) return f;
+            if (f.Install == null)
+            {
+                // not found here, but it may run anyway (on the host of CamWall's container, or a copy CamWall can't
+                // find): the ports of paired copies here and its usual port only (on Windows a port where nothing
+                // listens takes the whole probe timeout, so not every fallback)
+                if (pairedElsewhere == null)
+                {
+                    var ports = new List<int>();
+                    if (extraPorts != null) ports.AddRange(extraPorts);
+                    ports.Add(Ports.Usual(kind)[0]);
+                    f.AnswersOnPort = AnsweringPort(kind, ports, os);
+                }
+                return f;
+            }
             f.RunningPid = os.RunningPid(ProgramBase(kind));
             if (f.RunningPid == 0 && pairedElsewhere == null) f.AnswersOnPort = AnsweringPort(kind, PortsToProbe(kind, extraPorts, f.Install.Home), os);
             return f;
@@ -423,7 +454,7 @@ namespace CamWall
                 var r = os.Run(ScExe(), new[] { "start", i.Service });
                 if (r.Item1 == 0 || r.Item1 == 1056) return null;   // 1056: already running
                 if (r.Item1 == 5)
-                    return "Windows refused to start the service (access denied): this account may not start it. It starts with Windows, and an administrator can start it in Services (services.msc). The CamWall service may start it once the add-on was installed by version 2.2 or later (install it again to update an older one)";
+                    return "Windows refused to start the service (access denied): this account may not start it. An administrator can start it in Services (services.msc). The CamWall service may start it once the add-on was installed by version 2.2 or later (install it again to update an older one)";
                 return "sc.exe start " + i.Service + " failed (code " + r.Item1 + "): " + Squash(r.Item2);
             }
             if (i.Type == AddonInstallType.Systemd)

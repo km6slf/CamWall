@@ -3,7 +3,8 @@
 // A fake operating system (files, commands, processes and answers on ports, all made up) goes through the real
 // detection, decision and start code: which install is found (config.json, service, a copy next to CamWall), the
 // "never a second copy" checks, services versus programs, a CamWall service versus a CamWall program, add-ons paired on
-// another computer, and the parsers for sc.exe and systemctl output. Nothing is started for real. Prints a table and
+// another computer, CamWall in a container, "start when this computer starts" (BootStart.cs), and the parsers for
+// sc.exe and systemctl output. Nothing is started or changed for real. Prints a table and
 // returns the number of failures as the exit code.
 using System;
 using System.Collections.Generic;
@@ -35,11 +36,11 @@ namespace CamWall
             public readonly Dictionary<int, string> PortAnswers = new Dictionary<int, string>();
             public readonly List<int> Probed = new List<int>();
 
-            public LaunchOs Make(string platform, bool root = false)
+            public LaunchOs Make(string platform, bool root = false, bool container = false)
             {
                 return new LaunchOs
                 {
-                    Platform = platform, IsRoot = root,
+                    Platform = platform, IsRoot = root, InContainer = container,
                     FileExists = f => Files.Contains(f),
                     DirExists = d => Dirs.Contains(d),
                     Run = (file, args) =>
@@ -81,6 +82,7 @@ namespace CamWall
             RunFind();
             RunGather();
             RunStart();
+            RunBootStart();
             int w0 = 0, w1 = 0, w2 = 0, w3 = 0;
             foreach (var r in rows) { w0 = Math.Max(w0, r[0].Length); w1 = Math.Max(w1, r[1].Length); w2 = Math.Max(w2, r[2].Length); w3 = Math.Max(w3, Math.Min(90, r[3].Length)); }
             Console.WriteLine("| " + "Area".PadRight(w0) + " | " + "Scenario".PadRight(w1) + " | " + "Expected".PadRight(w2) + " | " + "Got".PadRight(w3) + " | Result |");
@@ -117,9 +119,13 @@ namespace CamWall
             Has(A, "Windows service running", "Skip: its Windows service CamWallNVR is already running", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.WindowsService, "running") }));
             Has(A, "Windows service starting", "Skip: its Windows service CamWallNVR is already starting", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.WindowsService, "starting") }));
             Has(A, "Windows service stopping", "Skip: its Windows service CamWallNVR is stopping", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.WindowsService, "stopping") }));
-            Has(A, "Windows service disabled", "Skip: its Windows service CamWallNVR is disabled", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.WindowsService, "stopped", true) }));
+            Has(A, "Windows service set to Disabled", "Skip: its Windows service CamWallNVR is set to Disabled, so it was turned off on purpose", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.WindowsService, "stopped", true) }));
             Has(A, "systemd unit failed", "StartService: its systemd unit camwall-nvr.service is stopped", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.Systemd, "stopped") }));
-            Has(A, "systemd unit disabled", "Skip: its systemd unit camwall-nvr.service is disabled", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.Systemd, "stopped", true) }));
+            Has(A, "systemd unit masked", "Skip: its systemd unit camwall-nvr.service is masked, so it was turned off on purpose", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.Systemd, "stopped", true) }));
+            Has(A, "in a container, nothing found", "Skip: CamWall runs in a container, and add-ons are not started from inside a container", Act(new LaunchFacts { Kind = "nvr", InContainer = true }));
+            Has(A, "not found, but answers on its port", "Skip: already running (it answers on port 8089)", Act(new LaunchFacts { Kind = "nvr", AnswersOnPort = 8089 }));
+            Has(A, "container, answers on its port", "Skip: already running (it answers on port 8090)", Act(new LaunchFacts { Kind = "ai", InContainer = true, AnswersOnPort = 8090 }));
+            Has(A, "container, a configured copy inside it", "StartProgram", Act(new LaunchFacts { Kind = "nvr", InContainer = true, Install = Prog() }));
             Has(A, "systemd state unknown", "StartService: its systemd unit camwall-nvr.service is not running", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.Systemd, "") }));
             Has(A, "launchd daemon not running", "sudo launchctl bootstrap system /Library/LaunchDaemons/org.camwall.nvr.plist", Act(new LaunchFacts { Kind = "nvr", Install = Svc(AddonInstallType.Launchd, "") }));
             Has(A, "program, CamWall a program", "StartProgram: found program /apps/nvr/CamWallNVR", Act(new LaunchFacts { Kind = "nvr", Install = Prog() }));
@@ -162,6 +168,14 @@ namespace CamWall
             var i = AddonLaunch.Find("nvr", null, @"C:\Program Files\CamWall", w.Make("windows"));
             Same(A, "Windows NVR service", "WindowsService CamWallNVR stopped disabled=False", i == null ? null : i.Type + " " + i.Service + " " + i.State + " disabled=" + i.Disabled);
             Same(A, "Windows NVR service program", @"C:\Program Files\CamWall NVR\CamWallNVR.exe", i == null ? null : i.Program);
+            var wm = new FakeOs();
+            wm.Commands["sc.exe qc CamWallNVR"] = Tuple.Create(0, ScQcNvr.Replace("2   AUTO_START  (DELAYED)", "3   DEMAND_START"));
+            wm.Commands["sc.exe query CamWallNVR"] = Tuple.Create(0, ScQuery(1, "STOPPED"));
+            i = AddonLaunch.Find("nvr", null, @"C:\Program Files\CamWall", wm.Make("windows"));
+            Same(A, "Windows Manual (demand) service: startable", "StartService disabled=False", i == null ? null : AddonLaunch.Decide(new LaunchFacts { Kind = "nvr", Install = i }).Action + " disabled=" + i.Disabled);
+            wm.Commands["sc.exe qc CamWallNVR"] = Tuple.Create(0, ScQcNvr.Replace("2   AUTO_START  (DELAYED)", "4   DISABLED"));
+            i = AddonLaunch.Find("nvr", null, @"C:\Program Files\CamWall", wm.Make("windows"));
+            Same(A, "Windows Disabled service: left alone", "Skip disabled=True", i == null ? null : AddonLaunch.Decide(new LaunchFacts { Kind = "nvr", Install = i }).Action + " disabled=" + i.Disabled);
             var none = AddonLaunch.Find("ai", null, @"C:\Program Files\CamWall", w.Make("windows"));
             Check(A, "Windows AI: no service, no copy", "null", none == null ? "null" : none.Describe(), none == null);
 
@@ -178,6 +192,9 @@ namespace CamWall
             l.Commands["systemctl show camwall-nvr.service --property=LoadState,ActiveState,UnitFileState,ExecStart"] = Tuple.Create(0, SystemdShow("masked", "inactive", "masked"));
             i = AddonLaunch.Find("nvr", null, "/opt/camwall", l.Make("linux"));
             Same(A, "Linux NVR unit masked", "disabled=True", i == null ? null : "disabled=" + i.Disabled);
+            l.Commands["systemctl show camwall-nvr.service --property=LoadState,ActiveState,UnitFileState,ExecStart"] = Tuple.Create(0, SystemdShow("loaded", "inactive", "disabled"));
+            i = AddonLaunch.Find("nvr", null, "/opt/camwall", l.Make("linux"));
+            Same(A, "Linux unit not enabled (the default): startable", "StartService disabled=False", i == null ? null : AddonLaunch.Decide(new LaunchFacts { Kind = "nvr", Install = i }).Action + " disabled=" + i.Disabled);
             var n = new FakeOs();
             var ns = AddonLaunch.Find("nvr", null, "/opt/camwall", n.Make("linux"));
             Check(A, "Linux without systemd", "null", ns == null ? "null" : ns.Describe(), ns == null);
@@ -254,7 +271,62 @@ namespace CamWall
             f = AddonLaunch.Gather("nvr", true, null, hub, false, "192.168.1.30", null, h.Make("windows"));
             Has(A, "paired elsewhere: left alone", "on another computer", AddonLaunch.Decide(f).Reason);
             Check(A, "paired elsewhere: no probing", "0 probes", h.Probed.Count + " probes", h.Probed.Count == 0);
+
+            // CamWall in a container with host networking, the add-ons as .deb services on the host (B60 2.2.1, R3)
+            var k = new FakeOs(); k.PortAnswers[8089] = NvrStatus;
+            f = AddonLaunch.Gather("nvr", true, null, "/opt/camwall", false, null, null, k.Make("linux", false, true));
+            Has(A, "container, NVR on the host answers", "already running (it answers on port 8089)", AddonLaunch.Decide(f).Reason);
+            var k2 = new FakeOs();
+            f = AddonLaunch.Gather("ai", true, null, "/opt/camwall", false, null, null, k2.Make("linux", false, true));
+            Has(A, "container, nothing answers", "not started from inside a container", AddonLaunch.Decide(f).Reason);
+            var k3 = new FakeOs(); k3.PortAnswers[18089] = NvrStatus;
+            f = AddonLaunch.Gather("nvr", true, null, "/opt/camwall", false, null, new[] { 18089 }, k3.Make("linux"));
+            Has(A, "not found here, a paired copy here answers", "already running (it answers on port 18089)", AddonLaunch.Decide(f).Reason);
+            var k4 = new FakeOs();
+            f = AddonLaunch.Gather("nvr", true, null, "/opt/camwall", false, null, null, k4.Make("linux"));
+            Has(A, "not found, nothing answers", "not installed on this computer", AddonLaunch.Decide(f).Reason);
+            Same(A, "not found: only the usual port probed", "8089", string.Join(",", k4.Probed));
         }
+
+        static void RunBootStart()
+        {
+            const string A = "boot start";
+            var w = new FakeOs();
+            Has(A, "portable copy: not offered", "runs as a program here", BootStart.Unavailable(w.Make("windows"), false));
+            Has(A, "container: not offered", "restart policy", BootStart.Unavailable(w.Make("linux", false, true), true));
+            Has(A, "macOS: not offered", "launchctl disable system/org.camwall.camwall", BootStart.Unavailable(w.Make("macos"), true));
+            Same(A, "Windows service: offered", "null", BootStart.Unavailable(w.Make("windows"), true) ?? "null");
+
+            w.Commands["sc.exe qc CamWall"] = Tuple.Create(0, ScQcNvr.Replace("CamWallNVR", "CamWall").Replace("2   AUTO_START  (DELAYED)", "3   DEMAND_START"));
+            w.Commands["sc.exe qc CamWallNVR"] = Tuple.Create(0, ScQcNvr);
+            w.Commands["sc.exe qc CamWallAi"] = Tuple.Create(0, ScQcNvr.Replace("2   AUTO_START  (DELAYED)", "4   DISABLED"));
+            var list = BootStart.List(w.Make("windows"));
+            Func<BootEntry, string> show = e => e.Kind + ":" + e.Service + ":" + e.State + (e.CanChange ? "" : "(fixed)");
+            var shown = new List<string>(); foreach (var e in list) shown.Add(show(e));
+            Same(A, "Windows: Manual / delayed auto / Disabled", "camwall:CamWall:off|nvr:CamWallNVR:on|ai:CamWallAi:disabled(fixed)", string.Join("|", shown));
+            Same(A, "Windows request", "{id=x, service=CamWall, start=auto}",
+                 "{" + string.Join(", ", new List<string>(Pairs(BootStart.WindowsRequest("x", list[0], true)))) + "}");
+            w.Commands["sc.exe qc CamWallAi"] = Tuple.Create(1060, "");
+            Same(A, "Windows: add-on not installed is left out", "2", BootStart.List(w.Make("windows")).Count.ToString());
+
+            var l = new FakeOs(); l.Files.Add("/usr/bin/systemctl");
+            l.Commands["systemctl show camwall.service --property=LoadState,UnitFileState"] = Tuple.Create(0, "LoadState=loaded\nUnitFileState=disabled\n");
+            l.Commands["systemctl show camwall-nvr.service --property=LoadState,UnitFileState"] = Tuple.Create(0, "LoadState=loaded\nUnitFileState=enabled\n");
+            l.Commands["systemctl show camwall-ai.service --property=LoadState,UnitFileState"] = Tuple.Create(0, "LoadState=masked\nUnitFileState=masked\n");
+            shown.Clear(); foreach (var e in BootStart.List(l.Make("linux"))) shown.Add(show(e));
+            Same(A, "Linux: disabled / enabled / masked", "camwall:camwall.service:off|nvr:camwall-nvr.service:on|ai:camwall-ai.service:masked(fixed)", string.Join("|", shown));
+            l.Commands["systemctl show camwall-ai.service --property=LoadState,UnitFileState"] = Tuple.Create(0, "LoadState=not-found\nUnitFileState=\n");
+            Same(A, "Linux: add-on not installed is left out", "2", BootStart.List(l.Make("linux")).Count.ToString());
+            var hub = BootStart.Query("camwall", l.Make("linux"));
+            l.Commands["sudo -n /usr/bin/systemctl enable camwall.service"] = Tuple.Create(0, "Created symlink");
+            Same(A, "Linux: enable through sudo -n (the sudoers command exactly)", "null", BootStart.SetLinux(hub, true, l.Make("linux")) ?? "null");
+            Same(A, "Linux: the command run", "sudo -n /usr/bin/systemctl enable camwall.service", l.Ran[l.Ran.Count - 1]);
+            Has(A, "Linux: sudo refused explained", "sudo systemctl disable camwall.service", BootStart.SetLinux(hub, false, l.Make("linux")));
+            l.Commands["systemctl disable camwall.service"] = Tuple.Create(0, "Removed");
+            Same(A, "Linux as root: systemctl itself", "null", BootStart.SetLinux(hub, false, l.Make("linux", true)) ?? "null");
+        }
+
+        static IEnumerable<string> Pairs(Dictionary<string, object> d) { foreach (var kv in d) yield return kv.Key + "=" + kv.Value; }
 
         static void RunStart()
         {

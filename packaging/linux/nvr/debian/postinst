@@ -11,24 +11,28 @@ if [ "$1" = "configure" ]; then
   chown camwall-nvr:camwall-nvr /var/lib/camwall-nvr /var/lib/camwall-nvr/config.json
   chmod 750 /var/lib/camwall-nvr
   if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow 8089/tcp comment "CamWall NVR" >/dev/null || true; fi
-  # Enable only on a first install (or after a remove, see prerm). On an upgrade keep the admin's choice: start it
-  # again only if it is enabled (prerm stopped it), like deb-systemd-helper does.
+  # Starting with the computer is off by default: the unit is not enabled. CamWall starts it when
+  # CamWall starts (Settings > Add-ons), and "Start when this computer starts" there or 'sudo systemctl enable
+  # camwall-nvr' makes it start at boot. A first install (or one after a remove, see prerm) starts it now without
+  # enabling it. An upgrade keeps the admin's choice: enabled stays enabled, and it is started again if it is enabled or
+  # was running before the upgrade (prerm stopped it and noted that in /run).
   first=""
   started=""
+  wasrunning=""
   if [ -z "$2" ] || [ -e /var/lib/camwall-nvr/.removed ]; then first=1; fi
   rm -f /var/lib/camwall-nvr/.removed
+  [ -e /run/camwall-nvr.upgrade-running ] && wasrunning=1
+  rm -f /run/camwall-nvr.upgrade-running
   stamp=$(mktemp)
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    if [ -n "$first" ]; then
-      systemctl enable camwall-nvr >/dev/null
-      systemctl restart camwall-nvr
-      started=1
-    elif systemctl is-enabled --quiet camwall-nvr 2>/dev/null; then
-      systemctl restart camwall-nvr
-      started=1
+    if [ -n "$first" ] || [ -n "$wasrunning" ] || systemctl is-enabled --quiet camwall-nvr 2>/dev/null; then
+      if systemctl restart camwall-nvr; then started=1; else echo "camwall-nvr could not be started ('systemctl status camwall-nvr' says why)."; fi
     else
-      echo "camwall-nvr is disabled, so it was left stopped ('sudo systemctl enable --now camwall-nvr' starts it)."
+      echo "camwall-nvr was not running before the upgrade, so it was left stopped ('sudo systemctl start camwall-nvr' starts it)."
+    fi
+    if ! systemctl is-enabled --quiet camwall-nvr 2>/dev/null; then
+      echo "CamWall NVR doesn't start when this computer starts (CamWall starts it when CamWall starts). To have it start at boot: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall-nvr'."
     fi
   fi
   port=$(cat "/var/lib/camwall-nvr/config.json" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"port":[0-9]*' | head -1 | cut -d: -f2)

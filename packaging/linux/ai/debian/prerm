@@ -1,10 +1,12 @@
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then
+  # an upgrade: postinst starts it again if it was running (whether or not it starts with the computer)
+  if [ "$1" = "upgrade" ] && systemctl is-active --quiet camwall-ai 2>/dev/null; then touch /run/camwall-ai.upgrade-running || true; fi
   systemctl stop camwall-ai >/dev/null 2>&1 || true
   if [ "$1" = "remove" ]; then
     systemctl disable camwall-ai >/dev/null 2>&1 || true
-    # the next install counts as a first install again (postinst enables the service)
+    # the next install counts as a first install again (postinst starts the service)
     [ -d /var/lib/camwall-ai ] && touch /var/lib/camwall-ai/.removed || true
     if command -v ufw >/dev/null; then ufw delete allow 8090/tcp >/dev/null 2>&1 || true; fi
   fi
