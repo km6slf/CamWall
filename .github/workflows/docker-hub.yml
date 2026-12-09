@@ -1,0 +1,132 @@
+# Publishes the container images of a GitHub release to Docker Hub: km6slf/camwall, km6slf/camwall-nvr and
+# km6slf/camwall-ai, for linux/amd64 and linux/arm64. The images are built from the release Dockerfiles in
+# packaging/docker, which download that release's tarballs and check them against its SHA256SUMS.txt, so the images
+# hold exactly the released programs.
+# Runs when a release is published, or by hand (Actions > Docker Hub > Run workflow) for an existing release.
+# Needs the repository secret DOCKERHUB_TOKEN: a Docker Hub access token with Read & Write access for km6slf.
+name: Docker Hub
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v2.2.2"
+        required: true
+      latest:
+        description: "Also tag the images 'latest'"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  HUB_USER: km6slf
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+      nvr: ${{ steps.v.outputs.nvr }}
+      ai: ${{ steps.v.outputs.ai }}
+      latest: ${{ steps.v.outputs.latest }}
+    steps:
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          LATEST_INPUT: ${{ inputs.latest }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -eu
+          # The release's assets may still be uploading when it is published: wait for the three Linux tarballs.
+          for i in $(seq 1 40); do
+            names=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+            core=$(echo "$names" | sed -n 's/^camwall-\([0-9][0-9.]*\)-linux-x64\.tar\.gz$/\1/p')
+            nvr=$(echo "$names" | sed -n 's/^camwall-nvr-\([0-9][0-9.]*\)-linux-x64\.tar\.gz$/\1/p')
+            ai=$(echo "$names" | sed -n 's/^camwall-ai-\([0-9][0-9.]*\)-linux-x64\.tar\.gz$/\1/p')
+            sums=$(echo "$names" | grep -c '^SHA256SUMS.txt$' || true)
+            if [ -n "$core" ] && [ -n "$nvr" ] && [ -n "$ai" ] && [ "$sums" = 1 ]; then break; fi
+            echo "waiting for the release's tarballs ($i)"; sleep 30
+          done
+          [ -n "$core" ] && [ -n "$nvr" ] && [ -n "$ai" ] || { echo "release $TAG has no Linux tarballs"; exit 1; }
+          if [ "${{ github.event_name }}" = "release" ]; then
+            latest=$([ "$PRERELEASE" = "true" ] && echo false || echo true)
+          else
+            latest=$LATEST_INPUT
+          fi
+          echo "tag=$TAG release=${TAG#v} camwall=$core nvr=$nvr ai=$ai latest=$latest"
+          { echo "tag=$TAG"; echo "release=${TAG#v}"; echo "nvr=$nvr"; echo "ai=$ai"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: versions
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: camwall
+            file: Dockerfile
+            title: "CamWall: a web camera wall for AREDN mesh networks"
+          - name: camwall-nvr
+            file: Dockerfile.nvr
+            title: "CamWall NVR: recording add-on for CamWall"
+          - name: camwall-ai
+            file: Dockerfile.ai
+            title: "CamWall AI: analysis add-on for CamWall"
+    steps:
+      # The Dockerfiles of the branch the workflow runs from (main): they take the release and versions as build
+      # arguments, so they work for any release that has a SHA256SUMS.txt.
+      - uses: actions/checkout@v4
+      - name: Versions and tags
+        id: t
+        run: |
+          set -eu
+          rel="${{ needs.versions.outputs.release }}"
+          case "${{ matrix.name }}" in
+            camwall)     ver="$rel"; args="VERSION=$rel"; minor="${rel%.*}" ;;
+            camwall-nvr) ver="${{ needs.versions.outputs.nvr }}"; args="RELEASE=$rel VERSION=$ver"; minor="" ;;
+            camwall-ai)  ver="${{ needs.versions.outputs.ai }}"; args="RELEASE=$rel VERSION=$ver"; minor="" ;;
+          esac
+          img="$HUB_USER/${{ matrix.name }}"
+          tags="$img:$ver"
+          [ -n "$minor" ] && tags="$tags,$img:$minor"
+          [ "${{ needs.versions.outputs.latest }}" = "true" ] && tags="$tags,$img:latest"
+          echo "tags=$tags"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          { echo "args<<EOF"; for a in $args; do echo "$a"; done; echo "EOF"; } >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ env.HUB_USER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: packaging/docker
+          file: packaging/docker/${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          build-args: ${{ steps.t.outputs.args }}
+          tags: ${{ steps.t.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.name }}
+            org.opencontainers.image.description=${{ matrix.title }}
+            org.opencontainers.image.version=${{ steps.t.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=GPL-3.0-only
+          push: true
+      # The Docker Hub page's description, from packaging/docker/DOCKERHUB.md. Changing it needs a token that may
+      # administer the repository; if this token can't, the images are still published.
+      - uses: peter-evans/dockerhub-description@v4
+        continue-on-error: true
+        with:
+          username: ${{ env.HUB_USER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.HUB_USER }}/${{ matrix.name }}
+          short-description: ${{ matrix.title }}
+          readme-filepath: packaging/docker/DOCKERHUB.md
