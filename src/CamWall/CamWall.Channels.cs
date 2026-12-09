@@ -31,26 +31,51 @@ namespace CamWall
             if (sources.Count > 1) Note(log, "This device has " + sources.Count + " channels (separate cameras); each can be added as its own camera.");
         }
 
-        // An empty slot of a hub or NVR (no camera on that channel): its profiles have no video size (the Reolink hub
-        // lists them as JPEG without a resolution) and no working snapshot. Such channels are left out.
+        // An empty slot of a hub or NVR (no camera on that channel). Such channels are left out.
         static void DropEmptyChannels(Camera c, Action<string> log)
         {
-            var sources = SourcesOf(c.Streams);
-            var empty = new List<string>();
-            foreach (var src in sources)
+            foreach (var kv in EmptyChannels(c.Streams))
             {
-                bool picture = false;
-                foreach (var s in c.Streams)
-                    if (s.Source == src && ((s.Width > 0 && s.Height > 0 && s.Encoding != null) || s.Snapshot != null || s.Mjpeg != null)) picture = true;
-                if (!picture) empty.Add(src);
-            }
-            if (empty.Count == 0 || empty.Count == sources.Count) return;   // keep everything rather than nothing
-            foreach (var src in empty)
-            {
-                c.Streams.RemoveAll(s => s.Source == src);
-                Note(log, "Video source '" + src + "' has no camera (no video size and no working snapshot); left out.");
+                c.Streams.RemoveAll(s => s.Source == kv.Key);
+                Note(log, "Video source '" + kv.Key + "' has no camera (" + kv.Value + "); left out.");
             }
         }
+
+        // The empty slots among a device's video sources, with the reason for each. A slot is empty when
+        //  - its profiles have no video size and no working snapshot (the Reolink hub may list them as JPEG without a
+        //    resolution), or
+        //  - on a device with several video sources, its profiles are all JPEG (no H.264, H.265 or other video
+        //    encoder) while another channel has real video: the Reolink Home Hub lists an empty slot as JPEG 896x512 and
+        //    answers its snapshot with a placeholder picture.
+        // A single camera, or a device whose channels are all JPEG, is never cut down: everything is kept rather than
+        // nothing.
+        static List<KeyValuePair<string, string>> EmptyChannels(List<StreamInfo> streams)
+        {
+            var sources = SourcesOf(streams);
+            var empty = new List<KeyValuePair<string, string>>();
+            if (sources.Count < 2) return empty;
+            bool anyVideo = false;
+            foreach (var s in streams) if (s.Source != null && IsVideoCodec(s.Encoding)) anyVideo = true;
+            foreach (var src in sources)
+            {
+                bool picture = false, video = false;
+                foreach (var s in streams)
+                {
+                    if (s.Source != src) continue;
+                    if ((s.Width > 0 && s.Height > 0 && s.Encoding != null) || s.Snapshot != null || s.Mjpeg != null) picture = true;
+                    if (IsVideoCodec(s.Encoding)) video = true;
+                }
+                if (!picture) empty.Add(new KeyValuePair<string, string>(src, "no video size and no working snapshot"));
+                else if (anyVideo && !video)
+                    empty.Add(new KeyValuePair<string, string>(src, "its streams are JPEG pictures only, with no H.264 or H.265 video, while the " +
+                                                                    "device's other channels have video: an empty slot, its snapshot is a placeholder"));
+            }
+            if (empty.Count == sources.Count) empty.Clear();   // keep everything rather than nothing
+            return empty;
+        }
+
+        // A video encoder (H.264, H.265, MPEG4, AV1...), not still JPEG pictures.
+        static bool IsVideoCodec(string encoding) { return !string.IsNullOrEmpty(encoding) && encoding != "JPEG"; }
 
         static string ChannelPtzToken(Camera dev, string source)
         {
@@ -243,8 +268,9 @@ namespace CamWall
         }
 
         // ------------------------------------------------------------ the clock of a multi-channel device
-        // Channels share one clock: it is read and set once per device (by its ONVIF address), and the reading is shared.
-        static string DeviceKey(Camera c) { return c.DeviceUrl == null ? null : c.DeviceUrl.ToLowerInvariant(); }
+        // Channels share one clock: it is read and set once per device (by its ONVIF address, host:port, the same grouping
+        // as the main-stream limit), and the reading is shared.
+        static string DeviceKey(Camera c) { return c.DeviceUrl == null ? null : MainDeviceKey(c); }
 
         static List<Camera> ClockSiblings(Camera c)
         {
@@ -294,7 +320,7 @@ namespace CamWall
                 lock (x.Lock)
                 {
                     x.ClockKnown = known; x.ClockOffsetMs = off; x.ClockMethod = method; x.ClockTz = tz; x.ClockMode = mode;
-                    x.ClockNote = note; x.ClockSyncedUtc = synced; x.ClockWaitingForHost = waiting;
+                    x.ClockNote = note; x.ClockSyncedUtc = synced; x.ClockWaitingForHost = waiting; x.ClockReadOn = c.Name;
                 }
                 x.ClockCheckedUtc = c.ClockCheckedUtc;
                 x.ClockDue = false;

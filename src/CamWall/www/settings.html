@@ -550,7 +550,9 @@ function renderCameras() {
           '<input name="mainLimit" type="number" min="0" max="16" step="1" style="width:70px" value="' + (c.mainLimit >= 0 ? c.mainLimit : '') + '" placeholder="' + (c.mainLimitDefault || 0) + '"></label>' +
         '<div class="muted" style="width:100%;font-size:12px">' + esc('Now: ' + (c.mainLimitNow ? c.mainLimitNow : 'no limit') + (c.mainLimit >= 0 ? '' : ' (default)') +
           (c.deviceCameras && c.deviceCameras.length ? '. One setting for the whole device, saved on all its cameras (also ' + c.deviceCameras.join(', ') + ')' : '') +
-          '. Empty: the default, 1 for a channel of a hub or NVR, no limit for a single camera; 0: no limit. Views past it show the sub stream.') + '</div>' +
+          '. Empty: the default, 1 for a channel of a hub or NVR, no limit for a single camera; 0: no limit. Views past it show the sub stream. ' +
+          'Raising it lets CamWall take more of the device\'s capacity, which can slow other programs that read the same hub or NVR ' +
+          '(Frigate, another NVR); raise it only if nothing else reads the device\'s main streams.') + '</div>' +
         (S.aiPaired ? '<label class="check"><input type="checkbox" name="overlays"' + (c.overlays ? ' checked' : '') + '> Allow CamWall AI overlays on this camera</label>' +
           '<label title="Overlays are timed from the picture\'s own time and should line up without this. If boxes trail moving people, try -100 to -300; if they lead, a positive value.">Overlay timing trim (ms) ' +
           '<input name="overlayDelayMs" type="number" min="-2000" max="2000" step="50" style="width:90px" value="' + (c.overlayDelayMs || 0) + '"></label>' : '') +
@@ -1201,17 +1203,22 @@ function clockCell(c) {
   if (k.keeper === 'nvr') {
     if (!k.known) return '<span class="clock unk" title="' + esc(k.note || '') + '">' + (k.note && k.note !== 'no reading from the NVR yet' ? 'can\'t read' : '-') + '</span> <span class="tag">NVR</span>';
     const ok2 = Math.abs(k.offsetMs) <= 2000;
-    return '<span class="clock ' + (ok2 ? 'ok' : 'off') + '" title="' + esc('Measured by the NVR ' + ago(k.checkedSec) + (k.method ? ' via ' + k.method : '') +
-      (k.syncedSec >= 0 ? '; set by the NVR ' + ago(k.syncedSec) : '')) + '">' + esc(ok2 ? 'on time' : k.text) + '</span> <span class="tag" title="The NVR keeps camera clocks">NVR</span>';
+    return '<span class="clock ' + (ok2 ? 'ok' : 'off') + '" title="' + esc(k.text + '. Measured by the NVR ' + ago(k.checkedSec) + (k.readOn ? ' on ' + k.readOn : '') + (k.method ? ' via ' + k.method : '') +
+      (k.syncedSec >= 0 ? '; set by the NVR ' + ago(k.syncedSec) : '')) + '">' + esc(ok2 ? 'on time' : k.text) + '</span>' + readOnTag(k) + ' <span class="tag" title="The NVR keeps camera clocks">NVR</span>';
   }
   if (k.busy) return '<span class="clock unk">checking...</span>';
   if (!k.known) return '<span class="clock unk" title="' + esc(k.note || 'not read yet') + '">' + (k.note ? 'can\'t read' : '-') + '</span>';
   const ok = Math.abs(k.offsetMs) <= 2000;
-  const tip = 'Read ' + ago(k.checkedSec) + ' via ' + k.method + (k.tz ? ', camera time zone ' + k.tz : '') +
+  const tip = k.text + '. Read ' + ago(k.checkedSec) + (k.readOn ? ' on ' + k.readOn : '') + ' via ' + k.method + (k.tz ? ', camera time zone ' + k.tz : '') +
     (k.syncedSec >= 0 ? '; set by CamWall ' + ago(k.syncedSec) : '') + (k.ntp ? '; uses CamWall\'s time server' : '') + (k.note ? '. ' + k.note : '');
-  return '<span class="clock ' + (ok ? 'ok' : 'off') + '" title="' + esc(tip) + '">' + esc(ok ? 'on time' : k.text) + '</span>' +
+  return '<span class="clock ' + (ok ? 'ok' : 'off') + '" title="' + esc(tip) + '">' + esc(ok ? 'on time' : k.text) + '</span>' + readOnTag(k) +
     (ok || k.method === 'rtcp' || k.method === 'manual' ? '' : ' <button class="btn small" data-clocksync="' + esc(c.id) + '" title="Set this camera\'s clock to CamWall\'s time now">Sync</button>') +
     (k.note && !ok ? '<div class="muted" style="font-size:11px;max-width:220px">' + esc(k.note) + '</div>' : '');
+}
+// A channel of a hub or NVR showing its device's clock, read on another channel (one device, one clock).
+function readOnTag(k) {
+  return k.readOn ? ' <span class="muted" style="font-size:11px" title="Channels of one hub or NVR share one clock: this is the device\'s clock, read on ' +
+    esc(k.readOn) + '">(the device\'s clock, read on ' + esc(k.readOn) + ')</span>' : '';
 }
 function ago(sec) {
   if (sec < 0) return 'never';

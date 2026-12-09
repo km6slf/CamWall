@@ -34,7 +34,8 @@
 //            url? (path on the sender's viewer address, e.g. "/events/123") }] }  -> { ok, count }
 //            CamWall keeps the latest event per camera for 24 hours (wall badge; High = banner).
 //   POST /api/svc/clock   { readings:[{ camera, offsetMs (camera UTC minus NVR UTC), method ("onvif"|"rtcp"|
-//            "isapi"|"dahua"|"manual"), tz?, measuredUtc?, syncedUtc?, error? }] }  -> { ok, count }
+//            "isapi"|"dahua"|"manual"), tz?, measuredUtc?, syncedUtc?, error?,
+//            readOn? (another channel of the same device whose reading this is) }] }  -> { ok, count }
 //            Sent by the NVR while it is clock keeper; CamWall shows the readings in its Clock column. Also clockNote:
 //            whether the NVR sets camera clocks now, and if not why ("Camera clocks not set: ...").
 //

@@ -96,6 +96,7 @@ namespace CamWall
                 int limitNow = MainLimitOf(c, out dev, out multi);
                 var others = new List<object>();
                 foreach (var x in DeviceCameras(dev)) if (x != c) others.Add(x.Name);
+                var clock = ClockInfo(c);   // also outside c.Lock: a channel may show its device's reading, taken on another channel
                 lock (c.Lock)
                 {
                     var streams = new List<object>();
@@ -107,7 +108,7 @@ namespace CamWall
                         { "gridSnap", c.GridSnap }, { "hiSnap", c.HiSnap }, { "gridMjpeg", c.GridMjpeg }, { "hiMjpeg", c.HiMjpeg },
                         { "gridRtsp", c.GridRtsp }, { "hiRtsp", c.HiRtsp }, { "recordAudio", c.RecordAudio },
                         { "fps", fps }, { "live", c.LiveActive }, { "status", CamStatus(c) }, { "error", c.Error },
-                        { "clock", ClockInfo(c) }, { "onvif", c.DeviceUrl != null },
+                        { "clock", clock }, { "onvif", c.DeviceUrl != null },
                         { "record", c.Record }, { "recordStream", c.RecordStream }, { "recordMainWhen", c.RecordMainWhen }, { "liveViaNvr", c.LiveViaNvr }, { "videoCodec", c.VideoCodec ?? "" }, { "overlays", c.Overlays }, { "overlayDelayMs", c.OverlayDelayMs },
                         { "relays", RelaysFor(c.Id).Count }, { "snapshotOnly", SnapshotOnly(c) },
                         { "channel", c.Channel }, { "channelName", c.ChannelName }, { "channelWarning", ChannelWarning(c) },

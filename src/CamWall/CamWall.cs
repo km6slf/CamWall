@@ -69,6 +69,7 @@ namespace CamWall
         public bool ClockKnown, ClockWaitingForHost, NtpByUs, NtpFailed;
         public long ClockOffsetMs;                  // camera UTC minus CamWall UTC
         public string ClockMethod, ClockTz, ClockMode, ClockNote = "", ClockApi;
+        public string ClockReadOn;   // runtime only: the reading is the device's, taken on this other channel (null: on this camera)
         public DateTime ClockCheckedUtc = DateTime.MinValue, ClockSyncedUtc = DateTime.MinValue;
         public volatile bool ClockBusy, ClockDue = true;
         // runtime
@@ -597,7 +598,7 @@ namespace CamWall
                     {
                         var cr = new ClockReading(); Finish(cr, cam.AddMilliseconds(500), t0, t1);
                         c.ClockKnown = true; c.ClockOffsetMs = cr.OffsetMs; c.ClockMethod = "onvif";
-                        if (Math.Abs(cr.OffsetMs) > SyncThresholdMs) Note(log, "The camera's clock is " + Describe(cr.OffsetMs) + ".");
+                        if (Math.Abs(cr.OffsetMs) > SyncThresholdMs) Note(log, "The camera's clock is " + Describe(cr.OffsetMs, "onvif") + ".");
                     }
                 }
                 else if (i == 0) c.Error = "onvif:" + (r.Error ?? "HTTP " + r.Status);

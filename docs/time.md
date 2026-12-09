@@ -61,6 +61,14 @@ camera's clock:
 
 Reolink cameras should have ONVIF turned on (Reolink app or web page: Network > Advanced > Port settings).
 
+ONVIF reports the time in whole seconds, so an ONVIF reading is good to about half a second: CamWall says "about",
+for example "on time (about +1.4 s)".
+
+Channels of one hub or NVR (cameras sharing one ONVIF address, host:port) share one clock. It is read and set once
+per device, and the other channels show that reading with "(the device's clock, read on garage)", naming the channel
+it was read on. While the NVR keeps the clocks it reads only the cameras it records; a channel it doesn't record
+shows the device's reading from a channel it does.
+
 **Offset** is the camera's UTC time minus CamWall's. Gaps of months or years work the same as seconds. A wrong
 time zone or daylight-saving setting on the camera doesn't matter, because CamWall compares UTC times.
 
