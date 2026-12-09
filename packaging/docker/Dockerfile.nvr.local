@@ -1,7 +1,7 @@
 # CamWall NVR container image from your own build. Build the Linux app first (sh packaging/linux/build.sh nvr, or
 # dotnet publish src/CamWall.Nvr -r linux-x64 -o dist/nvr-linux-x64), then from the repo root:
 #   docker build -f packaging/docker/Dockerfile.nvr.local --build-arg ARCH=x64 -t camwall-nvr .
-#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped camwall-nvr
+#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr camwall-nvr
 # No .NET on the host: Dockerfile.nvr.src builds from source in the .NET SDK image.
 # Hardware encoding: Intel/AMD add --device /dev/dri --group-add <render GID> --group-add <video GID>; NVIDIA add
 # --gpus all (with the NVIDIA container toolkit). Without either, the NVR uses SVT-AV1 on the CPU or copies.

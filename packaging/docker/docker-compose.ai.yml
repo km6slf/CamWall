@@ -9,7 +9,8 @@ services:
     image: camwall-ai
     container_name: camwall-ai
     network_mode: host
-    restart: unless-stopped
+    # Not started with the computer (or Docker) by default; to have it start with it:  restart: unless-stopped
+    restart: "no"
     volumes:
       - camwall-ai-data:/var/lib/camwall-ai
       # MemryX MX3 (the host runs MemryX's driver and mxa_manager): uncomment this line and the devices below

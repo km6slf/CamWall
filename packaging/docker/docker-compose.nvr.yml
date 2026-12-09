@@ -9,7 +9,8 @@ services:
     image: camwall-nvr
     container_name: camwall-nvr
     network_mode: host
-    restart: unless-stopped
+    # Not started with the computer (or Docker) by default; to have it start with it:  restart: unless-stopped
+    restart: "no"
     stop_grace_period: 20s
     volumes:
       - camwall-nvr-data:/var/lib/camwall-nvr

@@ -1,7 +1,7 @@
 # CamWall NVR container image built from source: no .NET needed on the host. The context is the whole repository:
 #   docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr https://github.com/km6slf/CamWall.git#main
 #   (or from a clone, in the repo root:  docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr .)
-#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped camwall-nvr
+#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr camwall-nvr
 # The image is the same as Dockerfile.nvr.local's.
 # Hardware encoding: Intel/AMD add --device /dev/dri --group-add <render GID> --group-add <video GID>; NVIDIA add
 # --gpus all (with the NVIDIA container toolkit). Without either, the NVR uses SVT-AV1 on the CPU or copies.

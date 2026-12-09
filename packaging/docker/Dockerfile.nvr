@@ -1,6 +1,6 @@
 # CamWall NVR container image, built from a CamWall NVR release on GitHub (x64 or ARM64, picked automatically).
 #   docker build -f Dockerfile.nvr -t camwall-nvr https://github.com/km6slf/CamWall.git#main:packaging/docker
-#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped camwall-nvr
+#   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr camwall-nvr
 # Another release:  --build-arg RELEASE=2.2.2 --build-arg VERSION=0.1.2      From your own build (dist/nvr-linux-*): use Dockerfile.nvr.local
 # From source, no .NET needed on the host (e.g. before a release): use Dockerfile.nvr.src
 # RELEASE is the CamWall release that carries it (v<RELEASE> on GitHub); VERSION follows <Version> in

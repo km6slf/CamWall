@@ -84,20 +84,30 @@ For live video, install **ffmpeg** (the Windows installer offers to; `sudo apt i
 
 ## Docker
 
-On a Linux host with Docker, build the image straight from this repository (it downloads the matching x64 or
-ARM64 release), then run it:
+Ready-made images of each release are on Docker Hub, for x64 and ARM64 (Raspberry Pi 4/5):
+[`km6slf/camwall`](https://hub.docker.com/r/km6slf/camwall),
+[`km6slf/camwall-nvr`](https://hub.docker.com/r/km6slf/camwall-nvr) and
+[`km6slf/camwall-ai`](https://hub.docker.com/r/km6slf/camwall-ai). They are separate images; to run all three:
 
 ```sh
-docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker
-docker run -d --name camwall --network host \
-  -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
+curl -fsSLO https://raw.githubusercontent.com/km6slf/CamWall/main/packaging/docker/docker-compose.hub.yml
+docker compose -f docker-compose.hub.yml up -d          # or name the ones you want: ... up -d camwall camwall-nvr
 docker exec -it camwall /opt/camwall/CamWall --reset-admin admin    # create the admin account
 docker restart camwall
 ```
 
-Open `http://<host address>:8088/` and log in. Or with Docker Compose: save
-[`packaging/docker/docker-compose.yml`](packaging/docker/docker-compose.yml) and run `docker compose up -d`.
+Or only the camera wall:
 
+```sh
+docker run -d --name camwall --network host -e TZ=America/Los_Angeles -v camwall-data:/var/lib/camwall km6slf/camwall
+```
+
+Open `http://<host address>:8088/` and log in. The images are built by GitHub Actions from each release's files,
+checked against its `SHA256SUMS.txt`. To build the image yourself instead:
+`docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker`.
+
+- **Starting with the computer**: the containers don't start again when the computer or Docker restarts unless you
+  ask for it: add `--restart unless-stopped` (or `restart: unless-stopped` in the compose file).
 - `--network host` lets CamWall find cameras (ONVIF discovery, the AREDN node) and announce `camwall.local`;
   with `-p 8088:8088` instead, viewing works but camera scanning doesn't.
 - Settings, cameras and accounts are kept in the `camwall-data` volume.

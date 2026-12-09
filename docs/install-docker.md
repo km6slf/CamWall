@@ -3,6 +3,27 @@
 Good for servers and NAS boxes that already run containers. Linux hosts (x64 or ARM64). Docker Desktop on
 Windows/macOS works for trying it out, but host networking and GPU access are limited there.
 
+## From Docker Hub (easiest)
+
+Ready-made images of each release, for x64 and ARM64: `km6slf/camwall`, `km6slf/camwall-nvr` and `km6slf/camwall-ai`.
+They are separate images: `docker pull km6slf/camwall` gets only the camera wall. For all three, use the compose file:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/km6slf/CamWall/main/packaging/docker/docker-compose.hub.yml
+docker compose -f docker-compose.hub.yml up -d                        # all three
+docker compose -f docker-compose.hub.yml up -d camwall camwall-nvr    # or only some
+```
+
+Edit `TZ` in the file first (see [Time zone](#time-zone)). Update with `docker compose -f docker-compose.hub.yml pull`
+and `up -d` again. Single images: `docker run -d --name camwall --network host -e TZ=America/Los_Angeles -v
+camwall-data:/var/lib/camwall km6slf/camwall` (and likewise for `camwall-nvr` and `camwall-ai`). The images are built
+by GitHub Actions from each release's files, checked against its `SHA256SUMS.txt`
+([workflow](../.github/workflows/docker-hub.yml)).
+
+**Starting with the computer.** The containers don't start again when the computer or Docker restarts, unless you
+ask for it: add `--restart unless-stopped` to `docker run`, or set `restart: unless-stopped` in the compose file. A
+running container's policy can be changed with `docker update --restart unless-stopped camwall` (or `no`).
+
 ## Build and run
 
 The Dockerfile downloads the CamWall release for the host's architecture from GitHub, so nothing else is needed:
@@ -10,7 +31,7 @@ The Dockerfile downloads the CamWall release for the host's architecture from Gi
 ```sh
 docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker
 docker run -d --name camwall --network host -e TZ=America/Los_Angeles \
-  -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
+  -v camwall-data:/var/lib/camwall camwall
 ```
 
 Set `TZ` to your time zone first (see [Time zone](#time-zone)).
@@ -128,7 +149,7 @@ listed by model name rather than as "Intel GPU (device e211)".
 ```sh
 docker run -d --name camwall-ai --network host -e TZ=America/Los_Angeles \
   --device /dev/dri --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3) \
-  -v camwall-ai-data:/var/lib/camwall-ai --restart unless-stopped camwall-ai
+  -v camwall-ai-data:/var/lib/camwall-ai camwall-ai
 ```
 
 ## The NVR's config.json
@@ -146,7 +167,7 @@ docker exec -i camwall-nvr sh -c 'cat > /var/lib/camwall-nvr/config.json' < conf
 
 ```sh
 docker build --no-cache -t camwall --build-arg VERSION=<new version> https://github.com/km6slf/CamWall.git#main:packaging/docker
-docker rm -f camwall && docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
+docker rm -f camwall && docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall camwall
 ```
 
 Settings, cameras and accounts stay in the `camwall-data` volume. The image is about 1 GB, most of it ffmpeg and the GPU drivers.

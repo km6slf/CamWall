@@ -1,6 +1,6 @@
 # CamWall AI container image, built from a CamWall AI release on GitHub (x64 or ARM64, picked automatically).
 #   docker build -t camwall-ai -f Dockerfile.ai https://github.com/km6slf/CamWall.git#main:packaging/docker
-#   docker run -d --name camwall-ai --network host -v camwall-ai-data:/var/lib/camwall-ai --restart unless-stopped camwall-ai
+#   docker run -d --name camwall-ai --network host -v camwall-ai-data:/var/lib/camwall-ai camwall-ai
 #   Add for a MemryX MX3 (the host runs MemryX's driver and mxa_manager):  --device /dev/memx0
 #   Or for VA-API decoding on Intel/AMD:  --device /dev/dri --group-add <render GID> --group-add <video GID>
 #   Or on NVIDIA:  --gpus all (decoding only: the image's ONNX Runtime is the CPU build; the CUDA build needs CUDA 12

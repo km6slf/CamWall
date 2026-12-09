@@ -1,6 +1,6 @@
 # CamWall container image, built from a CamWall release on GitHub (x64 or ARM64, picked automatically).
 #   docker build -t camwall https://github.com/km6slf/CamWall.git#main:packaging/docker
-#   docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
+#   docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall camwall
 # Another release:  --build-arg VERSION=2.2.2      From your own build (dist/linux-*): use Dockerfile.local
 # From source, no .NET needed on the host (e.g. before a release): use Dockerfile.src
 # VERSION follows <Version> in src/CamWall/CamWall.csproj.

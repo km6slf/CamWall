@@ -1,0 +1,49 @@
+# CamWall, CamWall NVR and CamWall AI from Docker Hub, all three with one command:
+#   curl -fsSLO https://raw.githubusercontent.com/km6slf/CamWall/main/packaging/docker/docker-compose.hub.yml
+#   docker compose -f docker-compose.hub.yml up -d
+# Only the camera wall:   docker compose -f docker-compose.hub.yml up -d camwall
+# Wall and recording:     docker compose -f docker-compose.hub.yml up -d camwall camwall-nvr
+# Update to the latest release:  docker compose -f docker-compose.hub.yml pull && docker compose -f docker-compose.hub.yml up -d
+# Then open http://<this computer>:8088/ and pair the add-ons under Settings > Add-ons (NVR on 8089, AI on 8090).
+# Host networking lets CamWall find cameras (ONVIF, AREDN node) and the add-ons find CamWall.
+# Pin a release instead of "latest" with e.g. km6slf/camwall:2.2.2 (the add-ons have their own versions, e.g. 0.1.2).
+x-common: &common
+  network_mode: host
+  # Not started with the computer (or with Docker) by default. To have them start with it, use  restart: unless-stopped
+  restart: "no"
+  # Your time zone, by name: times in the pages, recordings, stamps and logs follow it.
+  environment:
+    TZ: America/Los_Angeles
+
+services:
+  camwall:
+    <<: *common
+    image: km6slf/camwall:latest
+    container_name: camwall
+    volumes:
+      - camwall-data:/var/lib/camwall
+
+  camwall-nvr:
+    <<: *common
+    image: km6slf/camwall-nvr:latest
+    container_name: camwall-nvr
+    volumes:
+      - camwall-nvr-data:/var/lib/camwall-nvr
+      # Recordings on a bigger disk: replace the line above with a folder, e.g.  - /srv/camwall-nvr:/var/lib/camwall-nvr
+
+  camwall-ai:
+    <<: *common
+    image: km6slf/camwall-ai:latest
+    container_name: camwall-ai
+    volumes:
+      - camwall-ai-data:/var/lib/camwall-ai
+
+  # GPUs (add to the service that should use them):
+  #   Intel/AMD video (camwall, camwall-nvr, camwall-ai):  devices: ["/dev/dri:/dev/dri"]  and  group_add: ["<render GID>", "<video GID>"]
+  #   NVIDIA:  gpus: all  (with the NVIDIA Container Toolkit)
+  #   MemryX MX3 (camwall-ai):  devices: ["/dev/memx0:/dev/memx0"]
+
+volumes:
+  camwall-data:
+  camwall-nvr-data:
+  camwall-ai-data:

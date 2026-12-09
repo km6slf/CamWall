@@ -17,9 +17,19 @@ Tags: the version (`2.2.2`, `0.1.2`), `latest`, and for CamWall also `2.2`.
 Use host networking: CamWall finds cameras by discovery and the add-ons find CamWall on the local network.
 
 ```sh
-docker run -d --name camwall     --network host -v camwall-data:/var/lib/camwall         --restart unless-stopped km6slf/camwall
-docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped km6slf/camwall-nvr
-docker run -d --name camwall-ai  --network host -v camwall-ai-data:/var/lib/camwall-ai   --restart unless-stopped km6slf/camwall-ai
+docker run -d --name camwall     --network host -v camwall-data:/var/lib/camwall         km6slf/camwall
+docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr km6slf/camwall-nvr
+docker run -d --name camwall-ai  --network host -v camwall-ai-data:/var/lib/camwall-ai   km6slf/camwall-ai
+```
+
+These don't start again when the computer (or Docker) restarts; add `--restart unless-stopped` to have them start
+with it.
+
+All three with one command, from a compose file:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/km6slf/CamWall/main/packaging/docker/docker-compose.hub.yml
+docker compose -f docker-compose.hub.yml up -d
 ```
 
 Then open `http://<host>:8088/` (CamWall), pair the add-ons under **Settings > Add-ons** (NVR on port 8089, AI on

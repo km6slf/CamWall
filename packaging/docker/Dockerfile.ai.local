@@ -1,7 +1,7 @@
 # CamWall AI container image from your own build. Build the Linux app first (sh packaging/linux/build.sh ai, which
 # also fetches the models), then from the repo root:
 #   docker build -f packaging/docker/Dockerfile.ai.local --build-arg ARCH=x64 -t camwall-ai .
-#   docker run -d --name camwall-ai --network host -v camwall-ai-data:/var/lib/camwall-ai --restart unless-stopped camwall-ai
+#   docker run -d --name camwall-ai --network host -v camwall-ai-data:/var/lib/camwall-ai camwall-ai
 #   Add for a MemryX MX3 (host driver + mxa_manager):  --device /dev/memx0 -v /run/mxa_manager:/run/mxa_manager
 #   Or for VA-API decoding on Intel/AMD:  --device /dev/dri --group-add <render GID> --group-add <video GID>
 #   Or on NVIDIA:  --gpus all (decoding only: the CUDA build of ONNX Runtime needs CUDA 12 and cuDNN 9 libraries,

@@ -10,7 +10,8 @@ services:
     image: camwall
     container_name: camwall
     network_mode: host
-    restart: unless-stopped
+    # Not started with the computer (or Docker) by default; to have it start with it:  restart: unless-stopped
+    restart: "no"
     volumes:
       - camwall-data:/var/lib/camwall
     # Your time zone, by name: times in the pages, stamps and logs follow it. (Mounting /etc/localtime doesn't work:
