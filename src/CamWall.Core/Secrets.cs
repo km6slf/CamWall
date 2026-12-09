@@ -16,15 +16,29 @@ namespace CamWall
         static readonly byte[] LegacyEntropy = Encoding.UTF8.GetBytes("CamWall camera password");
         static readonly byte[] KeyEntropy = Encoding.UTF8.GetBytes("CamWall secret key");
 
-        public static void Init(string dataDir)
+        // A key file that can't be read (written by another Windows account, such as an earlier install that ran under a
+        // different service account, or copied from another computer) is set aside and a new key made: CamWall still
+        // starts, and the camera passwords it protected are asked for again, as after a move from another computer.
+        public static void Init(string dataDir, Action<string> log = null)
         {
             string f = Path.Combine(dataDir, "secret.key");
             if (File.Exists(f))
             {
-                byte[] raw = File.ReadAllBytes(f);
-                key = OperatingSystem.IsWindows() ? ProtectedData.Unprotect(raw, KeyEntropy, DataProtectionScope.CurrentUser) : raw;
-                if (key.Length == 32) return;
-                throw new InvalidDataException("secret.key is damaged");
+                string why;
+                try
+                {
+                    byte[] raw = File.ReadAllBytes(f);
+                    key = OperatingSystem.IsWindows() ? ProtectedData.Unprotect(raw, KeyEntropy, DataProtectionScope.CurrentUser) : raw;
+                    if (key.Length == 32) return;
+                    why = "it is damaged";
+                }
+                catch (CryptographicException) { why = "it was written by another Windows account or computer"; }
+                string aside = f + ".unreadable-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                File.Move(f, aside);
+                if (log != null)
+                    log("the key that protects stored camera passwords (secret.key) could not be read, because " + why +
+                        ". It was moved to " + Path.GetFileName(aside) + " and a new key made: enter the camera passwords again " +
+                        "(Settings > Camera logins, and on a camera's Edit page if it has its own login).");
             }
             key = RandomNumberGenerator.GetBytes(32);
             byte[] stored = OperatingSystem.IsWindows() ? ProtectedData.Protect(key, KeyEntropy, DataProtectionScope.CurrentUser) : key;

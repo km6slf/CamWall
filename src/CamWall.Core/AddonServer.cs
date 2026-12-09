@@ -82,7 +82,7 @@ namespace CamWall
             Port = Ports.Choose(port, product, IsSameProduct, Log, out note);
             PortNote = note;
             PortHistory = Ports.Record(DataDir, Port);
-            Secrets.Init(DataDir);
+            Secrets.Init(DataDir, Log);
             ChildProcesses.Init(DataDir, Log);
             sessionKey = RandomNumberGenerator.GetBytes(32);   // sessions last until the service restarts
             Peers.Log = Log;

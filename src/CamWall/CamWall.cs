@@ -155,7 +155,7 @@ namespace CamWall
             ServicePointManager.ServerCertificateValidationCallback = delegate { return true; };
 
             Log("CamWall " + Version + " starting on " + System.Runtime.InteropServices.RuntimeInformation.OSDescription + ", data in " + homeDir);
-            Secrets.Init(DataDir);
+            Secrets.Init(DataDir, Log);
             ChildProcesses.Init(DataDir, Log);
             LoadKey();
             LoadSettings();
