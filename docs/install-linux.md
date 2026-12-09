@@ -67,3 +67,16 @@ sudo systemctl restart camwall
 Settings live in `/var/lib/camwall/config.json` (startup defaults) and `/var/lib/camwall/data/settings.json`
 (written by the Settings page). Uninstall with `sudo apt remove camwall` (keeps data) or `sudo apt purge camwall`
 (removes data and the `camwall` account).
+
+## Upgrading from a CamWall 2.2 development build
+
+Development builds of CamWall AI from before the first release were numbered 1.0.0-dev, which is higher than the
+released 0.1.x, so `apt upgrade` and `apt install` treat a release as a downgrade. On a computer that had such a build,
+install the release package directly, allowing the version to go down once:
+
+```sh
+sudo apt install --allow-downgrades ./camwall-ai_<version>_amd64.deb
+```
+
+Settings, pairing and the AI's data are kept. Later releases then upgrade normally. Released CamWall, NVR and AI
+packages are never affected.

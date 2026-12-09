@@ -15,7 +15,10 @@ RUN set -eu \
  && apt-get install -y --no-install-recommends ffmpeg mesa-va-drivers $va ca-certificates libssl3t64 zlib1g libstdc++6 \
       fonts-dejavu-core tzdata curl libcap2-bin \
  && arch=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo x64) \
- && curl -fsSL "https://github.com/km6slf/CamWall/releases/download/v${VERSION}/camwall-${VERSION}-linux-${arch}.tar.gz" | tar -xz -C /tmp \
+ && f="camwall-${VERSION}-linux-${arch}.tar.gz" && url="https://github.com/km6slf/CamWall/releases/download/v${VERSION}" \
+ && curl -fsSL -o "/tmp/$f" "$url/$f" && curl -fsSL -o /tmp/SHA256SUMS.txt "$url/SHA256SUMS.txt" \
+ && (cd /tmp && grep -E "[ *]$f\$" SHA256SUMS.txt | sha256sum -c -) \
+ && tar -xzf "/tmp/$f" -C /tmp && rm -f "/tmp/$f" /tmp/SHA256SUMS.txt \
  && mv "/tmp/camwall-${VERSION}-linux-${arch}/app" /opt/camwall \
  && rm -rf /tmp/camwall-* \
  && setcap cap_net_bind_service=+ep /opt/camwall/CamWall \
