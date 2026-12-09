@@ -4,6 +4,12 @@
 
 Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
+- **CamWall starts the add-ons on its computer**: when CamWall starts, it starts CamWall NVR and CamWall AI if they
+  are installed on the same computer and not running yet (their service, or a copy next to CamWall's folder), from
+  the first start, paired or not. Add-ons on other computers are left alone, and nothing is ever started twice.
+  Turn it off in Settings > Add-ons > Start add-ons with CamWall (`"launchAddons"`). `CamWall --selftest` tests the
+  rules. See [Starting the add-ons with CamWall](docs/addons.md#starting-the-add-ons-with-camwall).
+
 ### Fixes from the B60 short re-test
 
 - **Main streams per hub**: hubs and NVRs get "Main streams CamWall may open at once" on the camera's Edit page (one

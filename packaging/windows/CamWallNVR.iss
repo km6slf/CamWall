@@ -41,6 +41,7 @@ Name: "ffmpeg"; Description: "Install ffmpeg with winget (required for recording
 ; a file still in use at uninstall (a service slow to stop) is deleted at the next restart
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion uninsrestartdelete
 Source: "Install-Ffmpeg.ps1"; DestDir: "{app}\tools\windows"; Flags: ignoreversion uninsrestartdelete
+Source: "Grant-ServiceStart.ps1"; DestDir: "{app}\tools\windows"; Flags: ignoreversion uninsrestartdelete
 
 [Dirs]
 Name: "{commonappdata}\CamWallNVR"
@@ -64,6 +65,8 @@ Filename: "{sys}\sc.exe"; Parameters: "create CamWallNVR binPath= ""\""{app}\Cam
 Filename: "{sys}\sc.exe"; Parameters: "description CamWallNVR ""Records CamWall cameras and plays them back. Open http://localhost:8089/"""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure CamWallNVR reset= 86400 actions= restart/2000/restart/5000/restart/30000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failureflag CamWallNVR 1"; Flags: runhidden
+; CamWall starts the add-ons on its computer when it starts: let its service account (NT SERVICE\CamWall) start this one.
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\windows\Grant-ServiceStart.ps1"" -Service CamWallNVR"; Flags: runhidden waituntilterminated
 ; Data and recordings: only the service, SYSTEM and Administrators (pairing secrets, account copy, footage).
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\CamWallNVR"" /inheritance:r /grant:r ""*S-1-5-18:(OI)(CI)F"" ""*S-1-5-32-544:(OI)(CI)F"" ""NT SERVICE\CamWallNvr:(OI)(CI)M"""; Flags: runhidden
 ; Firewall: TCP for CamWallNVR.exe (any port, so a changed web port keeps working) on private and domain networks,

@@ -3,6 +3,7 @@
 //   CamWall [--home <dir>] [--open-browser]        run (as a service, or in a terminal)
 //   CamWall --reset-admin <name>                      create or reset an admin account (asks for the password)
 //   CamWall --version
+//   CamWall --selftest                                deterministic test of starting the local add-ons (CamWall.Core/AddonLaunchSelfTest.cs)
 //
 // Home directory (config.json + data/), first match wins:
 //   --home <dir>, CAMWALL_HOME environment variable,
@@ -27,6 +28,7 @@ namespace CamWall
         {
             var a = new List<string>(args);
             if (a.Contains("--version")) { Console.WriteLine("CamWall " + Server.Version); return 0; }
+            if (a.Contains("--selftest")) return AddonLaunchSelfTest.Run();
             string appDir = AppContext.BaseDirectory;
             string home = ResolveHome(a, appDir);
             try { Directory.CreateDirectory(home); }

@@ -75,6 +75,74 @@ pair. The secret is derived from a key that only CamWall holds, so both sides ge
 can then call each other directly. When you unpair one, the other forgets it at the next check, which happens
 every 60 seconds.
 
+## Starting the add-ons with CamWall
+
+When CamWall starts, it starts CamWall NVR and CamWall AI if they are installed on **the same computer** and aren't
+running yet, so one start brings up all three. This works from the very first start, before anything is paired:
+starting an add-on doesn't pair it (pair it in **Settings > Add-ons** as usual; **Pair now** is one click for an
+add-on on this computer). About 5 seconds after it starts, CamWall checks each add-on and writes what it did to its
+log (`data/camwall.log`, lines starting with `add-ons:`) and to **Settings > Add-ons > Start add-ons with CamWall**.
+
+**What counts as installed on this computer**, first match wins:
+
+1. `"addonPrograms"` in CamWall's `config.json`, for a copy the next two rules don't find (another folder, or its own
+   `--home`):
+
+   ```json
+   "addonPrograms": {
+     "nvr": { "program": "D:/CamWall NVR/CamWallNVR.exe", "home": "D:/camwall-data/nvr" },
+     "ai": "D:/CamWall AI"
+   }
+   ```
+
+   A folder means the add-on's program in it; `home` is passed as `--home` (left out, the add-on picks its home as
+   when you start it yourself).
+2. The add-on's service, as its installer sets it up:
+
+   | System | CamWall NVR | CamWall AI |
+   |---|---|---|
+   | Windows | service `CamWallNVR` | service `CamWallAi` |
+   | Linux | systemd unit `camwall-nvr.service` | systemd unit `camwall-ai.service` |
+   | macOS | launchd daemon `org.camwall.nvr` | launchd daemon `org.camwall.ai` |
+
+3. A copy of the program next to CamWall: in CamWall's own folder, or in a folder beside it named `CamWall NVR`,
+   `CamWallNVR`, `camwall-nvr` or `nvr` (`CamWall AI`, `CamWallAI`, `camwall-ai` or `ai`), as when portable copies
+   are unpacked side by side.
+
+**Never a second copy.** Nothing is started while a program named `CamWallNVR` / `CamWallAI` runs on this computer
+(including one in a container with host networking), while the add-on answers on `127.0.0.1` at its usual port or a
+fallback (8089, 8099, 8109, 8119; 8090...), at the port of a paired copy on this computer, or at the port in its own
+`config.json` and `data/ports.json` (when CamWall may read them), or while its service is running or starting. The
+add-ons also refuse to run twice on one data folder.
+
+**How it is started:**
+
+- **A service** is started as that service (`sc start` on Windows, `systemctl start` on Linux). A **disabled**
+  service is left alone: someone turned it off. The installers give CamWall's service just the right to start the
+  add-on services: on Windows the NVR and AI installers let `NT SERVICE\CamWall` query and start their service
+  (nothing else); on Linux the CamWall package's `/etc/sudoers.d/camwall` lets the `camwall` account run
+  `systemctl start camwall-nvr.service` and `camwall-ai.service` only. A CamWall started by hand by a user who isn't an
+  administrator can't start services: the log says so. The add-on services start with the computer anyway.
+- **macOS:** launchd keeps the add-on daemons running (`RunAtLoad`, `KeepAlive`), and only root can start one, so
+  CamWall doesn't; if one isn't running, the log gives the command, for example
+  `sudo launchctl bootstrap system /Library/LaunchDaemons/org.camwall.nvr.plist`.
+- **A program** (a portable copy, or `addonPrograms`) is started as if you had started it yourself, with its own
+  folder as the working folder. On Windows it gets its own console window, minimized: close that window to stop the
+  add-on. On Linux and macOS it runs in its own session (`setsid`, else `nohup`), with its output discarded; the
+  add-ons keep their own log in `data/`. It keeps running when CamWall stops. Programs are started only when CamWall
+  itself runs as a program: a CamWall service starts add-on services, not programs (they would run under CamWall's
+  service account, without a desktop).
+
+**Add-ons on other computers** are never started. If CamWall is paired with an add-on of one kind on another computer
+and with none of that kind on this one, a copy installed here is left alone too (it isn't the one in use).
+
+**Turning it off:** clear **Start the add-ons installed on this computer when CamWall starts** in **Settings >
+Add-ons**, or set `"launchAddons": false` in `config.json` (the Settings switch, once used, takes precedence; it is
+kept in `data/settings.json`). **Check now** runs the check again without restarting CamWall.
+
+In Docker, CamWall sees only its own container, so it never starts anything there: start the add-on containers with
+their compose files.
+
 ## Web ports
 
 | Program | Usual port | Where to change it |

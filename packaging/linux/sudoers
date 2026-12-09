@@ -1,3 +1,6 @@
 # CamWall: lets the "camwall" service account update CamWall's own firewall rule (and nothing else) when an admin
 # changes Settings > Network. The helper validates every value it is given.
 camwall ALL=(root) NOPASSWD: /usr/lib/camwall/network-helper status, /usr/lib/camwall/network-helper apply /var/lib/camwall/data/network-request.txt
+# CamWall starts the add-ons installed on the same computer when it starts (CamWall 2.2): it may start (only start)
+# the CamWall NVR and CamWall AI units. Both paths: /bin is /usr/bin on most current distributions, but not all.
+camwall ALL=(root) NOPASSWD: /usr/bin/systemctl start camwall-nvr.service, /usr/bin/systemctl start camwall-ai.service, /bin/systemctl start camwall-nvr.service, /bin/systemctl start camwall-ai.service

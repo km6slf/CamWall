@@ -173,6 +173,7 @@ namespace CamWall
             AutoApplyNetwork();
             InitTime();
             StartThread(DiscoveryLoop, "discovery");
+            InitAddonLaunch();   // CamWall.Launch.cs
         }
 
         static bool IsCamWall(int p) { string r = Ports.Probe(p, "/api/me"); return r != null && r.Contains("\"authRequired\""); }

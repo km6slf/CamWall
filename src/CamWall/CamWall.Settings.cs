@@ -71,6 +71,7 @@ namespace CamWall
                     foreach (var s in L(d, "ignoredHosts", new string[0])) Ignored.Add(s);
                     LoadNetwork(d);
                     LoadTime(d);
+                    LoadLaunchSetting(d);
                     if (TimeSettingsChanged) { TimeSettingsChanged = false; SaveSettings(); }
                     Log("settings loaded: " + Users.Count + " user account(s), " + Creds.Count + " camera login(s), mesh discovery " + (MeshEnabled ? "on" : "off"));
                     return;
@@ -87,6 +88,7 @@ namespace CamWall
             // First run: take the camera logins from config.json.
             LoadNetwork(null);
             LoadTime(null);
+            LoadLaunchSetting(null);
             string u = S(Cfg, "user", "admin");
             foreach (var p in L(Cfg, "passwords", new string[0]))
                 if (p.Length > 0 && p != "CHANGE-ME") Creds.Add(new Cred(u, p));
@@ -117,6 +119,7 @@ namespace CamWall
                 if (NetConfigured) d["network"] = NetworkDict();
                 else if (NetApplied != "") d["networkApplied"] = NetApplied;   // defaults in use, already applied to the firewall
                 d["time"] = TimeDict();
+                SaveLaunchSetting(d);
                 try { WriteAtomic(SettingsFile, Json.Serialize(d)); }
                 catch (Exception e) { Log("could not save settings: " + e.Message); }
             }
