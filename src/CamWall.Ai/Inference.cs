@@ -231,6 +231,7 @@ namespace CamWall.Ai
                 string dfp = Models.Find(Path.Combine("memryx", "yolox_s.dfp"));
                 string combined = Models.Find(Path.Combine("memryx", DetPoseDfp));
                 string why;
+                bool hung = false;
                 if (dfp == null && combined == null) notes.Add("MemryX: no compiled model (models/memryx/yolox_s.dfp)");
                 else if (!MemryXBackend.ShimAvailable(out why)) notes.Add("MemryX: " + why);
                 else
@@ -242,10 +243,12 @@ namespace CamWall.Ai
                         else if (pre == null || post == null) notes.Add("MemryX: " + DetPoseDfp + " needs memryx/yolox_s_pre.onnx and yolox_s_post.onnx");
                         else
                             try { var b = OpenWithin(() => new MemryXBackend(combined, log, pre, post), log); notes.Add("MemryX: ready (detector and pose model in " + DetPoseDfp + ")"); return b; }
-                            catch (Exception e) { notes.Add("MemryX: " + DetPoseDfp + ": " + e.Message); log("backend: MemryX " + DetPoseDfp + " failed: " + e.Message); }
+                            catch (Exception e) { notes.Add("MemryX: " + DetPoseDfp + ": " + e.Message); log("backend: MemryX " + DetPoseDfp + " failed: " + e.Message); hung = e is TimeoutException; }
                     }
                 }
-                if (dfp != null && MemryXBackend.ShimVersion > 0)
+                // a module that didn't answer won't answer the second model either: don't wait another 30 s for it
+                if (hung) notes.Add("MemryX: not tried again with yolox_s.dfp (the module did not answer)");
+                else if (dfp != null && MemryXBackend.ShimVersion > 0)
                 {
                     try { var b = OpenWithin(() => new MemryXBackend(dfp, log), log); notes.Add("MemryX: ready"); return b; }
                     catch (Exception e) { notes.Add("MemryX: " + e.Message); log("backend: MemryX failed: " + e.Message); }

@@ -100,6 +100,20 @@ namespace CamWall.Ai
             if (!double.TryParse(Cfg(a.config, "boxHistoryDays"), NumberStyles.Float, CultureInfo.InvariantCulture, out boxDays)) boxDays = 7;
             a.Boxes = new BoxHistory(a.Db, boxDays) { Log = a.Log };
             a.Boxes.Start();
+            a.home = home; a.appDir = appDir; a.backendChoice = backendChoice;
+            return a;
+        }
+
+        string home, appDir, backendChoice;
+        // True once Load has finished: until then requests get "starting" (Program.cs). Load is the slow part (GPUs,
+        // the MemryX module, the models): as a Windows service it runs after the service has told Windows it started,
+        // which allows only 30 s for that.
+        public volatile bool Ready;
+        public string LoadError;
+
+        public void Load()
+        {
+            var a = this;
             Models.Init(home, appDir);
             Ffmpeg.Init(Cfg(a.config, "ffmpeg"), appDir, a.S.DataDir, a.Log);
             string poseChoice = Environment.GetEnvironmentVariable("CAMWALL_AI_POSE") ?? Cfg(a.config, "pose") ?? "auto";
@@ -132,7 +146,7 @@ namespace CamWall.Ai
             new Thread(a.RelayLoop) { IsBackground = true, Name = "relays" }.Start();
             a.Log("CamWall AI " + Program.VersionText + " starting on port " + a.S.Port + (a.S.Peers.CamWall() == null ? " (not yet paired with CamWall)" : "") +
                   ", detector: " + (a.Backend == null ? "none" : a.Backend.Name));
-            return a;
+            Ready = true;
         }
 
         static Action<string> Logger(string home)

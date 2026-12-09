@@ -69,7 +69,12 @@ namespace CamWall.Ai
                 return 4;
             }
             AiServer server;
-            try { server = AiServer.Create(appDir, home, port, backend); }
+            bool asService = OperatingSystem.IsWindows() && WindowsServiceHelpers.IsWindowsService();
+            try
+            {
+                server = AiServer.Create(appDir, home, port, backend);
+                if (!asService) server.Load();   // as a Windows service: after the service has started (below)
+            }
             catch (Exception e) { Console.Error.WriteLine("CamWall AI: could not start: " + e); return 3; }
 
             for (;;)
@@ -89,10 +94,24 @@ namespace CamWall.Ai
                 });
                 var app = builder.Build();
                 app.Run(ctx => System.Threading.Tasks.Task.Factory.StartNew(
-                    () => { var wc = new WebContext(ctx); if (!server.Handle(wc)) server.NotFound(wc); },
+                    () =>
+                    {
+                        var wc = new WebContext(ctx);
+                        if (!server.Ready) { Starting(ctx, server); return; }
+                        if (!server.Handle(wc)) server.NotFound(wc);
+                    },
                     System.Threading.CancellationToken.None, System.Threading.Tasks.TaskCreationOptions.LongRunning, System.Threading.Tasks.TaskScheduler.Default));
-                app.Lifetime.ApplicationStarted.Register(() => started = true);
-                app.Lifetime.ApplicationStopping.Register(() => { if (started) server.Shutdown(); });
+                app.Lifetime.ApplicationStarted.Register(() =>
+                {
+                    started = true;
+                    if (!server.Ready && server.LoadError == null)
+                        new System.Threading.Thread(() =>
+                        {
+                            try { server.Load(); }
+                            catch (Exception e) { server.LoadError = e.Message; server.Log("could not start: " + e); }
+                        }) { IsBackground = true, Name = "load" }.Start();
+                });
+                app.Lifetime.ApplicationStopping.Register(() => { if (started && server.Ready) server.Shutdown(); });
                 try { app.Run(); }
                 catch (IOException e)
                 {
@@ -105,6 +124,18 @@ namespace CamWall.Ai
                 }
                 return 0;
             }
+        }
+
+        // While the models load (as a Windows service, Load runs after the service has started): 503 with a note.
+        static void Starting(Microsoft.AspNetCore.Http.HttpContext ctx, AiServer server)
+        {
+            ctx.Response.StatusCode = 503;
+            ctx.Response.Headers["Retry-After"] = "5";
+            ctx.Response.ContentType = "text/plain; charset=utf-8";
+            string text = server.LoadError == null ? "CamWall AI is starting (finding GPUs and loading its models). Try again in a few seconds."
+                                                   : "CamWall AI could not start: " + server.LoadError + " (see the log in the data folder).";
+            byte[] b = System.Text.Encoding.UTF8.GetBytes(text);
+            ctx.Response.Body.Write(b, 0, b.Length);
         }
 
         static string ResolveHome(System.Collections.Generic.List<string> a, string appDir)
