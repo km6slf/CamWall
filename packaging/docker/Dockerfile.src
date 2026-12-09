@@ -1,8 +1,8 @@
 # CamWall container image built from source: no .NET needed on the host. The context is the whole repository:
-#   docker build -f packaging/docker/Dockerfile.src -t camwall https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+#   docker build -f packaging/docker/Dockerfile.src -t camwall https://github.com/km6slf/CamWall.git#main
 #   (or from a clone, in the repo root:  docker build -f packaging/docker/Dockerfile.src -t camwall .)
 #   docker run -d --name camwall --network host -v camwall-data:/var/lib/camwall --restart unless-stopped camwall
-# The image is the same as Dockerfile.local's. Use #main instead of #camwall-2.2-addons once 2.2 is released.
+# The image is the same as Dockerfile.local's.
 
 # ---- build (on the build machine's own architecture; dotnet cross-builds for ARM64)
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build

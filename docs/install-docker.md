@@ -28,17 +28,16 @@ docker compose up -d
 ### From source (no .NET needed)
 
 `Dockerfile.src`, `Dockerfile.nvr.src` and `Dockerfile.ai.src` build from source inside the .NET SDK image. The build
-context is the whole repository, so this works before a release, for example for 2.2 from its development branch:
+context is the whole repository, so it works for any branch or commit, for example main:
 
 ```sh
-docker build -f packaging/docker/Dockerfile.src     -t camwall     https://github.com/km6slf/CamWall.git#camwall-2.2-addons
-docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr https://github.com/km6slf/CamWall.git#camwall-2.2-addons
-docker build -f packaging/docker/Dockerfile.ai.src  -t camwall-ai  https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+docker build -f packaging/docker/Dockerfile.src     -t camwall     https://github.com/km6slf/CamWall.git#main
+docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr https://github.com/km6slf/CamWall.git#main
+docker build -f packaging/docker/Dockerfile.ai.src  -t camwall-ai  https://github.com/km6slf/CamWall.git#main
 ```
 
 From a clone, use `.` (the repository root) as the context instead. The AI build also downloads its models
-(about 300 MB). The add-ons' compose files (`docker-compose.nvr.yml`, `docker-compose.ai.yml`) build this way until
-2.2 is released.
+(about 300 MB). The compose files build this way.
 
 ### From your own build
 

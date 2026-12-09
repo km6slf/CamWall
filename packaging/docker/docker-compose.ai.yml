@@ -1,11 +1,10 @@
 # CamWall AI with Docker Compose (save this file anywhere, then:  docker compose -f docker-compose.ai.yml up -d)
-# Builds the image from source on the 2.2 development branch, models included (no .NET needed on the host). Once
-# 2.2 is released, use the release instead: context https://github.com/km6slf/CamWall.git#main:packaging/docker,
-# dockerfile Dockerfile.ai. Host networking so CamWall and the NVR reach it on 8090 and it reaches cameras and relays.
+# Builds the image from source on main, models included (no .NET needed on the host). For the image made from the
+# release files: context https://github.com/km6slf/CamWall.git#main:packaging/docker, dockerfile Dockerfile.ai. Host networking so CamWall and the NVR reach it on 8090 and it reaches cameras and relays.
 services:
   camwall-ai:
     build:
-      context: https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+      context: https://github.com/km6slf/CamWall.git#main
       dockerfile: packaging/docker/Dockerfile.ai.src
     image: camwall-ai
     container_name: camwall-ai

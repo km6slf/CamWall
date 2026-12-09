@@ -76,7 +76,7 @@ python3-numpy and python3-onnx there and fetches the models). The context is the
 
 ```sh
 docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr .
-docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr https://github.com/km6slf/CamWall.git#main
 ```
 
 The release Dockerfiles (`Dockerfile`, `Dockerfile.nvr`, `Dockerfile.ai`) download a release tarball; their

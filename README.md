@@ -38,10 +38,6 @@ Runs on **Windows 10/11, Linux (x64 and ARM64, including Raspberry Pi) and macOS
 
 ## Download
 
-> **2.2 is in development** on the [`camwall-2.2-addons`](https://github.com/km6slf/CamWall/tree/camwall-2.2-addons)
-> branch and isn't released yet: the latest release is 2.1. The files below are what the 2.2 release will contain.
-> To try 2.2 now, build it from source: see [Developing and testing 2.2](#developing-and-testing-22).
-
 **New in 2.2:** add-ons. CamWall can pair with **CamWall NVR**, which records and plays back, and **CamWall AI**,
 which raises events, draws overlays and searches. You pair them in Settings > Add-ons, and CamWall stays the hub
 for cameras and accounts. Live video now uses the best codec your hardware encodes (AV1 where possible) and has a
@@ -115,8 +111,7 @@ Open `http://<host address>:8088/` and log in. Or with Docker Compose: save
   `printf 'pw\npw\n' | docker exec -i camwall /opt/camwall/CamWall --reset-admin admin`.
 - Open TCP 8088 in the host's firewall if it runs one: the container doesn't change it. If 8088 is taken, CamWall
   uses 8098 (`docker logs camwall` says so).
-- Until 2.2 is released, this builds 2.1, which can't pair with the add-ons. Build 2.2 from source instead: see
-  [Developing and testing 2.2](#developing-and-testing-22).
+- To build from source instead (no .NET needed on the host), see [Building from source](#building-from-source).
 
 More in [docs/install-docker.md](docs/install-docker.md).
 
@@ -141,10 +136,10 @@ CamWall 2.2 pairs with two optional add-ons. Each is a separate install, on the 
 CamWall stays the hub for cameras and accounts. Pair the add-ons in **Settings > Add-ons**. See
 [Add-ons](docs/addons.md) for pairing, permissions, relays and what crosses a radio link.
 
-## Developing and testing 2.2
+## Building from source
 
-Until 2.2 is released, build it from the development branch. There are three ways: with the .NET SDK, with Docker
-only, or as Windows installers. What changed after each test round is in the [changelog](CHANGELOG.md).
+To build CamWall and its add-ons yourself, for example to test changes, use `main` (or another branch). There
+are three ways: with the .NET SDK, with Docker only, or as Windows installers. What changed after each test round is in the [changelog](CHANGELOG.md).
 
 ### With the .NET SDK
 
@@ -160,7 +155,7 @@ pip install numpy onnx                                    # Windows
 ```
 
 ```sh
-git clone -b camwall-2.2-addons https://github.com/km6slf/CamWall.git
+git clone https://github.com/km6slf/CamWall.git
 cd CamWall
 git pull                                        # later, to update
 ```
@@ -200,7 +195,7 @@ No .NET needed on the host: the `.src` Dockerfiles build from source inside the 
 fetches the models):
 
 ```sh
-B=https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+B=https://github.com/km6slf/CamWall.git#main
 docker build -f packaging/docker/Dockerfile.src     -t camwall     "$B"
 docker build -f packaging/docker/Dockerfile.nvr.src -t camwall-nvr "$B"
 docker build -f packaging/docker/Dockerfile.ai.src  -t camwall-ai  "$B"

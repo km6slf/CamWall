@@ -1,10 +1,10 @@
 # CamWall AI container image built from source, models included: no .NET needed on the host. The context is the
 # whole repository:
-#   docker build -f packaging/docker/Dockerfile.ai.src -t camwall-ai https://github.com/km6slf/CamWall.git#camwall-2.2-addons
+#   docker build -f packaging/docker/Dockerfile.ai.src -t camwall-ai https://github.com/km6slf/CamWall.git#main
 #   (or from a clone, in the repo root:  docker build -f packaging/docker/Dockerfile.ai.src -t camwall-ai .)
 #   docker run -d --name camwall-ai --network host -v camwall-ai-data:/var/lib/camwall-ai --restart unless-stopped camwall-ai
-# The image is the same as Dockerfile.ai.local's (see there for MemryX, VA-API and NVIDIA). Use #main instead of
-# #camwall-2.2-addons once 2.2 is released. The build downloads the models (about 300 MB) from their publishers.
+# The image is the same as Dockerfile.ai.local's (see there for MemryX, VA-API and NVIDIA).
+# The build downloads the models (about 300 MB) from their publishers.
 
 # ---- build (on the build machine's own architecture; dotnet cross-builds for ARM64)
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
