@@ -1,7 +1,7 @@
 # CamWall NVR container image, built from a CamWall NVR release on GitHub (x64 or ARM64, picked automatically).
 #   docker build -f Dockerfile.nvr -t camwall-nvr https://github.com/km6slf/CamWall.git#main:packaging/docker
 #   docker run -d --name camwall-nvr --network host -v camwall-nvr-data:/var/lib/camwall-nvr --restart unless-stopped camwall-nvr
-# Another release:  --build-arg RELEASE=2.2.1 --build-arg VERSION=0.1.1      From your own build (dist/nvr-linux-*): use Dockerfile.nvr.local
+# Another release:  --build-arg RELEASE=2.2.2 --build-arg VERSION=0.1.2      From your own build (dist/nvr-linux-*): use Dockerfile.nvr.local
 # From source, no .NET needed on the host (e.g. before a release): use Dockerfile.nvr.src
 # RELEASE is the CamWall release that carries it (v<RELEASE> on GitHub); VERSION follows <Version> in
 # src/CamWall.Nvr/CamWall.Nvr.csproj.
@@ -9,8 +9,8 @@
 # --gpus all (with the NVIDIA container toolkit). Without either, the NVR uses SVT-AV1 on the CPU or copies.
 # The NVR needs ffmpeg 5.1 or later; Debian trixie has 7.1, and its Mesa starts current AMD and Intel GPUs.
 FROM debian:trixie-slim
-ARG RELEASE=2.2.1
-ARG VERSION=0.1.1
+ARG RELEASE=2.2.2
+ARG VERSION=0.1.2
 ARG TARGETARCH
 RUN set -eu \
  && apt-get update \

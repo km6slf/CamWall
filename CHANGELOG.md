@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.2.2
+
+CamWall 2.2.2, CamWall NVR 0.1.2 and CamWall AI 0.1.2: fixes from installing 2.2.1 with the Windows installers on a
+computer that had an earlier CamWall install.
+
+- **CamWall (and the add-ons) start when their stored key can't be read.** The CamWall service didn't start after
+  installing (Windows error 1053) when `C:\ProgramData\CamWall\data` held a `secret.key` from an earlier install that
+  ran under another account: the key couldn't be decrypted and CamWall stopped at once. Now an unreadable or damaged
+  `secret.key` is moved aside (`secret.key.unreadable-<time>`), the log says why, and a new key is made. Camera
+  passwords saved under the old key have to be entered again (Settings > Camera logins, or the camera's Edit page);
+  accounts and cameras are kept.
+- **CamWall AI starts as a Windows service even when loading takes long.** It found its GPUs, the MemryX module and
+  its models before telling Windows it had started, and Windows allows 30 s for that; a MemryX module that doesn't
+  answer took 60 s on its own, so the service failed to start (error 1053). The service now starts at once and loads
+  in the background; until it is ready its pages answer "CamWall AI is starting". A MemryX module that doesn't answer
+  is tried once, not twice.
+
 ## 2.2.1
 
 CamWall 2.2.1, CamWall NVR 0.1.1 and CamWall AI 0.1.1 (the add-ons' only change: their Windows installers let CamWall
