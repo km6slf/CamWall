@@ -4,6 +4,20 @@
 
 Add-ons: CamWall NVR and CamWall AI ([docs/addons.md](docs/addons.md)).
 
+### Fixes from the B60 short re-test
+
+- **Main streams per hub**: hubs and NVRs get "Main streams CamWall may open at once" on the camera's Edit page (one
+  setting for the whole device; default 1 for a multi-channel device, no limit for a single camera). A Reolink hub
+  given more main streams than it can carry stalled every client, Frigate's too, instead of refusing; full screen past
+  the limit now shows the sub stream and says so. A main stream on a hub that sends nothing for 15 s is treated like a
+  refusal (sub stream for 10 minutes), and both fallbacks cover every channel of the device.
+- **Inspect** waits up to 60 s for a slow hub to list its streams and asks once more, then says to try again; empty
+  hub slots (no video size, no working snapshot) are left out.
+- **NVR rate control**: capped encodes use a 1 s buffer, and NVENC aims just under the cap, so recordings and
+  low-bandwidth playback stay within their caps. Low-bandwidth and transcoded playback is one timeline per recording
+  run (one `EXT-X-MAP`, no discontinuities).
+- **Linux packages**: the CamWall and CamWall AI install messages name the port the service really runs on.
+
 ### Fixes from the B60 re-test
 
 - **Full-screen live video shows the main stream again** when the NVR records the sub stream: an NVR relay is used
@@ -315,7 +329,7 @@ source, and with the Windows installers as services) and the development laptop.
 - **Record audio** per camera (CamWall NVR section of the camera editor, off by default, with a notice on consent
   laws): `recordAudio` in the camera list for add-ons and in `POST /api/svc/camera-record`.
 
-## CamWall NVR 0.1.0 and CamWall AI 1.0.0
+## CamWall NVR 0.1.0 and CamWall AI 0.1.0
 
 First releases of the add-ons, for CamWall 2.2 ([docs/nvr.md](docs/nvr.md), [docs/ai.md](docs/ai.md)).
 
