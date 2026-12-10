@@ -32,10 +32,11 @@ namespace CamWall
         }
 
         // An empty slot of a hub or NVR (no camera on that channel). Such channels are left out.
-        static void DropEmptyChannels(Camera c, Action<string> log)
+        static void DropEmptyChannels(Camera c, Action<string> log, HashSet<string> keep = null)
         {
             foreach (var kv in EmptyChannels(c.Streams))
             {
+                if (keep != null && keep.Contains(kv.Key)) continue;   // the hub says a camera is there (asleep, perhaps)
                 c.Streams.RemoveAll(s => s.Source == kv.Key);
                 Note(log, "Video source '" + kv.Key + "' has no camera (" + kv.Value + "); left out.");
             }
@@ -77,13 +78,15 @@ namespace CamWall
         // A video encoder (H.264, H.265, MPEG4, AV1...), not still JPEG pictures.
         static bool IsVideoCodec(string encoding) { return !string.IsNullOrEmpty(encoding) && encoding != "JPEG"; }
 
+        static string HubName(Camera dev, string source) { var h = HubInfo(dev, source); return h == null ? null : h.Name; }
+
         static string ChannelPtzToken(Camera dev, string source)
         {
             string t;
             return dev.ChannelPtz != null && source != null && dev.ChannelPtz.TryGetValue(source, out t) ? t : null;
         }
 
-        static int ChannelIndex(List<string> sources, string source) { return sources.IndexOf(source) + 1; }
+        static int ChannelIndex(List<string> sources, string source) { return ChannelNumber(sources, source); }
 
         // One channel of an inspected device as a camera: the device's addresses and login, that channel's streams.
         static Camera ChannelCamera(Camera dev, string source, string name)
@@ -92,7 +95,7 @@ namespace CamWall
             var c = new Camera {
                 Name = name, Ip = dev.Ip, User = dev.User, Pass = dev.Pass, Source = dev.Source, Origin = "manual",
                 DeviceUrl = dev.DeviceUrl, MediaUrl = dev.MediaUrl, PtzUrl = dev.PtzUrl, PtzToken = ChannelPtzToken(dev, source),
-                Channel = source, ChannelName = "Channel " + ChannelIndex(sources, source), Speed = dev.Speed, FirstSeen = DateTime.UtcNow };
+                Channel = source, ChannelName = HubName(dev, source) ?? "Channel " + ChannelIndex(sources, source), Speed = dev.Speed, FirstSeen = DateTime.UtcNow };
             foreach (var s in dev.Streams) if (s.Source == source) c.Streams.Add(StreamInfo.FromDict(s.ToDict()));
             AssignRoles(c.Streams);
             ChooseDefaultStreams(c);
@@ -110,8 +113,11 @@ namespace CamWall
                 StreamInfo big = null; int n = 0;
                 foreach (var s in dev.Streams) if (s.Source == src) { n++; if (big == null || s.Pixels > big.Pixels) big = s; }
                 var known = ChannelCameraAt(host, src) ?? ChannelCameraAt(ip, src);
+                var hub = HubInfo(dev, src);
+                string chName = "Channel " + ChannelIndex(sources, src) + (hub != null && hub.Name != null ? ": " + hub.Name : "");
                 l.Add(new Dictionary<string, object> {
-                    { "source", src }, { "index", ChannelIndex(sources, src) }, { "name", "Channel " + ChannelIndex(sources, src) },
+                    { "source", src }, { "index", ChannelIndex(sources, src) }, { "name", chName }, { "hubName", hub == null ? null : hub.Name },
+                    { "note", hub != null && hub.Asleep ? "asleep (battery camera): video starts when it wakes" : null },
                     { "width", big.Width }, { "height", big.Height }, { "encoding", big.Encoding }, { "streams", n },
                     { "ptz", dev.PtzUrl != null && ChannelPtzToken(dev, src) != null }, { "knownAs", known == null ? null : known.Name } });
             }

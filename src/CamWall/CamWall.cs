@@ -32,7 +32,7 @@ namespace CamWall
         public Cred(string user, string pass) { User = user ?? ""; Pass = pass ?? ""; }
     }
 
-    public class Camera
+    public partial class Camera
     {
         // persisted
         public string Id, Name, Ip, User, Pass, Source;
@@ -742,7 +742,14 @@ namespace CamWall
                     AddStream(c, si);
                 }
                 if (c.PtzToken == null && ms.Count > 0) c.PtzToken = ms[0].Groups[1].Value;
-                if (firstBySource.Count > 1) DropEmptyChannels(c, log);
+                // Reolink hubs and NVRs: their own API says which slots hold a camera (an asleep battery camera too)
+                var keepSources = new HashSet<string>();
+                if (firstBySource.Count > 1 && IsReolink(devInfo, info))
+                {
+                    var hub = ReolinkChannels(c, log);
+                    if (hub != null) keepSources = ApplyHubChannels(c, hub, log);
+                }
+                if (firstBySource.Count > 1) DropEmptyChannels(c, log, keepSources);
                 if (firstBySource.Count > 1) PtzPerChannel(c, firstBySource, ptzBySource, log);
             }
             if (info != null) info["profiles"] = profiles;
@@ -756,6 +763,12 @@ namespace CamWall
             }
             ChooseSnaps(c, snaps);
             return true;
+        }
+
+        static bool IsReolink(HttpResult devInfo, Dictionary<string, object> info)
+        {
+            string m = (devInfo != null ? XmlText(devInfo.Text, "Manufacturer") : null) ?? (info != null && info.ContainsKey("manufacturer") ? info["manufacturer"] as string : null);
+            return m != null && m.IndexOf("reolink", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         // Why a SOAP call failed, in plain words: the HTTP status (401 named as a wrong login) and the fault text.

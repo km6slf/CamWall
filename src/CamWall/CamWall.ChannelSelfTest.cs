@@ -67,6 +67,56 @@ namespace CamWall
             HubChannel(mpeg4, "001", "MPEG4", 704, 576, 352, 288, true);
             same("NVR: an MPEG4 channel is a camera", "(none)", empty(mpeg4));
 
+            // 2.2.4: the Reolink hub's own channel list (GetChannelstatus), as the B60 hub answered on 2026-12-09:
+            // ch0 Garage, ch1 Kitchen, ch2 "Side Patio" (battery camera, asleep), ch3 empty, ch4 Front door.
+            string status = "[{\"cmd\":\"GetChannelstatus\",\"code\":0,\"value\":{\"count\":5,\"status\":[" +
+                "{\"channel\":0,\"name\":\"Garage\",\"online\":1,\"sleep\":0,\"uid\":\"A1\",\"typeInfo\":\"E1 Pro\"}," +
+                "{\"channel\":1,\"name\":\"Kitchen\",\"online\":1,\"sleep\":0,\"uid\":\"A2\"}," +
+                "{\"channel\":2,\"name\":\"Side Patio\",\"online\":1,\"sleep\":1,\"uid\":\"A3\"}," +
+                "{\"channel\":3,\"name\":\"\",\"online\":0,\"sleep\":0,\"uid\":\"\"}," +
+                "{\"channel\":4,\"name\":\"Front door\",\"online\":1,\"sleep\":0,\"uid\":\"A5\"}]}}]";
+            var hs = ParseChannelStatus(status);
+            same("Hub status: channels parsed", "5", hs == null ? "null" : hs.Count.ToString());
+            same("Hub status: ch2 asleep, has a camera", "True,True", hs == null ? "null" : hs[2].Asleep + "," + hs[2].HasCamera);
+            same("Hub status: ch3 empty", "False", hs == null ? "null" : hs[3].HasCamera.ToString());
+            same("Hub status: an error reply", "null", ParseChannelStatus("[{\"cmd\":\"GetChannelstatus\",\"code\":1,\"error\":{\"detail\":\"please login first\"}}]") == null ? "null" : "map");
+
+            // Form 1 of the sleeping camera: H.264 sizes, snapshot failed; and ch3 listed as JPEG with a placeholder.
+            var f1 = new Camera();
+            HubChannel(f1.Streams, "000", "H.264", 2880, 1616, 896, 512, true);
+            HubChannel(f1.Streams, "002", "H.264", 2880, 1616, 896, 512, false);
+            HubChannel(f1.Streams, "003", "JPEG", 896, 512, 896, 512, true);
+            HubChannel(f1.Streams, "004", "H.265", 2560, 1920, 640, 480, true);
+            var keep1 = ApplyHubChannels(f1, hs, null);
+            DropEmptyChannels(f1, null, keep1);
+            same("Hub: asleep camera (H.264, no snapshot) kept, empty slot left out", "VideoSource_000,VideoSource_002,VideoSource_004", string.Join(",", SourcesOf(f1.Streams)));
+            same("Hub: the asleep camera gets the hub's name", "Side Patio", HubName(f1, "VideoSource_002"));
+
+            // Form 3: the sleeping camera listed as JPEG with no snapshot. The R1 rule alone would leave it out.
+            var f3 = new Camera();
+            HubChannel(f3.Streams, "000", "H.264", 2880, 1616, 896, 512, true);
+            HubChannel(f3.Streams, "002", "JPEG", 0, 0, 0, 0, false);
+            same("R1 rule alone: JPEG form left out", "VideoSource_002", empty(f3.Streams));
+            DropEmptyChannels(f3, null, ApplyHubChannels(f3, hs, null));
+            same("Hub: asleep camera in the JPEG form kept", "VideoSource_000,VideoSource_002", string.Join(",", SourcesOf(f3.Streams)));
+
+            // Form 2: not listed by ONVIF at all. Made from another channel's Reolink addresses.
+            var f2 = new Camera();
+            f2.Streams.Add(new StreamInfo { Key = "Profile000_MainStream", Name = "MainStream", Encoding = "H.264", Width = 2880, Height = 1616, Source = "000", Rtsp = "rtsp://hub:554/Preview_01_main" });
+            f2.Streams.Add(new StreamInfo { Key = "Profile001_SubStream", Name = "SubStream", Encoding = "H.264", Width = 896, Height = 512, Source = "000", Rtsp = "rtsp://hub:554/Preview_01_sub" });
+            f2.Streams.Add(new StreamInfo { Key = "Profile040_MainStream", Name = "MainStream", Encoding = "H.265", Width = 2560, Height = 1920, Source = "004", Rtsp = "rtsp://hub:554/Preview_05_main" });
+            DropEmptyChannels(f2, null, ApplyHubChannels(f2, hs, null));
+            same("Hub: cameras ONVIF didn't list are added (Kitchen, Side Patio)", "000,004,001,002", string.Join(",", SourcesOf(f2.Streams)));
+            string sub2 = null;
+            foreach (var x in f2.Streams) if (x.Source == "002" && x.Name == "SubStream") sub2 = x.Rtsp;
+            same("Hub: its address is the hub's for channel 3", "rtsp://hub:554/Preview_03_sub", sub2);
+
+            // Channel numbers follow the video source, so they don't shift when a channel is missing.
+            same("Channel number of source 004 with 002 missing", "5", ChannelNumber(new List<string> { "000", "001", "004" }, "004").ToString());
+            same("Channel number of source 004 with 002 listed", "5", ChannelNumber(new List<string> { "000", "001", "002", "004" }, "004").ToString());
+            same("Channel numbers already 1-based", "2", ChannelNumber(new List<string> { "VideoSource_1", "VideoSource_2" }, "VideoSource_2").ToString());
+            same("Channel numbers without digits: list order", "2", ChannelNumber(new List<string> { "a", "b" }, "b").ToString());
+
             // Clock wording: ONVIF reads whole seconds, so "about".
             same("Clock: ONVIF on time", "on time (about +1.4 s)", Describe(1400, "onvif"));
             same("Clock: ONVIF local time, behind", "about 5 s behind", Describe(-5000, "onvif-local"));

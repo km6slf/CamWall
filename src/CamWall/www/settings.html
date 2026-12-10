@@ -682,7 +682,7 @@ async function splitStart(t) {
     say('camMsg', 'Found ' + chs.length + ' channels. Pick the one "' + c.name + '" keeps, and the ones to add as new cameras.', true);
     box.innerHTML = '<table style="margin:8px 0"><thead><tr><th>Channel</th><th>Picture</th><th>This camera</th><th>Add as new camera</th></tr></thead><tbody>' +
       chs.map((ch, i) => '<tr><td>' + esc(ch.name) + (ch.ptz ? ' <span class="tag">PTZ</span>' : '') + '</td><td>' + esc(ch.width ? ch.width + '×' + ch.height : '?') + ' ' + esc(ch.encoding || '') +
-        '</td><td><input type="radio" name="splitKeep" value="' + esc(ch.source) + '"' + (i === 0 ? ' checked' : '') + '></td><td>' +
+        (ch.note ? '<br><span class="muted">' + esc(ch.note) + '</span>' : '') + '</td><td><input type="radio" name="splitKeep" value="' + esc(ch.source) + '"' + (i === 0 ? ' checked' : '') + '></td><td>' +
         (ch.knownAs ? '<span class="muted">on wall: ' + esc(ch.knownAs) + '</span>' : '<input type="checkbox" name="splitAdd" value="' + esc(ch.source) + '"' + (i > 0 ? ' checked' : '') + '>') + '</td></tr>').join('') +
       '</tbody></table><button class="btn primary" type="button" data-splitgo="' + esc(c.id) + '">Split</button>' +
       ' <span class="muted">New cameras are named "' + esc(c.name) + ' ch2" and so on, with this camera\'s settings; recording is off until you turn it on.</span>';
@@ -763,8 +763,9 @@ function showInspect(j) {
   const chForm = '<p>This device has <b>' + chs.length + ' channels</b> (separate cameras). Each one you pick becomes its own camera on the wall, with its own Main and Sub stream.</p>' +
     '<form class="form" id="addForm"><table style="margin-bottom:8px"><thead><tr><th>Add</th><th>Channel</th><th>Picture</th><th>Name on the wall</th></tr></thead><tbody>' +
     chs.map(ch => '<tr><td>' + (ch.knownAs ? '' : '<input type="checkbox" name="chAdd" value="' + esc(ch.source) + '" checked>') + '</td><td>' + esc(ch.name) +
-      (ch.ptz ? ' <span class="tag">PTZ</span>' : '') + '</td><td>' + esc(ch.width ? ch.width + '×' + ch.height : '?') + ' ' + esc(ch.encoding || '') + '</td><td>' +
-      (ch.knownAs ? '<span class="muted">on wall: ' + esc(ch.knownAs) + '</span>' : '<input name="chName" data-source="' + esc(ch.source) + '" size="22" value="' + esc(base + ' ch' + ch.index) + '">') + '</td></tr>').join('') +
+      (ch.ptz ? ' <span class="tag">PTZ</span>' : '') + '</td><td>' + esc(ch.width ? ch.width + '×' + ch.height : '?') + ' ' + esc(ch.encoding || '') +
+      (ch.note ? '<br><span class="muted">' + esc(ch.note) + '</span>' : '') + '</td><td>' +
+      (ch.knownAs ? '<span class="muted">on wall: ' + esc(ch.knownAs) + '</span>' : '<input name="chName" data-source="' + esc(ch.source) + '" size="22" value="' + esc(ch.hubName || base + ' ch' + ch.index) + '">') + '</td></tr>').join('') +
     '</tbody></table>' + speedSelect('aSpeed', r.suggestedSpeed) +
     (r.ptzAvailable || chs.some(ch => ch.ptz) ? '<label class="check"><input type="checkbox" id="aPtz" checked> PTZ controls (channels that have PTZ)</label>' : '') +
     '<button class="btn primary">Add selected</button></form><div class="msg" id="aMsg"></div>';
