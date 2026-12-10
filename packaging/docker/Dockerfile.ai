@@ -12,8 +12,8 @@
 # With the MX3, the container talks to the host's mxa_manager: on Linux that is the socket folder /run/mxa_manager
 # (add -v /run/mxa_manager:/run/mxa_manager), or set CAMWALL_AI_MXA=127.0.0.1:10000 when the manager listens on TCP.
 FROM debian:trixie-slim
-ARG RELEASE=2.2.2
-ARG VERSION=0.1.2
+ARG RELEASE=2.2.4
+ARG VERSION=0.1.4
 ARG TARGETARCH
 RUN set -eu \
  && apt-get update \

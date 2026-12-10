@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.2.4
+
+CamWall 2.2.4, CamWall NVR 0.1.4 and CamWall AI 0.1.4: fixes from the B60 2.2.3 release re-test.
+
+- **Battery cameras on a Reolink hub** (F3): inspect now asks a Reolink hub or NVR's own API which slots hold a
+  camera, so a sleeping battery camera is listed every time, with the hub's name for it ("Channel 3: Side Patio") and
+  the note "asleep (battery camera): video starts when it wakes". Empty slots are left out whatever ONVIF says. A camera
+  ONVIF didn't report at all is added with the hub's usual stream addresses. CamWall logs in for a token and logs out
+  again, so the password never appears in an address. Devices without this API are unchanged.
+- **Stable channel numbers** (F3): channels are numbered by the device's video source (source 002 is always
+  "Channel 3"), so names don't shift when a hub leaves a channel out of one inspect.
+- **Upgrading from 2.2.1 or 2.2.2 on Linux** (F1): a service that was running but not set to start at boot is
+  running again after the upgrade. Before, the older package's uninstall step didn't record it, so it was left stopped
+  with a message saying it hadn't been running. The message for a service left stopped no longer makes that claim.
+- **NVR recording on Intel GPUs** (F2): capped VBR (`av1_vaapi` on Intel Arc) aims 10% under the cap; it averaged
+  about 7% over it.
+- **Docker** (F5, F6):
+  - `CAMWALL_CLOCK_SYNC=false` in the environment keeps CamWall and the NVR from setting camera clocks, without
+    editing a file in a volume. It is commented in `docker-compose.hub.yml`, which also says to change `TZ` and has
+    commented GPU lines for the NVR and AI.
+  - The add-on images also get a minor-version tag (`km6slf/camwall-nvr:0.1`, `km6slf/camwall-ai:0.1`).
+  - CamWall AI no longer says it uses a GPU for video decoding when the GPU's `/dev/dri` device isn't in the container.
+- **Messages** (F7): the install message asks to create the admin account only while there is none; when the web port
+  moves past more than one taken port, the note names each of them.
+- README: the download names are current again (they still said 2.2.2).
+
 ## 2.2.3
 
 CamWall 2.2.3, CamWall NVR 0.1.3 and CamWall AI 0.1.3: CamWall no longer starts with the computer unless asked to,

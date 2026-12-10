@@ -7,7 +7,7 @@
 # GPU encoding: Intel/AMD add --device /dev/dri --group-add <render GID> --group-add <video GID>; NVIDIA add --gpus all
 # (with the NVIDIA container toolkit). Debian trixie: older Mesa can't start current AMD (and some Intel) GPUs.
 FROM debian:trixie-slim
-ARG VERSION=2.2.2
+ARG VERSION=2.2.4
 ARG TARGETARCH
 RUN set -eu \
  && apt-get update \

@@ -9,8 +9,8 @@
 # --gpus all (with the NVIDIA container toolkit). Without either, the NVR uses SVT-AV1 on the CPU or copies.
 # The NVR needs ffmpeg 5.1 or later; Debian trixie has 7.1, and its Mesa starts current AMD and Intel GPUs.
 FROM debian:trixie-slim
-ARG RELEASE=2.2.2
-ARG VERSION=0.1.2
+ARG RELEASE=2.2.4
+ARG VERSION=0.1.4
 ARG TARGETARCH
 RUN set -eu \
  && apt-get update \
