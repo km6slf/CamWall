@@ -19,12 +19,11 @@ if [ "$1" = "configure" ]; then
   rm -f /var/lib/camwall/.removed
   [ -e /run/camwall.upgrade-running ] && wasrunning=1
   rm -f /run/camwall.upgrade-running
-  # Upgrading from a version whose prerm didn't note that (before 2.2.3): a unit systemd stopped in the last two
-  # minutes (the old prerm stopped it just now) was running before the upgrade.
+  # Upgrading from a version whose prerm didn't note that (before 2.2.3): the old prerm stopped the unit just now,
+  # so a stop in the journal in the last two minutes means it was running before the upgrade. (systemd forgets the
+  # stop time of a unit that isn't enabled once it is stopped, so the journal is the place to look.)
   if [ -z "$wasrunning" ] && [ -n "$2" ] && [ -d /run/systemd/system ] && dpkg --compare-versions "$2" lt 2.2.3; then
-    gone=$(date -d "$(systemctl show -p InactiveEnterTimestamp --value --timestamp=unix camwall 2>/dev/null ||
-                   systemctl show -p InactiveEnterTimestamp --value camwall 2>/dev/null)" +%s 2>/dev/null || echo 0)
-    if [ "${gone:-0}" -gt 0 ] && [ $(( $(date +%s) - gone )) -lt 120 ]; then wasrunning=1; fi
+    if journalctl -q -u camwall.service --since -2min -o cat --no-pager 2>/dev/null | grep -q "^Stopped "; then wasrunning=1; fi
   fi
   stamp=$(mktemp)
   if [ -d /run/systemd/system ]; then
