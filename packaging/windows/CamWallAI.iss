@@ -116,7 +116,7 @@ begin
   if CurUninstallStep = usUninstall then StopServiceAndWait('CamWallAi', 'CamWallAI.exe');
   if CurUninstallStep = usPostUninstall then RemoveSharedFfmpegIfLast(AiAppId);
   if CurUninstallStep = usPostUninstall then
-    if MsgBox('Also delete CamWall AI''s data (profiles, zones, events, pairing) in ' + ExpandConstant('{commonappdata}\CamWallAI') + '?',
-              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    if SuppressibleMsgBox('Also delete CamWall AI''s data (profiles, zones, events, pairing) in ' + ExpandConstant('{commonappdata}\CamWallAI') + '?',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{commonappdata}\CamWallAI'), True, True, True);
 end;

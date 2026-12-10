@@ -1,5 +1,53 @@
 # Changelog
 
+## 2.2.3
+
+CamWall 2.2.3, CamWall NVR 0.1.3 and CamWall AI 0.1.3: CamWall no longer starts with the computer unless asked to,
+fixes from the B60 2.2.1 release test, and images on Docker Hub.
+
+### Starting with the computer
+
+- **Not at boot by default.** New installs of CamWall and the add-ons start right after installing, but not when the
+  computer starts. Windows: the services are Manual; Linux: the units are started but not enabled (the `.deb` packages
+  and `install.sh`). Upgrades keep the current setting. macOS: unchanged, see docs/install-macos.md.
+- **Turn it on** with the new installer box **Start CamWall (CamWall NVR, CamWall AI) when Windows starts**, or in
+  CamWall under **Settings > Add-ons > Start when this computer starts**, one switch each for CamWall and the add-ons
+  on that computer. On Windows the change is made by a small scheduled task, **CamWall Startup Helper**, which runs as
+  SYSTEM and only switches these three services between Manual and Automatic (CamWall's own service account can't
+  change service settings). On Linux the CamWall package's sudoers file allows exactly `systemctl enable` and
+  `disable` for the three units.
+- **Add-ons on the same computer**: CamWall starts a Manual Windows service or a systemd unit that isn't enabled.
+  Only a service set to **Disabled** or a **masked** unit counts as turned off on purpose.
+- **Docker**: the compose files and documented `docker run` lines no longer restart the containers with the computer
+  or Docker; add `--restart unless-stopped` (or `restart: unless-stopped`) for that.
+- **Windows uninstallers**: a silent uninstall (`/VERYSILENT /SUPPRESSMSGBOXES`) keeps the data folder instead of
+  stopping to ask whether to delete it. An interactive uninstall still asks.
+
+### Fixes from the B60 2.2.1 release test
+
+- **Empty hub slots** (R1): Inspect also leaves out a channel of a hub or NVR whose streams are all JPEG pictures while
+  its other channels have video. The Reolink Home Hub lists an empty slot that way, with a placeholder snapshot.
+  Single JPEG-only cameras are kept.
+- **Main streams at once** (R2): the setting's help says that raising it can slow other programs reading the same hub
+  or NVR, such as Frigate.
+- **Add-on start reasons** (R3): CamWall in a container says add-ons aren't started from inside a container, and an
+  add-on that already answers on its port on this computer is reported as running, not "not installed".
+- **Add-on check results** (R4): turning **Start add-ons with CamWall** on and **Check now** answer with that run's
+  results (waiting up to 20 s, then the page follows the rest), never the previous run's.
+- **Linux, CamWall AI development builds** (R5): a computer that had a 1.0.0-dev build installs 0.1.x once with
+  `apt install --allow-downgrades` (docs/install-linux.md).
+- **Clock readings for hub channels** (R7): channels of one hub or NVR share its clock, so a channel the NVR doesn't
+  read shows the reading taken on another channel ("the device's clock, read on garage"). ONVIF readings, which have
+  whole-second resolution, say "about" (for example "on time (about +1.4 s)").
+- **Release images check their downloads** (R8): the release Dockerfiles check the release tarball against the
+  release's `SHA256SUMS.txt` and stop if it doesn't match.
+
+### Docker Hub
+
+- Each release is published to Docker Hub by GitHub Actions (`.github/workflows/docker-hub.yml`) as
+  `km6slf/camwall`, `km6slf/camwall-nvr` and `km6slf/camwall-ai`, for x64 and ARM64. `docker-compose.hub.yml` runs
+  all three (or the ones named) with one command. See [Docker](README.md#docker).
+
 ## 2.2.2
 
 CamWall 2.2.2, CamWall NVR 0.1.2 and CamWall AI 0.1.2: fixes from installing 2.2.1 with the Windows installers on a

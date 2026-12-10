@@ -111,7 +111,7 @@ begin
   if CurUninstallStep = usUninstall then StopServiceAndWait('CamWallNVR', 'CamWallNVR.exe');
   if CurUninstallStep = usPostUninstall then RemoveSharedFfmpegIfLast(NvrAppId);
   if CurUninstallStep = usPostUninstall then
-    if MsgBox('Also delete the NVR''s settings, database AND ALL RECORDINGS (' + ExpandConstant('{commonappdata}\CamWallNVR') + ')?',
-              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    if SuppressibleMsgBox('Also delete the NVR''s settings, database AND ALL RECORDINGS (' + ExpandConstant('{commonappdata}\CamWallNVR') + ')?',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{commonappdata}\CamWallNVR'), True, True, True);
 end;

@@ -79,6 +79,12 @@ Then open **http://localhost:8088/** on that computer, create the admin account 
 cameras (Settings > Find cameras). On a computer without a screen, create the admin from a terminal:
 `sudo -u camwall camwall --reset-admin <name>` (Linux), then restart CamWall.
 
+**Starting with the computer.** CamWall and its add-ons start right after installing, but not when the computer
+starts, unless you turn that on: tick **Start CamWall when Windows starts** in the installer, or use **Settings >
+Add-ons > Start when this computer starts** (one switch each for CamWall and the add-ons on that computer). On Linux
+that runs `systemctl enable`; by hand: `sudo systemctl enable camwall`. Upgrades keep the choice. Docker containers
+likewise restart with the computer only with `--restart unless-stopped`.
+
 For live video, install **ffmpeg** (the Windows installer offers to; `sudo apt install ffmpeg`;
 `brew install ffmpeg`). Without it CamWall still works, with pictures instead of video.
 

@@ -119,7 +119,7 @@ begin
   if CurUninstallStep = usUninstall then StopServiceAndWait('CamWall', 'CamWall.exe');
   if CurUninstallStep = usPostUninstall then RemoveSharedFfmpegIfLast(CamWallAppId);
   if CurUninstallStep = usPostUninstall then
-    if MsgBox('Also delete CamWall''s settings, accounts and camera list (' + ExpandConstant('{commonappdata}\CamWall') + ')?',
-              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    if SuppressibleMsgBox('Also delete CamWall''s settings, accounts and camera list (' + ExpandConstant('{commonappdata}\CamWall') + ')?',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{commonappdata}\CamWall'), True, True, True);
 end;
