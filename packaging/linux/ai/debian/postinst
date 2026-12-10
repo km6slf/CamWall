@@ -20,13 +20,20 @@ if [ "$1" = "configure" ]; then
   rm -f /var/lib/camwall-ai/.removed
   [ -e /run/camwall-ai.upgrade-running ] && wasrunning=1
   rm -f /run/camwall-ai.upgrade-running
+  # Upgrading from a version whose prerm didn't note that (before 0.1.3): a unit systemd stopped in the last two
+  # minutes (the old prerm stopped it just now) was running before the upgrade.
+  if [ -z "$wasrunning" ] && [ -n "$2" ] && [ -d /run/systemd/system ] && dpkg --compare-versions "$2" lt 0.1.3; then
+    gone=$(date -d "$(systemctl show -p InactiveEnterTimestamp --value --timestamp=unix camwall-ai 2>/dev/null ||
+                   systemctl show -p InactiveEnterTimestamp --value camwall-ai 2>/dev/null)" +%s 2>/dev/null || echo 0)
+    if [ "${gone:-0}" -gt 0 ] && [ $(( $(date +%s) - gone )) -lt 120 ]; then wasrunning=1; fi
+  fi
   stamp=$(mktemp)
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     if [ -n "$first" ] || [ -n "$wasrunning" ] || systemctl is-enabled --quiet camwall-ai 2>/dev/null; then
       if systemctl restart camwall-ai; then started=1; else echo "camwall-ai could not be started ('systemctl status camwall-ai' says why)."; fi
     else
-      echo "camwall-ai was not running before the upgrade, so it was left stopped ('sudo systemctl start camwall-ai' starts it)."
+      echo "camwall-ai was stopped before the upgrade and doesn't start with this computer, so it was left stopped ('sudo systemctl start camwall-ai' starts it)."
     fi
     if ! systemctl is-enabled --quiet camwall-ai 2>/dev/null; then
       echo "CamWall AI doesn't start when this computer starts (CamWall starts it when CamWall starts). To have it start at boot: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall-ai'."

@@ -19,13 +19,20 @@ if [ "$1" = "configure" ]; then
   rm -f /var/lib/camwall/.removed
   [ -e /run/camwall.upgrade-running ] && wasrunning=1
   rm -f /run/camwall.upgrade-running
+  # Upgrading from a version whose prerm didn't note that (before 2.2.3): a unit systemd stopped in the last two
+  # minutes (the old prerm stopped it just now) was running before the upgrade.
+  if [ -z "$wasrunning" ] && [ -n "$2" ] && [ -d /run/systemd/system ] && dpkg --compare-versions "$2" lt 2.2.3; then
+    gone=$(date -d "$(systemctl show -p InactiveEnterTimestamp --value --timestamp=unix camwall 2>/dev/null ||
+                   systemctl show -p InactiveEnterTimestamp --value camwall 2>/dev/null)" +%s 2>/dev/null || echo 0)
+    if [ "${gone:-0}" -gt 0 ] && [ $(( $(date +%s) - gone )) -lt 120 ]; then wasrunning=1; fi
+  fi
   stamp=$(mktemp)
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     if [ -n "$first" ] || [ -n "$wasrunning" ] || systemctl is-enabled --quiet camwall 2>/dev/null; then
       if systemctl restart camwall; then started=1; else echo "camwall could not be started ('systemctl status camwall' says why)."; fi
     else
-      echo "camwall was not running before the upgrade, so it was left stopped ('sudo systemctl start camwall' starts it)."
+      echo "camwall was stopped before the upgrade and doesn't start with this computer, so it was left stopped ('sudo systemctl start camwall' starts it)."
     fi
     if ! systemctl is-enabled --quiet camwall 2>/dev/null; then
       echo "CamWall doesn't start when this computer starts. To have it start: CamWall Settings > Add-ons, or 'sudo systemctl enable camwall'."
@@ -45,13 +52,16 @@ if [ "$1" = "configure" ]; then
     i=$((i + 1)); sleep 1
   done
   rm -f "$stamp"
+  # the admin step, only while there is no account yet
+  admin=" to create the admin account"
+  tr -d ' \t\r\n' < /var/lib/camwall/data/settings.json 2>/dev/null | grep -q '"users":\[{' && admin=""
   if [ -n "$run" ] && [ "$run" != "$port" ]; then
-    echo "CamWall is running on port $run: port $port is taken (by another program or another CamWall). Open http://localhost:$run/ on this computer to create the admin account."
+    echo "CamWall is running on port $run: port $port is taken (by another program or another CamWall). Open http://localhost:$run/ on this computer$admin."
   elif [ -n "$run" ]; then
-    echo "CamWall is running on port $run. Open http://localhost:$run/ on this computer to create the admin account."
+    echo "CamWall is running on port $run. Open http://localhost:$run/ on this computer$admin."
   else
     echo "CamWall is set to port $port; if another program holds it, it uses the next free port 10 above ($((port + 10)), $((port + 20)), ...); 'journalctl -u camwall' shows which."
-    echo "Open http://localhost:$port/ (or that next port) on this computer to create the admin account."
+    echo "Open http://localhost:$port/ (or that next port) on this computer$admin."
   fi
   command -v ffmpeg >/dev/null || echo "Tip: 'sudo apt install ffmpeg' enables live video and snapshot stamps."
 fi

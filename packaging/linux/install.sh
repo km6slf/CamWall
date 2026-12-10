@@ -52,12 +52,15 @@ while [ $i -lt 10 ]; do
   i=$((i + 1)); sleep 1
 done
 rm -f "$stamp"
+# the admin step, only while there is no account yet
+admin=" to create the admin account"
+tr -d ' \t\r\n' < /var/lib/camwall/data/settings.json 2>/dev/null | grep -q '"users":\[{' && admin=""
 if [ -n "$run" ] && [ "$run" != "$port" ]; then
-  echo "CamWall is running on port $run: port $port is taken (by another program or another CamWall). Open http://localhost:$run/ on this computer to create the admin account."
+  echo "CamWall is running on port $run: port $port is taken (by another program or another CamWall). Open http://localhost:$run/ on this computer$admin."
 elif [ -n "$run" ]; then
-  echo "CamWall is running on port $run. Open http://localhost:$run/ on this computer to create the admin account."
+  echo "CamWall is running on port $run. Open http://localhost:$run/ on this computer$admin."
 else
   echo "CamWall is set to port $port; if another program holds it, it uses the next free port 10 above ($((port + 10)), $((port + 20)), ...); 'journalctl -u camwall' shows which."
-  echo "Open http://localhost:$port/ (or that next port) on this computer to create the admin account."
+  echo "Open http://localhost:$port/ (or that next port) on this computer$admin."
 fi
 command -v ffmpeg >/dev/null || echo "Tip: install ffmpeg (e.g. 'apt install ffmpeg' or 'dnf install ffmpeg') for live video and snapshot stamps."
