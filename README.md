@@ -1,5 +1,7 @@
 # CamWall
 
+![CamWall showing eight live cameras: Caltrans traffic cameras and simulated test feeds, streaming AV1 at about 100–140 kbit/s per tile](docs/images/camera-wall.png)
+
 **A web camera wall with PTZ control for IP cameras on home networks and AREDN meshes.**
 
 CamWall runs on one computer and shows all your IP cameras on a web page that any browser (PC, Mac, phone,
@@ -311,3 +313,10 @@ CamWall AI ships or downloads pretrained models, each under its own licence (lis
   the dataset terms before any commercial use.
 - **Person re-identification (Intel Open Model Zoo):** Intel publishes the model under Apache-2.0 but does not say
   what data it was trained on. CamWall relies on Intel's licence designation.
+
+## Trademarks
+
+Blue Iris, Windows, macOS, Docker, NVIDIA, Raspberry Pi, ONVIF, Reolink and any other product, company or
+organization names mentioned here are trademarks or registered trademarks of their respective owners. CamWall is
+an independent project and is not affiliated with or endorsed by any of them. The traffic camera images in the
+screenshot are from Caltrans' public camera feeds.
