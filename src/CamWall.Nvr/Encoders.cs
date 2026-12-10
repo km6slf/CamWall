@@ -115,8 +115,13 @@ namespace CamWall.Nvr
                     // QVBR (quality within the cap) where the driver has it; Intel's iHD has no QVBR for AV1 (only
                     // CQP, CBR, VBR, ICQ), so the probe falls back to capped VBR, as CamWall uses for live video
                     if (rcMode.Length == 0) rcMode = RcModeFor(enc);
+                    // Capped VBR on Intel (av1_vaapi on the Arc B60) still averaged about 7% over -maxrate on a busy
+                    // night picture (320 kbit/s at a 300 cap): asked for 10% less, as for NVENC
                     if (rcMode == "VBR")
-                        return "-c:v " + enc + " -rc_mode VBR -b:v " + (capKbps * 7 / 10) + "k" + cap + " -bf 0" + gop;
+                    {
+                        int vb = capKbps * 9 / 10;
+                        return "-c:v " + enc + " -rc_mode VBR -b:v " + (capKbps * 6 / 10) + "k -maxrate " + vb + "k -bufsize " + vb + "k -bf 0" + gop;
+                    }
                     return "-c:v " + enc + " -rc_mode QVBR -global_quality " + (codec == "av1" ? new[] { 160, 128, 96 }[qi] : new[] { 32, 28, 24 }[qi]) +
                            " -b:v " + (capKbps * 7 / 10) + "k" + cap + " -bf 0" + gop;
                 case "svt":
