@@ -99,9 +99,12 @@ Ready-made images of each release are on Docker Hub, for x64 and ARM64 (Raspberr
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/km6slf/CamWall/main/packaging/docker/docker-compose.hub.yml
 docker compose -f docker-compose.hub.yml up -d          # or name the ones you want: ... up -d camwall camwall-nvr
-docker exec -it camwall /opt/camwall/CamWall --reset-admin admin    # create the admin account
+docker exec -it camwall /opt/camwall/CamWall --reset-admin admin    # create the admin account (no terminal: see below)
 docker restart camwall
 ```
+
+Before the first start, set `TZ` in the file to your time zone. To keep CamWall and the NVR from ever setting camera
+clocks, uncomment `CAMWALL_CLOCK_SYNC: "false"` there. For GPU video, uncomment the `devices:` and `group_add:` lines.
 
 Or only the camera wall:
 
@@ -122,7 +125,8 @@ checked against its `SHA256SUMS.txt`. To build the image yourself instead:
   Intel/AMD add
   `--device /dev/dri --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)`;
   on NVIDIA add `--gpus all` with the NVIDIA Container Toolkit.
-- Containers use UTC. For local times add `-e TZ=America/Los_Angeles` (your zone). Mounting `/etc/localtime`
+- Containers use UTC unless `TZ` is set: the compose file sets it; with `docker run` add `-e TZ=America/Los_Angeles`
+  (your zone). Mounting `/etc/localtime`
   doesn't work in these images: .NET reads the zone's name, which stays UTC.
 - Without a terminal, pipe the admin password twice:
   `printf 'pw\npw\n' | docker exec -i camwall /opt/camwall/CamWall --reset-admin admin`.

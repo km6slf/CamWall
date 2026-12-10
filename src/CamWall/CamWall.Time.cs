@@ -53,6 +53,18 @@ namespace CamWall
             ClockAutoSync = FromConfig("clockAutoSync", ClockAutoSync, t, seen);
             TimeServerOn = FromConfig("timeServer", TimeServerOn, t, seen);
             InternetTimeCheck = FromConfig("internetTimeCheck", InternetTimeCheck, t, seen);
+            if (EnvClockOff) ClockAutoSync = false;
+        }
+
+        // CAMWALL_CLOCK_SYNC=false in the environment (Docker: docker-compose.hub.yml) keeps camera clocks unset, whatever
+        // Settings and config.json say. CamWall NVR reads the same variable.
+        static bool EnvClockOff
+        {
+            get
+            {
+                string v = Environment.GetEnvironmentVariable("CAMWALL_CLOCK_SYNC");
+                return v != null && Regex.IsMatch(v.Trim(), "^(?i:0|false|off|no)$");
+            }
         }
 
         // config.json values of the time switches as last applied ("configSeen" in settings.json), so an edit of
@@ -1133,6 +1145,8 @@ namespace CamWall
                 if (!servers.Contains(t)) servers.Add(t);
             }
             if (servers.Count > 8) return "Up to 8 time servers.";
+            if (EnvClockOff && B(b, "clockAutoSync", false))
+                return "CAMWALL_CLOCK_SYNC=false is set in this CamWall's environment, which keeps camera clocks unset; remove it (and restart CamWall) to turn this on.";
             bool serverWas = TimeServerOn, syncWas = ClockAutoSync;
             ClockAutoSync = B(b, "clockAutoSync", ClockAutoSync);
             if (ClockAutoSync && !syncWas) lock (CamsLock) foreach (var c in Cams.Values) c.ClockDue = true;   // set them now, not in 10 minutes

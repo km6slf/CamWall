@@ -89,8 +89,8 @@ jobs:
           rel="${{ needs.versions.outputs.release }}"
           case "${{ matrix.name }}" in
             camwall)     ver="$rel"; args="VERSION=$rel"; minor="${rel%.*}" ;;
-            camwall-nvr) ver="${{ needs.versions.outputs.nvr }}"; args="RELEASE=$rel VERSION=$ver"; minor="" ;;
-            camwall-ai)  ver="${{ needs.versions.outputs.ai }}"; args="RELEASE=$rel VERSION=$ver"; minor="" ;;
+            camwall-nvr) ver="${{ needs.versions.outputs.nvr }}"; args="RELEASE=$rel VERSION=$ver"; minor="${ver%.*}" ;;
+            camwall-ai)  ver="${{ needs.versions.outputs.ai }}"; args="RELEASE=$rel VERSION=$ver"; minor="${ver%.*}" ;;
           esac
           img="$HUB_USER/${{ matrix.name }}"
           tags="$img:$ver"

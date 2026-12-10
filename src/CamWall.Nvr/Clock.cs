@@ -69,6 +69,9 @@ namespace CamWall.Nvr
         public string ClockSetBlocked()
         {
             // every switch that is off, not only the first
+            string env = Environment.GetEnvironmentVariable("CAMWALL_CLOCK_SYNC");
+            if (env != null && System.Text.RegularExpressions.Regex.IsMatch(env.Trim(), "^(?i:0|false|off|no)$"))
+                return "off: CAMWALL_CLOCK_SYNC=false is set in this NVR's environment";
             bool nvrOff = !U.B(Cfg, "clockSync", true), camwallOff = S.Peers.CamWall() != null && S.CamWall.CamWallClockAutoSync == 0;
             if (nvrOff && camwallOff) return "off in CamWall (Settings > Time: Keep camera clocks right) and in this NVR's config.json (clockSync)";
             if (nvrOff) return "off in this NVR's config.json (clockSync)";

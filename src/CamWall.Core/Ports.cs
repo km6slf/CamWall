@@ -88,6 +88,7 @@ namespace CamWall
         {
             note = null;
             string why = null;   // why the configured port isn't used
+            var also = new List<string>();   // the other taken ports skipped on the way, for the note
             for (int p = wanted; p <= wanted + 10 * Steps && p <= 65535; p += 10)
             {
                 if (p < 1) continue;
@@ -95,7 +96,7 @@ namespace CamWall
                 if (p >= first && Free(p))
                 {
                     if (p == wanted) return p;
-                    note = (why ?? "port " + wanted + " is taken") + ", so this runs on port " + p + " for now. Choose a free port in the settings, or free port " + wanted + ".";
+                    note = (why ?? "port " + wanted + " is taken") + (also.Count > 0 ? "; " + string.Join("; ", also) : "") + ", so this runs on port " + p + " for now. Choose a free port in the settings, or free port " + wanted + ".";
                     if (log != null) log("web port: " + note);
                     return p;
                 }
@@ -104,6 +105,7 @@ namespace CamWall
                     : "port " + p + " is used by another program";
                 if (log != null && p >= first) log("web port: " + by);
                 if (p == wanted) why = by;
+                else if (p >= first) also.Add(by.Replace(" (at http://127.0.0.1:" + p + "/)", ""));
             }
             note = (why ?? "port " + wanted + " is taken") + " and no free port was found up to " + Math.Min(65535, wanted + 10 * Steps) + " (in steps of 10)";
             if (log != null) log("web port: " + note);

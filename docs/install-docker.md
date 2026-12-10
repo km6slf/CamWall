@@ -20,6 +20,11 @@ camwall-data:/var/lib/camwall km6slf/camwall` (and likewise for `camwall-nvr` an
 by GitHub Actions from each release's files, checked against its `SHA256SUMS.txt`
 ([workflow](../.github/workflows/docker-hub.yml)).
 
+**Camera clocks.** CamWall and the NVR set a camera's clock when it is more than 2 s off (Settings > Time). To keep
+them from ever touching camera clocks, set `CAMWALL_CLOCK_SYNC=false` in the containers' environment (uncomment it in
+`docker-compose.hub.yml`, or `-e CAMWALL_CLOCK_SYNC=false` with `docker run`); Settings then shows the switch off and
+won't turn it on.
+
 **Starting with the computer.** The containers don't start again when the computer or Docker restarts, unless you
 ask for it: add `--restart unless-stopped` to `docker run`, or set `restart: unless-stopped` in the compose file. A
 running container's policy can be changed with `docker update --restart unless-stopped camwall` (or `no`).

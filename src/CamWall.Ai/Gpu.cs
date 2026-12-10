@@ -172,6 +172,11 @@ namespace CamWall.Ai
                 mp == null ? " for video decoding; the models run on the CPU in this build" :
                 mp == "OpenVINO" && Chosen.VendorId != Intel ? " for video decoding; the models use OpenVINO's AUTO device (an Intel GPU or NPU when there is one, else the CPU)" :
                 " for the models (" + mp + ") and video decoding";
+            // Seen through /sys, but its /dev/dri node isn't here (a container started without /dev/dri): no GPU decoding
+            if (Chosen != null && Chosen.VendorId != Nvidia && !string.IsNullOrEmpty(Chosen.Node) && !File.Exists(Chosen.Node))
+                models = mp != null && mp != "OpenVINO" ? " for the models (" + mp + ")" : "";
+            if (Chosen != null && Chosen.VendorId != Nvidia && !string.IsNullOrEmpty(Chosen.Node) && !File.Exists(Chosen.Node))
+                models += "; but " + Chosen.Node + " isn't available here (a container started without /dev/dri?), so video is decoded in software";
             log("gpu: setting \"" + Setting + "\" (" + SettingFrom + "): " + (Chosen == null ? "no GPU" : "using " + Chosen.Label + models) + (why != "" ? " - " + why : "") +
                 "; ONNX Runtime providers: " + string.Join(", ", Providers));
         }

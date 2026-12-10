@@ -6,14 +6,17 @@
 # Update to the latest release:  docker compose -f docker-compose.hub.yml pull && docker compose -f docker-compose.hub.yml up -d
 # Then open http://<this computer>:8088/ and pair the add-ons under Settings > Add-ons (NVR on 8089, AI on 8090).
 # Host networking lets CamWall find cameras (ONVIF, AREDN node) and the add-ons find CamWall.
-# Pin a release instead of "latest" with e.g. km6slf/camwall:2.2.2 (the add-ons have their own versions, e.g. 0.1.2).
+# Pin a release instead of "latest": km6slf/camwall:2.2 (the newest 2.2.x) or an exact one such as km6slf/camwall:2.2.4.
+# The add-ons have their own versions: km6slf/camwall-nvr:0.1 (or 0.1.4), km6slf/camwall-ai:0.1 (or 0.1.4).
 x-common: &common
   network_mode: host
   # Not started with the computer (or with Docker) by default. To have them start with it, use  restart: unless-stopped
   restart: "no"
-  # Your time zone, by name: times in the pages, recordings, stamps and logs follow it.
   environment:
+    # Change to your time zone, by name: times in the pages, recordings, stamps and logs follow it.
     TZ: America/Los_Angeles
+    # CamWall and the NVR set a camera's clock when it is more than 2 s off. To never touch camera clocks, uncomment:
+    # CAMWALL_CLOCK_SYNC: "false"
 
 services:
   camwall:
@@ -30,6 +33,10 @@ services:
     volumes:
       - camwall-nvr-data:/var/lib/camwall-nvr
       # Recordings on a bigger disk: replace the line above with a folder, e.g.  - /srv/camwall-nvr:/var/lib/camwall-nvr
+    # Intel/AMD GPU encoding (without it the NVR records in software). The numbers are the host's group IDs:
+    #   getent group render video | cut -d: -f3
+    # devices: ["/dev/dri:/dev/dri"]
+    # group_add: ["993", "44"]
 
   camwall-ai:
     <<: *common
@@ -37,6 +44,9 @@ services:
     container_name: camwall-ai
     volumes:
       - camwall-ai-data:/var/lib/camwall-ai
+    # Intel/AMD GPU video decoding, as for camwall-nvr above:
+    # devices: ["/dev/dri:/dev/dri"]
+    # group_add: ["993", "44"]
 
   # GPUs (add to the service that should use them):
   #   Intel/AMD video (camwall, camwall-nvr, camwall-ai):  devices: ["/dev/dri:/dev/dri"]  and  group_add: ["<render GID>", "<video GID>"]
